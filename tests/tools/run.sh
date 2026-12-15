@@ -188,4 +188,140 @@ case "$LAST_OUT" in
   *) echo "FAIL: preflight wrong argument: $LAST_OUT"; fail=1 ;;
 esac
 
+# (6) fetch-reference: only https URLs on the allow-list, no redirect to another host, saved
+# pages under private/reference/, one SOURCES.md line per URL. A stand-in named curl in PATH
+# answers the download, so these tests never touch the network.
+for h in 3dbrew.org www.3dbrew.org problemkaputt.de developer.arm.com www.khronos.org \
+         registry.khronos.org docs.mesa3d.org man7.org www.kernel.org; do
+  grep -qx "$h" docs/reference/ALLOWED-HOSTS || { echo "FAIL: ALLOWED-HOSTS lacks $h"; fail=1; }
+done
+FR=$FIX/fetch-ref; rm -rf "$FR"; mkdir -p "$FR/tools" "$FR/docs/reference" "$FR/stub"
+cp tools/fetch-reference.sh "$FR/tools/fetch-reference.sh"
+cp docs/reference/ALLOWED-HOSTS "$FR/docs/reference/ALLOWED-HOSTS"
+cp docs/reference/SOURCES.md "$FR/docs/reference/SOURCES.md"
+cat >"$FR/stub/curl" <<'STUB'
+#!/bin/sh
+# Stand-in for curl in tests/tools: writes FAKE_BODY, prints code and redirect.
+body=; hdr=; url=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) body=$2; shift 2 ;;
+    -D) hdr=$2; shift 2 ;;
+    -w|--proto|--max-time) shift 2 ;;
+    -*) shift ;;
+    *) url=$1; shift ;;
+  esac
+done
+printf '%s\n' "$url" >>"${FAKE_LOG:-/dev/null}"
+if [ -n "$hdr" ]; then
+  printf 'HTTP/1.1 %s X\r\n' "${FAKE_CODE:-200}" >"$hdr"
+  [ -z "${FAKE_REDIRECT:-}" ] || printf 'Location: %s\r\n' "$FAKE_REDIRECT" >>"$hdr"
+fi
+if [ -n "$body" ]; then printf '%s' "${FAKE_BODY:-}" >"$body"; fi
+printf '%s' "${FAKE_CODE:-200}"
+if [ -n "${FAKE_REDIRECT:-}" ]; then printf ' %s' "$FAKE_REDIRECT"; fi
+printf '\n'
+STUB
+chmod +x "$FR/stub/curl"
+
+FR_URL=https://www.3dbrew.org/wiki/Test_Page
+FR_BODY='<html>saved reference page</html>'
+: >"$FR/curl.log"
+expect 0 "fetch-reference accepts a host on the list through the stand-in" \
+  env PATH="$FR/stub:$PATH" FAKE_LOG="$FR/curl.log" FAKE_CODE=200 FAKE_BODY="$FR_BODY" \
+  sh "$FR/tools/fetch-reference.sh" "$FR_URL"
+FR_SAVED=$LAST_OUT
+if [ -f "$FR/$FR_SAVED" ] && [ "$(cat "$FR/$FR_SAVED")" = "$FR_BODY" ] &&
+   printf '%s\n' "$FR_SAVED" | grep -q '^private/reference/www\.3dbrew\.org/'; then
+  echo "ok:   fetch-reference saves the page under private/reference/<host>/<file>"
+else
+  echo "FAIL: fetch-reference saved path/content: [$FR_SAVED]"; fail=1
+fi
+FR_HASH=$(sha256sum "$FR/$FR_SAVED" | awk '{print $1}')
+FR_LINE=$(grep -F "$FR_URL" "$FR/docs/reference/SOURCES.md" || true)
+if [ "$(printf '%s\n' "$FR_LINE" | grep -Fc "$FR_URL")" -eq 1 ] &&
+   printf '%s\n' "$FR_LINE" | grep -qF "$(date +%Y-%m-%d)" &&
+   printf '%s\n' "$FR_LINE" | grep -qF "$FR_HASH"; then
+  echo "ok:   fetch-reference appends URL, date and sha256 to SOURCES.md"
+else
+  echo "FAIL: SOURCES.md line missing URL/date/sha256: [$FR_LINE]"; fail=1
+fi
+
+: >"$FR/curl.log"
+expect 0 "fetch-reference does not fetch an already listed URL without --refresh" \
+  env PATH="$FR/stub:$PATH" FAKE_LOG="$FR/curl.log" FAKE_CODE=200 FAKE_BODY=changed \
+  sh "$FR/tools/fetch-reference.sh" "$FR_URL"
+if [ "$LAST_OUT" = "$FR_SAVED" ] && [ "$(tr -d ' ' <"$FR/curl.log" | wc -l)" -eq 0 ] &&
+   [ "$(grep -Fc "$FR_URL" "$FR/docs/reference/SOURCES.md")" -eq 1 ] &&
+   [ "$(cat "$FR/$FR_SAVED")" = "$FR_BODY" ]; then
+  echo "ok:   a second fetch of a listed URL adds no line and downloads nothing"
+else
+  echo "FAIL: second fetch changed something: [$LAST_OUT]"; fail=1
+fi
+
+expect 0 "fetch-reference refetches a listed URL only with --refresh" \
+  env PATH="$FR/stub:$PATH" FAKE_LOG="$FR/curl.log" FAKE_CODE=200 FAKE_BODY=refreshed \
+  sh "$FR/tools/fetch-reference.sh" --refresh "$FR_URL"
+FR_HASH=$(sha256sum "$FR/$FR_SAVED" | awk '{print $1}')
+if [ "$(cat "$FR/$FR_SAVED")" = refreshed ] &&
+   [ "$(grep -Fc "$FR_URL" "$FR/docs/reference/SOURCES.md")" -eq 1 ] &&
+   grep -F "$FR_URL" "$FR/docs/reference/SOURCES.md" | grep -qF "$FR_HASH"; then
+  echo "ok:   --refresh updates the saved page and its one SOURCES.md line"
+else
+  echo "FAIL: --refresh did not update page/source line"; fail=1
+fi
+
+FR_BEFORE=$(wc -l <"$FR/docs/reference/SOURCES.md" | tr -d ' ')
+: >"$FR/curl.log"
+expect 1 "fetch-reference refuses a host not on the list" \
+  env PATH="$FR/stub:$PATH" FAKE_LOG="$FR/curl.log" \
+  sh "$FR/tools/fetch-reference.sh" https://example.org/x
+case "$LAST_OUT" in
+  *"fetch-reference: STOP host not allowed: example.org"*) echo "ok:   the refusal names the host" ;;
+  *) echo "FAIL: disallowed host output: $LAST_OUT"; fail=1 ;;
+esac
+if [ "$(tr -d ' ' <"$FR/curl.log" | wc -l)" -eq 0 ] &&
+   [ "$(wc -l <"$FR/docs/reference/SOURCES.md" | tr -d ' ')" -eq "$FR_BEFORE" ]; then
+  echo "ok:   a refused host is never downloaded or listed"
+else
+  echo "FAIL: a refused host touched the download log or SOURCES.md"; fail=1
+fi
+
+expect 1 "fetch-reference refuses http://" \
+  env PATH="$FR/stub:$PATH" FAKE_LOG="$FR/curl.log" \
+  sh "$FR/tools/fetch-reference.sh" http://www.3dbrew.org/x
+[ "$(tr -d ' ' <"$FR/curl.log" | wc -l)" -eq 0 ] && echo "ok:   http:// is refused before any download" ||
+  { echo "FAIL: http:// reached the downloader"; fail=1; }
+
+expect 1 "fetch-reference refuses an allowed host only in the path" \
+  env PATH="$FR/stub:$PATH" FAKE_LOG="$FR/curl.log" \
+  sh "$FR/tools/fetch-reference.sh" "https://example.org/https://www.3dbrew.org/x"
+case "$LAST_OUT" in
+  *"fetch-reference: STOP host not allowed: example.org"*) echo "ok:   the path does not make a host allowed" ;;
+  *) echo "FAIL: path-only host output: $LAST_OUT"; fail=1 ;;
+esac
+expect 1 "fetch-reference refuses an allowed host only in the query" \
+  env PATH="$FR/stub:$PATH" FAKE_LOG="$FR/curl.log" \
+  sh "$FR/tools/fetch-reference.sh" "https://example.org/?u=https://www.3dbrew.org/x"
+case "$LAST_OUT" in
+  *"fetch-reference: STOP host not allowed: example.org"*) echo "ok:   the query does not make a host allowed" ;;
+  *) echo "FAIL: query-only host output: $LAST_OUT"; fail=1 ;;
+esac
+
+: >"$FR/curl.log"
+expect 1 "fetch-reference refuses a redirect to a host not on the list" \
+  env PATH="$FR/stub:$PATH" FAKE_LOG="$FR/curl.log" FAKE_CODE=302 \
+  FAKE_REDIRECT=https://example.org/elsewhere FAKE_BODY= \
+  sh "$FR/tools/fetch-reference.sh" https://www.3dbrew.org/redirect
+case "$LAST_OUT" in
+  *"fetch-reference: STOP host not allowed: example.org"*) echo "ok:   the redirect refusal names the target host" ;;
+  *) echo "FAIL: redirect output: $LAST_OUT"; fail=1 ;;
+esac
+if [ "$(tr -d ' ' <"$FR/curl.log" | wc -l)" -eq 1 ] &&
+   [ "$(wc -l <"$FR/docs/reference/SOURCES.md" | tr -d ' ')" -eq "$FR_BEFORE" ]; then
+  echo "ok:   the disallowed redirect is not followed and adds no source line"
+else
+  echo "FAIL: the redirect target was fetched or listed: $(cat "$FR/curl.log")"; fail=1
+fi
+
 area_done tools
