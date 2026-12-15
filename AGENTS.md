@@ -21,6 +21,8 @@ are English.
    extracted from them and all of `build/` stay out. No bytes from the game
    in code, docs, tickets or commits; only offsets, types, addresses and
    counts.
+   This repository is public, and so is every ticket, pull request and
+   comment. What is written there cannot be taken back.
 3. **Stop by name, never guess.** What the port does not implement ends the
    run with a line that names it. Do not cover a stop with a plausible
    default.
@@ -38,6 +40,7 @@ are English.
 - A change to this file or to `tools/loop/` needs the maintainer.
 - A played run needs the maintainer at the device. Use replays.
 - Never stop BananaOS's menu or a process the loop did not start.
+- No subagents. Do the work in this session.
 - End your last message with one line:
   `LOOP: pr|blocked|needs-human <one sentence>`.
 
