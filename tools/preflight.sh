@@ -1,0 +1,102 @@
+#!/bin/sh
+# preflight — the one definition of "this repository is green", in two stages.
+#
+#   sh tools/preflight.sh          the full stage: every test area and the guard
+#   sh tools/preflight.sh --fast   the fast stage, per commit: the guard and the test areas the
+#                                  staged change touches (tools/test-areas.sh).
+#                                  FAST_PATHS=<file> reads the changed paths from that file
+#                                  instead of the index.
+#
+# tools/install-hooks.sh wires both stages into git.
+#
+# Every gate is asserted twice: its exit code and its verdict line. A check that exits 0 with
+# empty output is its own failure class. Each stage prints its time and the time of every gate.
+#
+# Exit: 0 green · 1 a gate failed · 2 a wrong argument.
+set -u
+cd "$(dirname "$0")/.."
+
+MODE=full
+case "${1:-}" in
+  --fast) MODE=fast ;;
+  "") ;;
+  *) echo "usage: sh tools/preflight.sh [--fast]"; exit 2 ;;
+esac
+
+fail=0
+skipped=""  # "; name" per block that was not run, printed in the verdict
+times=""    # ", label N s" per gate, printed in the stage's time line
+t_stage=$(date +%s)
+
+say() { printf '%s\n' "$*"; }
+
+took() { times="$times, $1 $(( $(date +%s) - $2 )) s"; }
+
+gate() { # gate <label> <expected verdict substring> <command...>
+  label=$1
+  want=$2
+  shift 2
+  t0=$(date +%s)
+  out=$("$@" 2>&1)
+  code=$?
+  took "$label" "$t0"
+  gate_eval "$label" "$want" "$code" "$out"
+}
+
+gate_eval() { # gate_eval <label> <expected verdict substring> <exit code> <output>
+  label=$1
+  want=$2
+  code=$3
+  out=$4
+  if [ "$code" -ne 0 ]; then
+    say "FAIL: $label (exit $code)"
+    printf '%s\n' "$out" | sed 's/^/      /'
+    fail=1
+  elif ! printf '%s' "$out" | grep -qF -- "$want"; then
+    say "FAIL: $label ran but never printed \"$want\""
+    fail=1
+  else
+    say "ok:   $label"
+    # A part that was skipped is not covered. Say so here, or PREFLIGHT: PASS reads as
+    # coverage the run did not have.
+    # The verdict line names each one (up to the first colon), so it cannot read as coverage.
+    printf '%s\n' "$out" | grep '^skip ' | sed 's/^/      /' || true
+    # The fixture tests' time per area (tests/run.sh), so the slowest is visible here.
+    printf '%s\n' "$out" | grep '^time  area ' | sed 's/^/      /' || true
+    skipnames=$(printf '%s\n' "$out" | grep '^skip ' | sed -e 's/^skip  *//' -e 's/:.*//' | sed ':a;N;$!ba;s/\n/; /g')
+    [ -z "$skipnames" ] || skipped="$skipped; $skipnames"
+  fi
+}
+
+# The gates. The fast stage runs the areas its change touches; the full stage all of them.
+if [ "$MODE" = fast ]; then
+  if [ -n "${FAST_PATHS:-}" ]; then
+    areas=$(sh tools/test-areas.sh <"$FAST_PATHS")
+  else
+    areas=$(git diff --cached --name-only --no-renames | sh tools/test-areas.sh)
+  fi
+  # shellcheck disable=SC2086
+  gate "fixture tests, areas: $areas" "TESTS: PASS" sh tests/run.sh $areas
+else
+  gate "fixture tests" "TESTS: PASS" sh tests/run.sh
+fi
+gate "repository guard" "GUARD: ok" sh tools/guard-repo.sh
+
+say "time  $MODE stage: $(( $(date +%s) - t_stage )) s (${times#, })"
+if [ "$fail" -ne 0 ]; then
+  say "PREFLIGHT: FAIL"
+  exit 1
+fi
+if [ "$MODE" = fast ]; then
+  # The fast stage covers only its areas.
+  notrun=""
+  for a in $(sh tools/test-areas.sh --all); do
+    case " $areas " in *" $a "*) ;; *) notrun="$notrun $a" ;; esac
+  done
+  [ -z "$notrun" ] || skipped="; test areas${notrun}$skipped"
+fi
+if [ -n "$skipped" ]; then
+  say "PREFLIGHT: PASS (skipped: ${skipped#; } — not checked, not green)"
+else
+  say "PREFLIGHT: PASS"
+fi
