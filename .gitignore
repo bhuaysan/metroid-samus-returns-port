@@ -1,0 +1,81 @@
+# --- game data (never commit) ---
+# The maintainer's own dumps. The folders are ignored whole, so a renamed or
+# extension-less file cannot slip in on an extension rule alone.
+romfiles/
+romfile/
+ROMFILE/
+savefiles/
+Savefiles/
+*.3ds
+*.cci
+*.cia
+*.cxi
+*.app
+*.ncch
+*.romfs
+*.exefs
+*.shbin
+
+# anything extracted or decoded from the game
+extracted/
+romfs/
+exefs/
+import/
+assets/
+code.bin
+code.elf
+
+# Ghidra projects hold the game image
+*.gpr
+*.rep/
+ghidra/
+
+# --- build output ---
+build/
+out/
+dist/
+*.o
+*.a
+*.so
+*.elf
+*.apk
+*.aab
+*.jar
+*.class
+.gradle/
+.cxx/
+local.properties
+CMakeCache.txt
+CMakeFiles/
+
+# --- saves, captures, traces, reference frames ---
+*.sav
+*.state
+*.trace
+captures/
+screenshots/
+reference/frames/
+
+# --- the loop's log: tokens, time and outcome per ticket (never history) ---
+runs/
+
+# --- signing and secrets ---
+*.pem
+*.jks
+*.keystore
+keystore.properties
+.env
+
+# --- private working notes (saved pages, behaviour notes, spikes) ---
+private/
+
+# --- editors, OS, Python ---
+.idea/
+.vscode/
+*.swp
+.DS_Store
+__pycache__/
+*.pyc
+
+# crash dumps that qemu-arm leaves when a guest program dies
+qemu_*.core
