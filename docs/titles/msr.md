@@ -107,3 +107,33 @@ The ACI begins at `0x200`; its ARM11 local system capabilities hold Flag1 at
 | toc | 1 |
 
 Total files: **810**.
+
+## 6. Callers of the CreateThread wrapper (`read`)
+
+The function containing `0x0015b934` is `0x0015b928` (body
+`0x0015b928`–`0x0015b94b`). It takes the processor id from the second stack
+word (caller `[sp+4]`, loaded into `r4` from `[sp,#0xc]` after its own
+`stmdb`), then issues `svc 0x08`.
+
+The callers of `0x0015b928` are wrappers `0x0018bce8` (call site
+`0x0018bd8c`) and `0x002fd0e4` (call site `0x002fd19c`). The first chain
+passes the processor id through `0x001695a0`, `0x00169770` and `0x0013c7d8`;
+the latter derives `r5` as 0 or 1 from `r3` (stored at `[r4,#0x3c]`), and
+all four callers of `0x0013c7d8` pass `r3 = 0`. The second chain passes the
+processor id through `0x002fd0e4`; `0x00426014` forwards it unchanged from
+its caller's stack.
+
+| call site | processor id | source |
+| --- | --- | --- |
+| 0x00100188 | -2 (`0xFFFFFFFE`) | constant, `r5` |
+| 0x001005fa | -2 (`0xFFFFFFFE`) | constant, `r3` |
+| 0x00106080 | -2 (`0xFFFFFFFE`) | constant, `r3` |
+| 0x0011fc40 | 0 | constant, `r3` |
+| 0x00127ce8 | 0 | constant, `r3` |
+| 0x00127d84 | 0 | constant, `r3` |
+| 0x0013eab4 | 0 | constant, `r3` |
+| 0x001521a8 | -2 (`0xFFFFFFFE`) | constant, `r1` |
+| 0x001c9c00 | -2 (`0xFFFFFFFE`) | constant, `r1` |
+| 0x00598c08 | 0 | constant, `r5` |
+| 0x0059aff0 | 1 | constant, `r12` |
+| 0x0059b038 | 1 | constant, `r3` |
