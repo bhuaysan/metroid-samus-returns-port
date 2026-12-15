@@ -12,7 +12,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 
-ALL="tools"
+ALL="romtool tools"
 # The driver's own test (tests/tools) runs it over stub areas: AREA_ROOT holds <area>/run.sh
 # in place of tests/, AREA_LIST names them in place of ALL.
 [ -z "${AREA_LIST:-}" ] || ALL=$AREA_LIST

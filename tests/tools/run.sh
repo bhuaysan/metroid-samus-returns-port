@@ -124,11 +124,14 @@ ta_case "$ALLA" "nowhere/new-file.txt"
 ta_case "$ALLA" "tests/lib.sh"
 ta_case "$ALLA" "tools/preflight.sh"
 ta_case "$ALLA" "tools/guard-repo.sh"
-ta_case "$ALLA" "tests/tools/run.sh"
-ta_case "$ALLA" ""
+ta_case "tools" "tests/tools/run.sh"
+ta_case "tools" ""
+ta_case "romtool tools" "tests/romtool/run.sh"
+ta_case "romtool tools" "romtool/src/romtool.cpp"
+ta_case "romtool tools" "CMakeLists.txt"
 ta_case "$ALLA" "README.md"
 if [ "$ta_ok" -eq 1 ]; then
-  echo "ok:   the fast stage's area selection fails safe (7 cases)"
+  echo "ok:   the fast stage's area selection fails safe (10 cases)"
 else
   echo "FAIL: tools/test-areas.sh selects the wrong areas"; fail=1
 fi
@@ -174,11 +177,11 @@ printf 'tools/guard-repo.sh\n' >"$PF/paths"
 : >"$PF/log"
 expect 0 "preflight --fast runs the mapped areas and the guard" env PF_LOG="$PF/log" FAST_PATHS="$PF/paths" sh "$PF/tools/preflight.sh" --fast
 case "$LAST_OUT" in
-  *"ok:   fixture tests, areas: tools"*"ok:   repository guard"*"time  fast stage: "*"PREFLIGHT: PASS"*)
+  *"ok:   fixture tests, areas: $ALLA"*"ok:   repository guard"*"time  fast stage: "*"PREFLIGHT: PASS"*)
     echo "ok:   preflight's fast stage takes its areas from the change and prints its verdict" ;;
   *) echo "FAIL: preflight --fast: $LAST_OUT"; fail=1 ;;
 esac
-[ "$(cat "$PF/log")" = "args:tools" ] || { echo "FAIL: preflight --fast did not run the tools area: $(cat "$PF/log")"; fail=1; }
+[ "$(cat "$PF/log")" = "args:$ALLA" ] || { echo "FAIL: preflight --fast did not run the mapped areas: $(cat "$PF/log")"; fail=1; }
 expect 2 "preflight refuses an unknown argument" sh tools/preflight.sh --bogus
 case "$LAST_OUT" in
   "usage: sh tools/preflight.sh [--fast]") echo "ok:   preflight names its usage and exits 2 on a wrong argument" ;;
