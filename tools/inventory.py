@@ -387,14 +387,18 @@ def main(argv):
     print()
 
     ex = read_exheader(import_dir)
-    flags_0d = ex[0x0D]
+    # 3dbrew "NCCH/Extended Header" (docs/reference/SOURCES.md): the ACI starts
+    # at 0x200; its ARM11 local system capabilities have Flag1 at +0xC, Flag2
+    # at +0xD and Flag0 at +0xE.
+    flag0 = ex[0x20E]
     print("== ExHeader ==")
-    print(f"system mode: {ex[0x3FF]}")
-    print(f"CPU speed flag: {'set' if (flags_0d & 0x02) else 'clear'}")
-    print(f"L2 cache flag: {'set' if (flags_0d & 0x04) else 'clear'}")
-    print(f"ideal processor: {ex[0x3F4]}")
-    print(f"affinity mask: {ex[0x3F5]}")
-    print(f".code compressed: {'yes' if (flags_0d & 0x01) else 'no'}")
+    print(f"Flag1: 0x{ex[0x20C]:02x} (offset 0x20C, bits not sourced)")
+    print(f"Flag2: 0x{ex[0x20D]:02x} (offset 0x20D, bits not sourced)")
+    print(f"Flag0: 0x{flag0:02x} (offset 0x20E)")
+    print(f"ideal processor: {flag0 & 0x03}")
+    print(f"affinity mask: {(flag0 >> 2) & 0x03}")
+    print(f"Old3DS system mode: {(flag0 >> 4) & 0x0F}")
+    print(f".code compressed: {'yes' if (ex[0x0D] & 0x01) else 'no'}")
     print()
 
     exts = parse_romfs(romfs_path)

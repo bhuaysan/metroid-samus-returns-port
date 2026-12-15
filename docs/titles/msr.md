@@ -76,13 +76,17 @@ The value is a constant loaded before the write.
 
 ## 4. ExHeader (`read`)
 
+The ACI begins at `0x200`; its ARM11 local system capabilities hold Flag1 at
+`+0xC`, Flag2 at `+0xD` and Flag0 at `+0xE` (3dbrew "NCCH/Extended Header").
+
 | field | offset | value |
 | --- | --- | --- |
-| system mode | `0x3FF` | 3 — ASSUMPTION: `0x3FF` is the ExHeader "system mode" field and value `3` means system mode 3; flips if a saved ExHeader description places the field at another offset or defines value `3` differently |
-| CPU speed flag | `0x0D` bit 1 | set |
-| L2 cache flag | `0x0D` bit 2 | clear |
-| ideal processor | `0x3F4` | 0 |
-| affinity mask | `0x3F5` | 0 |
+| Flag1 | `0x20C` | `0x03` — bits not sourced |
+| Flag2 | `0x20D` | `0x01` — bits not sourced |
+| Flag0 | `0x20E` | `0x04` |
+| ideal processor | `0x20E` bits 0-1 | 0 |
+| affinity mask | `0x20E` bits 2-3 | 1 |
+| Old3DS system mode | `0x20E` bits 4-7 | 0 |
 | `.code` compressed | `0x0D` bit 0 | yes |
 
 ## 5. RomFS files per extension (`read`)
