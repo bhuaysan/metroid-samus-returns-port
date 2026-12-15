@@ -7,7 +7,7 @@
 # It fails safe: a path no rule below names, or a change to the gate itself
 # (the driver, the prelude, preflight, the hooks, this file, the guard), runs every area.
 set -eu
-ALL="tools"  # tests/run.sh's order (tests/tools checks)
+ALL="romtool tools"  # tests/run.sh's order (tests/tools checks)
 case "${1:-}" in
   --all) echo "$ALL"; exit 0 ;;
   "") ;;
@@ -23,6 +23,7 @@ while IFS= read -r p || [ -n "$p" ]; do
     tests/run.sh|tests/lib.sh|tools/preflight.sh|tools/install-hooks.sh|tools/test-areas.sh|tools/guard-repo.sh)
       everything=1 ;;
     tests/tools/*|tools/*) add tools ;;
+    tests/romtool/*|romtool/*|CMakeLists.txt) add romtool ;;
     *) everything=1 ;;
   esac
 done
