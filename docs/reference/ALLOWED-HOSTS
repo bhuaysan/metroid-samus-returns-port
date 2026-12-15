@@ -1,0 +1,10 @@
+# Hosts tools/fetch-reference.sh may fetch from. One host per line; # starts a comment.
+3dbrew.org
+www.3dbrew.org
+problemkaputt.de
+developer.arm.com
+www.khronos.org
+registry.khronos.org
+docs.mesa3d.org
+man7.org
+www.kernel.org

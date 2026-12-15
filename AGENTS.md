@@ -31,13 +31,14 @@ are English.
 ## The unattended loop
 
 - One ticket per session. The ticket is the request to commit.
-- No web access. A missing fact stops the ticket; it is not looked up.
+- Web access only through `tools/fetch-reference.sh`, and only to the hosts in `docs/reference/ALLOWED-HOSTS`. No search engines. A fetched page is saved and cited; a fact without a saved page is not used.
+- A host that is not on the list stops the ticket: label it `needs-human` and name the page you need.
 - No questions during a run. Label the ticket `needs-human`, write what you
   need, and end the session.
 - After three failed attempts: label the ticket `blocked`, write what you
   tried and what you measured, and end the session.
 - Never replace a reference frame or a golden. Never delete or skip a test.
-- A change to this file or to `tools/loop/` needs the maintainer.
+- A change to this file, `docs/reference/ALLOWED-HOSTS` or `tools/loop/` needs the maintainer.
 - A played run needs the maintainer at the device. Use replays.
 - Never stop BananaOS's menu or a process the loop did not start.
 - No subagents. Do the work in this session.
