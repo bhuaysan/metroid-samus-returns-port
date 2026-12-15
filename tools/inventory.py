@@ -15,8 +15,9 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-# 3DS kernel call names.  Only entries observable in this image are listed.
-# Numbers whose name is not established from the image are printed as unknown.
+# 3DS kernel call names from Okarina-RGDS runtime/hle/svc_list.inc.
+# Only entries observable in this image are listed; a number missing from
+# that table is printed as "not sourced" rather than guessed.
 SVC_NAMES = {
     0x01: "ControlMemory",
     0x02: "QueryMemory",
@@ -24,28 +25,28 @@ SVC_NAMES = {
     0x08: "CreateThread",
     0x09: "ExitThread",
     0x0A: "SleepThread",
-    0x13: "CreateTimer",
-    0x14: "SetTimer",
+    0x13: "CreateMutex",
+    0x14: "ReleaseMutex",
     0x17: "CreateEvent",
     0x18: "SignalEvent",
     0x19: "ClearEvent",
     0x1E: "CreateMemoryBlock",
     0x1F: "MapMemoryBlock",
     0x20: "UnmapMemoryBlock",
-    0x21: "unknown",
+    0x21: "CreateAddressArbiter",
     0x22: "ArbitrateAddress",
     0x23: "CloseHandle",
     0x24: "WaitSynchronization1",
     0x25: "WaitSynchronizationN",
     0x27: "DuplicateHandle",
     0x28: "GetSystemTick",
-    0x2B: "GetSystemInfo",
-    0x2D: "unknown",
+    0x2B: "GetProcessInfo",
+    0x2D: "ConnectToPort",
     0x32: "SendSyncRequest",
-    0x35: "GetThreadId",
-    0x37: "GetProcessId",
-    0x38: "unknown",
-    0x3A: "unknown",
+    0x35: "GetProcessId",
+    0x37: "GetThreadId",
+    0x38: "GetResourceLimit",
+    0x3A: "GetResourceLimitCurrentValues",
     0x3C: "Break",
 }
 
@@ -362,8 +363,8 @@ def main(argv):
     print("== Kernel calls (unconditional svc, .text) ==")
     print(f"{'number':<8} {'name':<24} {'sites':>5}")
     counts = Counter(imm for _, imm in uncond)
-    for num in sorted(counts, key=lambda x: (x, SVC_NAMES.get(x, "unknown"))):
-        print(f"0x{num:02x}     {SVC_NAMES.get(num, 'unknown'):<24} {counts[num]:>5}")
+    for num in sorted(counts, key=lambda x: (x, SVC_NAMES.get(x, "not sourced"))):
+        print(f"0x{num:02x}     {SVC_NAMES.get(num, 'not sourced'):<24} {counts[num]:>5}")
     print(f"conditional svc sites: {len(cond)}")
     print(f"total unconditional svc sites: {len(uncond)}")
     print()
