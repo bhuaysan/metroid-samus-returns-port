@@ -137,3 +137,33 @@ its caller's stack.
 | 0x00598c08 | 0 | constant, `r5` |
 | 0x0059aff0 | 1 | constant, `r12` |
 | 0x0059b038 | 1 | constant, `r3` |
+
+## 7. Thumb code (`read`)
+
+Ghidra 12.2 through the `rea` MCP server on `build/import/code.elf` resolves
+`0x001005fa` to the Thumb function `0x00100584`–`0x00100609` (134 bytes,
+TMode `1` at entry). The instruction at `0x001005fa` is a 4-byte Thumb `blx`
+to `0x002fd0e4`; it is a real call site, and section 6's address is not a
+mistake. Thumb uses 16-bit opcodes, with long branches and calls occupying two
+halfwords (32 bits), so Thumb code is halfword-aligned; bit 0 of a code value
+selects the Thumb state (problemkaputt.de, GBATEK, "ARM 16bit Instruction Set
+(THUMB Code)", "THUMB.5", "THUMB.19": <https://problemkaputt.de/gbatek.htm>,
+saved in `docs/reference/SOURCES.md`).
+
+Ghidra marks 1,023 function entries in `.text` as Thumb (TMode `1`). They are
+concentrated in two ranges: `0x00100048`–`0x00108d42` (611 entries) and
+`0x002fcee8`–`0x00308cde` (303 entries). The other 109 entries are scattered
+in small groups across `0x001203d8`–`0x006ad148`: prologue-shaped halfword
+seeds outside those ranges (literal pools and data), not a contiguous Thumb
+code region.
+
+Ghidra decodes two Thumb `svc` words at `0x0065aa88` (`0x84`) and
+`0x0065aa8c` (`0x44`); both are inside a data block, not in Thumb code, and
+are not call sites. No `svc` exists in Thumb code:
+
+| number | name | sites |
+| --- | --- | ---: |
+| — | none | 0 |
+
+There are no Thumb `svc` sites, so `tools/inventory.py` keeps its A32-only
+kernel-call scan.
