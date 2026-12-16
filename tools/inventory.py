@@ -345,6 +345,18 @@ def read_exheader(import_dir):
     return ex
 
 
+def kernel_release(ex):
+    """The kernel release version the title asks for, or None.
+
+    3dbrew "NCCH/Extended Header": the ARM11 kernel capabilities are 28 words at 0x170 of the ACI;
+    the one whose top bits are 1111110 holds the version in bits 0-15, the major one in 8-15.
+    """
+    for word in struct.unpack_from("<28I", ex, 0x200 + 0x170):
+        if word >> 25 == 0b1111110:
+            return word & 0xFFFF
+    return None
+
+
 def main(argv):
     if len(argv) != 2:
         print("usage: python3 tools/inventory.py <import-dir>", file=sys.stderr)
@@ -399,6 +411,8 @@ def main(argv):
     print(f"affinity mask: {(flag0 >> 2) & 0x03}")
     print(f"Old3DS system mode: {(flag0 >> 4) & 0x0F}")
     print(f".code compressed: {'yes' if (ex[0x0D] & 0x01) else 'no'}")
+    release = kernel_release(ex)
+    print(f"kernel release version: {'not given' if release is None else f'0x{release:04x}'}")
     print()
 
     exts = parse_romfs(romfs_path)
