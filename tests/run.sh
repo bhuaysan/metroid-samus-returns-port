@@ -16,7 +16,7 @@ cd "$(dirname "$0")/.."
 # driver. An area is added here only by the ticket that brings its first real tests; no empty
 # passing area is listed. Each runtime area owns its files under $FIX/<area> (or its build/
 # subdirectory), so the areas stay independent when run at once.
-ALL="romtool tools"
+ALL="romtool boundary tools"
 # The driver's own test (tests/tools) runs it over stub areas: AREA_ROOT holds <area>/run.sh
 # in place of tests/, AREA_LIST names them in place of ALL.
 [ -z "${AREA_LIST:-}" ] || ALL=$AREA_LIST

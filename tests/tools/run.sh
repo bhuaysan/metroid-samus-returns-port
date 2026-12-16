@@ -110,8 +110,8 @@ else
   echo "FAIL: tests/run.sh's verdict over stub areas"; fail=1
 fi
 
-# (4) The fast stage's selection fails safe, maps the runtime modules to their future areas,
-# and the area lists agree: tools/test-areas.sh, tests/run.sh and tests/<area>/run.sh.
+# (4) The fast stage's selection fails safe, maps the runtime modules to their areas, and the
+# area lists agree: tools/test-areas.sh, tests/run.sh and tests/<area>/run.sh.
 ta() { printf '%s\n' "$@" | sh tools/test-areas.sh; }
 ALLA=$(sh tools/test-areas.sh --all)
 ta_ok=1
@@ -130,10 +130,10 @@ ta_case "romtool tools" "tests/romtool/run.sh"
 ta_case "romtool tools" "romtool/src/romtool.cpp"
 ta_case "$ALLA" "CMakeLists.txt"
 ta_case "$ALLA" "README.md"
-# The runtime areas do not exist yet, so their mapped rules fall back to all present areas.
-ta_case "$ALLA" "runtime/shared/boundary.h"
-ta_case "$ALLA" "tests/boundary/run.sh"
-ta_case "$ALLA" "app/jni/input.h"
+# The boundary area exists now; the other runtime rules still fall back to all present areas.
+ta_case "boundary tools" "runtime/shared/boundary.h"
+ta_case "boundary tools" "tests/boundary/run.sh"
+ta_case "boundary tools" "app/jni/input.h"
 ta_case "$ALLA" "runtime/guest/loader.cpp"
 ta_case "$ALLA" "runtime/hle/svc.cpp"
 ta_case "$ALLA" "tests/guest/run.sh"
@@ -147,9 +147,10 @@ if [ "$ta_ok" -eq 1 ]; then
 else
   echo "FAIL: tools/test-areas.sh selects the wrong areas"; fail=1
 fi
-# The same mapping with the runtime areas in ALL (as their import tickets will add them).
+# The same mapping with the remaining runtime areas in ALL (as their import tickets will add
+# them).
 FU=$FIX/test-areas-future; rm -rf "$FU"; mkdir -p "$FU/tools"
-sed 's/^ALL="romtool tools"/ALL="romtool pica boundary guest tools"/' tools/test-areas.sh >"$FU/tools/test-areas.sh"
+sed 's/^ALL="romtool boundary tools"/ALL="romtool pica boundary guest tools"/' tools/test-areas.sh >"$FU/tools/test-areas.sh"
 taf() { printf '%s\n' "$@" | sh "$FU/tools/test-areas.sh"; }
 TAFA="romtool pica boundary guest tools"
 taf_ok=1
