@@ -2,7 +2,7 @@
 """Generate runtime/pica/pica_names.inc from the saved 3dbrew page.
 
 Usage (from the repository root):
-    python3 tools/gen-pica-names.py > runtime/pica/pica_names.inc
+    python3 tools/gen-pica-names.py [<saved page>] > runtime/pica/pica_names.inc
 
 Source: the saved page https://www.3dbrew.org/wiki/GPU/Internal_Registers at
 private/reference/www.3dbrew.org/wiki_GPU_Internal_Registers (listed in
@@ -15,7 +15,7 @@ import sys
 
 PAGE = "private/reference/www.3dbrew.org/wiki_GPU_Internal_Registers"
 
-text = open(PAGE, encoding="utf8").read()
+text = open(sys.argv[1] if len(sys.argv) > 1 else PAGE, encoding="utf8").read()
 start = text.index('id="Register_list"')
 end = text.index('id="Miscellaneous_registers"')
 names = {}
