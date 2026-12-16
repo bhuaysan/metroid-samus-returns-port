@@ -88,6 +88,16 @@ Protected paths are the rules (`AGENTS.md` and its like), `ALLOWED-HOSTS`,
 `tests/tools/`, and every deleted test file. A ticket that adds a test area
 changes the gate, so it always waits for the maintainer.
 
+Measured on 2026-12-16, with a stand-in for GitHub:
+
+- #35 before its rework, whose faults the maintainer had found: without the
+  list of lines one review of two found the title addresses and none the
+  unsourced claim; with it three of three found both. One case is not a rate.
+- #36 (8,700 lines), review and repair by the loop: fix, fix, pass, fix, so it
+  ended with the maintainer. 22 minutes and 1.11 USD. The points were real and
+  got fewer, but a change of this size does not pass in two repairs. Small
+  tickets are what makes the switch useful.
+
 Turn the switch on only after the trial's "keep": the reviewer's verdicts are
 compared with the maintainer's decisions first.
 

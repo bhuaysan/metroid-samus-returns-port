@@ -14,7 +14,12 @@ and opens the pull request. Do not push, and do not change git hooks.
    committed counts.
 4. Run the checks the ticket names, then `sh tools/preflight.sh`. A result
    counts only when its command printed it in this session.
-5. End in exactly one of three ways, with files in `/out`:
+5. A reviewer reads your commits next. Do its work first: answer step 4 of
+   `tools/loop/review.md` for your own change, and settle every line that
+   `sh tools/loop/review-hints.sh origin/main HEAD` prints. Imported comments
+   are the usual fault: a page that is not in `docs/reference/SOURCES.md`, a
+   note that does not exist here, half of a reference that was cut.
+6. End in exactly one of three ways, with files in `/out`:
    - the work is done, checked and committed: `/out/outcome` holds `pr`,
      `/out/title` the title of the pull request, `/out/body.md` its text in
      three parts: Change, Evidence, Risk;
@@ -23,7 +28,7 @@ and opens the pull request. Do not push, and do not change git hooks.
    - a decision or a fact is missing: `/out/outcome` holds `needs-human`,
      `/out/body.md` what you need.
    The files are in English and become public: no bytes from the game.
-6. End your last message with one line:
+7. End your last message with one line:
    `LOOP: pr|blocked|needs-human <one sentence>`
 
 The ticket follows.
