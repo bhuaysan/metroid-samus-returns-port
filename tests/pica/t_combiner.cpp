@@ -100,7 +100,7 @@ int main() {
         {0, 0, 0x0EE00EE1, 0x0C0},  // the fragment primary colour read (lighting)
         {0, 0, 0x0EE20EE0, 0x0C0},  // the fragment secondary colour read
         {3, 0, 0x0FF60FFF, 0x0D8},  // texture 3 read
-        {0, 0, 0x0EED0EE0, 0x0C0},  // the previous buffer read by the first stage 
+        {0, 0, 0x0EED0EE0, 0x0C0},  // the previous buffer read by the first stage
         {0, 0, 0x0EEF0EE0, 0x0C0},  // previous read by the first stage
     };
     for (const Case& k : cases) {

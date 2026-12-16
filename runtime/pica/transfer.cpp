@@ -24,8 +24,8 @@ bool transfer_sizes(const Transfer& t, uint32_t* in_bytes, uint32_t* out_bytes) 
 
 // An input pixel is the bytes A, B, G, R (COLORBUFFER_FORMAT, "reverse byte order"); the output
 // keeps B, G, R. The 2x1 downscale is "a box filter": each output channel is the mean of the two
-// input pixels next to each other along the first axis, rounded down (no page gives the
-// rounding).
+// input pixels next to each other along the first axis. ASSUMPTION: the mean is rounded down (no
+// page gives the rounding); flips if a 3DS frame shows another rounding.
 void display_transfer(const Transfer& t, const uint8_t* in, uint8_t* out) {
   const bool half = (t.flags >> 24 & 3) == 1;
   const uint32_t out_w = half ? t.out_w / 2 : t.out_w;

@@ -39,7 +39,9 @@ bool vtx_func(Gpu&, uint32_t, uint32_t param, uint32_t mask) { return mask == 0x
 // GPUREG_COLOR_OPERATION resets the maximum ... Writes made while another fragment operation
 // mode is selected do not reset the maximum" (3dbrew). Gas mode is fragment operation mode 1,
 // bits 0-1 of 0x100 (3dbrew, GPUREG_COLOR_OPERATION). In gas mode it stops, whatever the value
-// and mask; the mode is read as stored at the time of the write.
+// and mask. "While gas mode is selected" is read as: as register 0x100 stands when 0x125 is
+// written. ASSUMPTION: the GPU has applied every earlier write to 0x100 by then; flips if a 3DS
+// frame shows a reset by the mode before or after it.
 bool gas_accmax_feedback(Gpu& gpu, uint32_t, uint32_t, uint32_t) {
   return (gpu.reg(0x100) & 3) != 1;
 }

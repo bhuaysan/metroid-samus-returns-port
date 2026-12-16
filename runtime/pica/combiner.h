@@ -5,9 +5,10 @@
 //
 // Pages: https://www.3dbrew.org/wiki/GPU/Internal_Registers (GPUREG_TEXENVi_SOURCE, _OPERAND,
 // _COMBINER, _COLOR, _SCALE, GPUREG_TEXENV_UPDATE_BUFFER, the framebuffer registers), gbatek
-// "3DS GPU" (the same tables), and for the arithmetic of the combine modes, which neither page
+// "3DS GPU" (the same tables), and for the arithmetic of the combine modes 0-6, which neither page
 // gives, Khronos "glTexEnv" (OpenGL ES 1.1),
-// https://registry.khronos.org/OpenGL-Refpages/es1.1/xhtml/glTexEnv.xml.
+// https://registry.khronos.org/OpenGL-Refpages/es1.1/xhtml/glTexEnv.xml. No page gives that of
+// modes 8 and 9: an ASSUMPTION at combine() in combiner.cpp.
 #pragma once
 
 #include <stdint.h>
@@ -64,7 +65,7 @@ struct Combiner {
   bool unknown_alpha, unknown_rgb;
   uint32_t unknown_reg;
   // When combiner_config() stops for a read of source 1 or 2 with lighting on: the reason, put
-  // after the register's name in the STOP line (pipeline::Pipeline::draw); else nullptr.
+  // after the register's name in the STOP line by the caller; else nullptr.
   const char* stop_why;
   // Lighting on and source 1 or 2 read (lighting_check() passed): source 1 is the fragment
   // primary colour, `lit_primary` (its ambient part, the same for every fragment, R, G, B, A in
@@ -111,12 +112,12 @@ uint32_t combiner_config(const Gpu& gpu, Combiner* c);
 // discarded. With `c.fog` the result goes through fog_glsl()'s pica_fog().
 // The colour is output 0, and output 1 is `out vec4 pica_tag`, every channel `uniform float
 // pica_tag_value` (the caller's per-pixel record of an alpha left unknown).
-// `count` other than kCountNone makes a program that only counts fragments
-// (pipeline::Pipeline::draw); after the alpha test it discards, with kCountTagged, a fragment at
-// a pixel whose texel of `uniform highp sampler2D pica_tag_map` is below 0.5 (the fragments of a
-// draw that would read an alpha left unknown); with kCountFactorNonZero, when zero_factor(c)
-// holds, a fragment whose other argument of that Modulate is exactly 0.0 in R, G and B (the
-// fragments whose colour could depend on sources 1 and 2; when it does not hold, none).
+// `count` other than kCountNone makes a program that only counts fragments; after the alpha test
+// it discards, with kCountTagged, a fragment at a pixel whose texel of `uniform highp sampler2D
+// pica_tag_map` is below 0.5 (the fragments of a draw that would read an alpha left unknown); with
+// kCountFactorNonZero, when zero_factor(c) holds, a fragment whose other argument of that Modulate
+// is exactly 0.0 in R, G and B (the fragments whose colour could depend on sources 1 and 2; when
+// it does not hold, none).
 // Returns kNumRegs, or SH_OUTMAP_O0 (0x050) when a stage reads the primary colour and `v` does
 // not map all four of its components, or when c.lit_light holds a light and not
 // combiner_lit_mapped().

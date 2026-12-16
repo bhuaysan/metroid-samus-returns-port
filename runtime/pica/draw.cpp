@@ -98,8 +98,10 @@ uint32_t attributes(const Gpu& g, Draw* d) {
 // What else a DRAWELEMENTS reads (3dbrew GPU/Internal Registers; gbatek "3DS GPU"):
 //   0x25E PRIMITIVE_CONFIG bits 8-9 the mode (0 triangles, 1 strip, 2 fan, 3 "geometry
 //         primitive"), 0-3 the output count (the shader's); 0x229 GEOSTAGE_CONFIG and 0x253
-//         GEOSTAGE_CONFIG2 bit 8 "Drawing triangle elements", 0x253 bit 0 "0 = draw elements":
-//         mode 3 with both bits 8 set is a triangle list, mode 1 with both clear a strip;
+//         GEOSTAGE_CONFIG2 bit 8 "Drawing triangle elements", 0x253 bit 0 "0 = draw elements".
+//         Both bits 8 are 1 "when using vertex buffers and drawing elements in triangles mode",
+//         else 0. ASSUMPTION: mode 3 with both set is a triangle list, as mode 0 names one; flips
+//         if a 3DS frame shows such a draw as anything else. Mode 1 with both clear is the strip;
 //   0x245 START_DRAW_FUNC0 bit 0 "0 = drawing";
 //   0x227 INDEXBUFFER_CONFIG bits 0-27 the offset from the base, 31 "1 = unsigned short";
 //         0x228 NUMVERTICES the index count;

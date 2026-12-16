@@ -30,9 +30,9 @@ enum : uint8_t {
 
 // How many of the three sources a combine reads: "GL_REPLACE Arg0", "GL_MODULATE Arg0 x Arg1",
 // "GL_ADD", "GL_ADD_SIGNED", "GL_SUBTRACT" two, "GL_INTERPOLATE Arg0 x Arg2 + Arg1 x (1 - Arg2)"
-// three (Khronos "glTexEnv" (OpenGL ES 1.1)); "Multiply then add" and "Add then multiply"
-// three; Dot3 RGB (6) the first two. 0: a value without an implementation (7 Dot3 RGBA;
-// 10-15 unlisted).
+// three (Khronos "glTexEnv" (OpenGL ES 1.1)); "Multiply then add" and "Add then multiply" three by
+// the ASSUMPTION at combine(); Dot3 RGB (6) the first two. 0: a value without an implementation (7
+// Dot3 RGBA; 10-15 unlisted).
 constexpr uint8_t kArgs[16] = {1, 2, 2, 2, 3, 2, 2, 0, 3, 3, 0, 0, 0, 0, 0, 0};
 
 // The source values listed (3dbrew "Source values"): 0 primary colour, 1 and 2 the fragment
@@ -85,10 +85,12 @@ Operand alpha_operand(uint8_t op) {
   return {{c, c, c}, (op & 1) != 0};
 }
 
-// One combine on one component: GL ES 1.1's table for 0-5, and the two multiply forms 8 and 9;
-// then the scale and
-// the clamp: "The RGB and alpha results of the texture function are multiplied by the values of
-// GL_RGB_SCALE and GL_ALPHA_SCALE, respectively, and clamped to the range [0, 1]" (glTexEnv).
+// One combine on one component: GL ES 1.1's table for 0-5. For 8 and 9 the pages give only the
+// names "Multiply then add" and "Add then multiply". ASSUMPTION: 8 is Arg0 x Arg1 + Arg2, and 9 is
+// min(Arg0 + Arg1, 1) x Arg2, the sum clamped before the product; flips if a 3DS frame shows
+// otherwise. Then the scale and the clamp: "The RGB and alpha results of the texture function are
+// multiplied by the values of GL_RGB_SCALE and GL_ALPHA_SCALE, respectively, and clamped to the
+// range [0, 1]" (glTexEnv).
 float combine(uint8_t mode, float a, float b, float c, uint8_t scale) {
   float r = a;
   switch (mode) {

@@ -70,9 +70,9 @@ bool lighting_on(const Gpu& g) { return g.reg(0x08F) == 1 && g.reg(0x1C6) == 0; 
 //         than "0x4", bit 31 other than "0x1", 4-7 "Light environment configuration" other than
 //         the values listed (0-6, 8), and the unlisted bits 1, 12-15, 20-21, 26.
 //         Bump mode 1, a normal map, is implemented (lighting_colours()). Under bump mode 0
-//         ("none") bits 22-23 and 30 configure nothing: "Bits 22-23 select the texture unit whose
-//         colour after sampling is used" by the bump modes, bit 30 the normal map's z; they are
-//         let through.
+//         ("Not used") bits 22-23 "Bump map texture unit" and 30 "Recalculate bump vectors" are
+//         let through. ASSUMPTION: they configure nothing then; flips if a 3DS frame of a draw
+//         without a bump map changes with them.
 //   0x1C4 CONFIG1: for an enabled light, its shadow (bit id), spot light (8 + id) or distance
 //         attenuation (24 + id) enabled ("0 = enabled, 1 = disabled"); a lookup table other than
 //         D0 enabled (17 D1, 19 FR, 20 RB, 21 RG, 22 RR; D0, bit 16, below); bit 18 other than
@@ -100,7 +100,8 @@ bool lighting_on(const Gpu& g) { return g.reg(0x08F) == 1 && g.reg(0x1C6) == 0; 
 // reflection tables stop when enabled: off, each "reads as the constant 1.0" ("its value will
 // always read a constant 1.0", CONFIG0, 3dbrew), so specular1 enters the secondary colour
 // unscaled. Clamp highlights (CONFIG0 bit 27) and the geometric factors (LIGHTi_CONFIG bits 2-3)
-// act only on the secondary colour and are let through.
+// are let through; the pages name them and no more. ASSUMPTION: they act only on the secondary
+// colour, as lighting_colours() has them; flips if a 3DS frame shows them in the primary colour.
 //
 // Register 0x1D4 is on no page with a name (gbatek lists it among the undocumented registers:
 // "R/W=0FFFFF03h", "0-1 UNKNOWN", "8-31 UNKNOWN"). ASSUMPTION: 0x1D4 = 1 leaves the lighting as
@@ -286,11 +287,13 @@ uint32_t lighting_setup(const Gpu& g, bool primary, bool secondary, float ambien
     const uint32_t* t = g.lighting_table(0);
     for (uint32_t i = 0; i < 256; ++i) lut[i] = float(t[i] & 0xFFFFFF);
   }
-  // CONFIG0 bit 27 "Clamp highlights" (3dbrew), the secondary colour's alone.
+  // CONFIG0 bit 27 "Clamp highlights" (3dbrew); for the secondary colour alone by the ASSUMPTION
+  // at lighting_check().
   const uint32_t c0 = g.reg(0x1C3);
   if (secondary && (c0 & 0x08000000u) != 0) shape |= kLitClamp;
   // CONFIG0 bits 28-29 "Bump mode" 1, bits 22-23 "Bump map texture unit", bit 30 "Recalculate
-  // bump vectors (0 = Enable)" (3dbrew). The normal serves both colours.
+  // bump vectors (0 = enabled)" (3dbrew). ASSUMPTION: the normal serves both colours; flips if a
+  // 3DS frame shows the primary or the secondary colour without it.
   if ((c0 >> 28 & 3) == 1) {
     shape |= kLitBump | (c0 >> 22 & 3) << kLitBumpUnitShift;
     if ((c0 & 0x40000000u) == 0) shape |= kLitRenorm;

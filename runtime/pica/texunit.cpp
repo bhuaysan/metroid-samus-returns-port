@@ -11,9 +11,10 @@ namespace pica {
 // GPUREG_TEXUNIT_CONFIG (0x080): bits 0-2 "Texture 0/1/2 enabled", 3 "0x0", 8-9 "Texture 3
 // coordinates", 10 "Texture 3 enabled", 12 "0x1", 13 "Texture 2 coordinates" (0 texture 2,
 // 1 texture 1), 16 "Clear texture cache", 17-31 "0x0" (3dbrew; gbatek marks bit 16 "(W)" and
-// 24-25 "UNKNOWN"). Bit 16 is a trigger, not state: hardware does not keep it, and the register
-// file keeps whatever the last write's mask let through, so it is not read here; a renderer's
-// texture cache follows memory writes instead. Bits 8-9 only matter with texture 3, which stops.
+// 24-25 "UNKNOWN"). Bit 16 is not read here: the register file keeps whatever the last write's
+// mask let through, and a renderer's texture cache follows memory writes instead. ASSUMPTION: the
+// bit acts once, when written, and is no state a later draw depends on; flips if a 3DS frame
+// shows a draw that does. Bits 8-9 only matter with texture 3, which stops.
 //
 // GPUREG_TEXUNIT_LOD_ENABLE (0x064) bit 0: "When disabled, the level of detail is 0 ... and the
 // magnification filter is always used"; 0 stops.
