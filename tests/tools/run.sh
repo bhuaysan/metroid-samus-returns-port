@@ -441,7 +441,8 @@ fi
 unset GIT_INDEX_FILE GIT_DIR GIT_WORK_TREE GIT_PREFIX
 LP=$FIX/loop; rm -rf "$LP"; mkdir -p "$LP/stub" "$LP/states" "$LP/repo/tools/loop" "$LP/import"
 cp tools/loop/run.sh tools/loop/release.sh tools/loop/prompt.md tools/loop/review.md \
-  tools/loop/rework.md tools/loop/review-hints.sh tools/loop/publish-check.py "$LP/repo/tools/loop/"
+  tools/loop/rework.md tools/loop/review-hints.sh tools/loop/publish-check.py \
+  tools/loop/plan.md tools/loop/plan-check.py tools/loop/stop-line.sh "$LP/repo/tools/loop/"
 REAL_GIT=$(command -v git)
 # The driver's own traffic with GitHub is `git fetch` and `git push`; its local fetches start
 # with an option (-C, -c) and run for real.
@@ -466,7 +467,11 @@ set -eu
 printf '%s\n' "$*" | head -n 1 >>"$FAKE_LOG/sandbox"
 tree=$1 OUT=""; shift
 while [ "$1" != -- ]; do
-  case "$1" in --out) OUT=$2; shift 2 ;; --ro) shift 3 ;; *) shift ;; esac
+  case "$1" in
+    --out) OUT=$2; shift 2 ;;
+    --ro) [ "$3" != /in ] || export IN="$2"; shift 3 ;;
+    *) shift ;;
+  esac
 done
 shift
 export OUT
@@ -479,11 +484,17 @@ case "$1" in
           v=$(echo "${FAKE_VERDICTS:-pass}" | cut -d ' ' -f "$n")
           if [ -n "$v" ] && [ "$v" != silent ]; then echo "$v" >"$OUT/verdict"; echo "Reason $n" >"$OUT/review.md"; fi ;;
         *-rework/out) sh "$FAKE_REWORK" ;;
+        *-plan/out) echo x >>"$FAKE_LOG/plans"; sh "$FAKE_PLAN" ;;
         *) if [ -n "${FAKE_SESSION:-}" ]; then sh "$FAKE_SESSION"; fi ;;
       esac
       if [ -n "${FAKE_EVENTS:-}" ]; then cat "$FAKE_EVENTS"; fi ;;
   git) shift 5; exec git bundle create -q "$OUT/branch.bundle" "$@" ;;
-  sh) git log -1 --format=%s >>"$FAKE_LOG/preflight"
+  sh) if [ "$2" = -c ]; then  # the game
+        echo x >>"$FAKE_LOG/plays"
+        printf '%s\n' "${FAKE_BUILD:-GUEST BUILD: PASS build/guest/guest}" "guest: enter" "${FAKE_STOP:-}"
+        exit 3
+      fi
+      git log -1 --format=%s >>"$FAKE_LOG/preflight"
       # FAKE_RED: the subject of the one commit that is not green.
       [ "$(git log -1 --format=%s)" != "${FAKE_RED:-}" ] || { echo "PREFLIGHT: FAIL"; exit 1; }
       printf '%s\n' "${FAKE_PREFLIGHT:-PREFLIGHT: PASS}" ;;
@@ -501,7 +512,10 @@ case "${1:-} ${2:-}" in
   "repo view") echo owner ;;
   "issue list")
     case "$*" in
-      *"--label ready"*) printf '%s\n' "${FAKE_READY:-[]}" ;;
+      *"--label ready"*)
+        if [ -s "$FAKE_LOG/created" ]; then printf '%s\n' "${FAKE_READY_AFTER:-[]}"
+        else printf '%s\n' "${FAKE_READY:-[]}"; fi ;;
+      *"--state all"*) cat "$FAKE_TICKETS" ;;
       *"number,body,labels,author"*)
         if [ -n "${FAKE_ISSUES_JSON:-}" ]; then cat "$FAKE_ISSUES_JSON"; else printf '[]\n'; fi ;;
       *) echo "fake gh: unexpected issue list: $*" >&2; exit 1 ;;
@@ -510,6 +524,9 @@ case "${1:-} ${2:-}" in
     num=$3
     case "$*" in
       *"--json body,comments"*)
+        if [ -n "${FAKE_LONG:-}" ]; then
+          head -c "$FAKE_LONG" /dev/zero | tr '\0' x | jq -Rs '{body: ., comments: []}'; exit 0
+        fi
         printf '%s\n' '{"body":"Ticket body","comments":[
           {"author":{"login":"owner"},"body":"Owner comment"},
           {"author":{"login":"stranger"},"body":"Stranger comment"}]}' ;;
@@ -522,6 +539,9 @@ case "${1:-} ${2:-}" in
       *) echo "fake gh: unexpected issue view: $*" >&2; exit 1 ;;
     esac ;;
   "issue edit"|"issue comment"|"pr create"|"pr comment") : ;;
+  "issue create")
+    echo x >>"$FAKE_LOG/created"
+    echo "https://github.com/owner/repo/issues/$((199 + $(wc -l <"$FAKE_LOG/created")))" ;;
   "pr merge") exit "${FAKE_MERGE_EXIT:-0}" ;;
   "pr list") echo 41 ;;
   *)
@@ -567,9 +587,10 @@ ready() { printf '[{"number":%s,"title":"%s","author":{"login":"%s"}}]' "$1" "$2
 # loop_run <case> <VAR=value...>: one call of the driver; its logs are $LP/<case>/{gh,git,...}.
 loop_run() {
   LOG=$LP/$1; shift
-  mkdir -p "$LOG"; : >"$LOG/reviews"; : >"$LOG/gh"; : >"$LOG/git"; : >"$LOG/sandbox"; : >"$LOG/preflight"; : >"$LOG/public"
+  mkdir -p "$LOG"; : >"$LOG/created"; : >"$LOG/plans"; : >"$LOG/plays"
+  : >"$LOG/reviews"; : >"$LOG/gh"; : >"$LOG/git"; : >"$LOG/sandbox"; : >"$LOG/preflight"; : >"$LOG/public"
   (cd "$LP/repo" && env PATH="$LP/stub:$PATH" FAKE_LOG="$LOG" SANDBOX="$LP/stub/sandbox.sh" \
-    IMPORT="$LP/import" OKARINA= FAKE_STATE_DIR="$LP/states" MERGE_WAIT=0 DRY_RUN=0 MAX_TICKETS=1 "$@" \
+    IMPORT="$LP/import" OKARINA= FAKE_STATE_DIR="$LP/states" MERGE_WAIT=0 PLAN=0 DRY_RUN=0 MAX_TICKETS=1 "$@" \
     sh tools/loop/run.sh)
 }
 # last_run <ticket>: the directory of its latest run.
@@ -758,6 +779,13 @@ check "a session without an outcome is blocked, with a comment" \
   sh -c 'grep -qx "outcome blocked" "$1/summary.txt" && grep -q "ended without an outcome" "$2/public" &&
     grep -q "issue edit 9 --add-label blocked --remove-label in-progress" "$2/gh"' _ "$(last_run 9)" "$LP/silent"
 
+# A prompt longer than one argument may be: the stand-in gh repeats the ticket's text.
+expect 0 "the loop runs a ticket with a very long text" \
+  loop_run long FAKE_READY="$(ready 38 'Long')" FAKE_LONG=200000 FAKE_SESSION="$LP/session-pr"
+check "the session gets it as a file" \
+  sh -c 'grep -q "Read the file /in/prompt.txt" "$1/sandbox" && grep -q "outcome pr" "$2/summary.txt" &&
+    [ "$(wc -c <"$2/in/prompt.txt")" -gt 120000 ]' _ "$LP/long" "$(last_run 38)"
+
 cat >"$LP/session-human" <<'S'
 echo needs-human >"$OUT/outcome"; echo "The page X is missing" >"$OUT/body.md"
 S
@@ -805,6 +833,138 @@ check "a second loop does not start" \
 expect 1 "the loop stops without the game image" \
   loop_run noimage IMPORT="$LP/none" FAKE_READY="$(ready 16 'No image')"
 check "and names what is missing" sh -c 'case "$1" in *"STOP no imported game image"*) ;; *) exit 1 ;; esac' _ "$LAST_OUT"
+
+# The planner: what stops the game, and what an empty list starts.
+ARB="guest: STOP unimplemented svc 0x21 CreateAddressArbiter at site 0x00113fe0"
+ticket_json() { # ticket_json <number> <state> <title> <body> [label]
+  jq -n --argjson n "$1" --arg s "$2" --arg t "$3" --arg b "$4" --arg l "${5:-}" \
+    '{number:$n,state:$s,title:$t,body:$b,author:{login:"owner"},labels:(if $l == "" then [] else [{name:$l}] end)}'
+}
+{ ticket_json 28 OPEN "Import map" "CreateAddressArbiter and everything else" needs-human
+  ticket_json 18 OPEN "Threads and arbiter" "Switch \`CreateAddressArbiter\` on."
+  ticket_json 17 CLOSED "Kernel memory" "done"; } | jq -s . >"$LP/covered.json"
+jq 'map(select(.number != 18))' "$LP/covered.json" >"$LP/open.json"
+jq '. + [{number:19,state:"OPEN",title:"Waits",body:"x",author:{login:"owner"},labels:[{name:"in-progress"}]}]' \
+  "$LP/covered.json" >"$LP/waiting.json"
+
+# proposal <file> <title> <more text>: a script line that writes one valid proposal.
+proposal() {
+  cat <<S
+mkdir -p "\$OUT/tickets"; cat >"\$OUT/tickets/$1.md" <<'T'
+# $2
+
+## Source
+The files runtime/hle/svc_handles.cpp at the reference commit, and the line the game ended with.
+
+## What comes
+The address arbiter: create, signal, wait with and without a time limit. ${4:-}
+
+## What stays out
+Every other kernel call and every service.
+
+$3
+
+## Done when
+\`cmake --build build && sh tests/run.sh guest\` is green with no skipped tests.
+T
+S
+}
+{ echo 'cat "$IN/stop.txt" >"$FAKE_LOG/in-stop"; cat "$IN/tickets.md" >"$FAKE_LOG/in-tickets"; cat "$IN/map.md" >"$FAKE_LOG/in-map"'
+  proposal 1 "Add the address arbiter" "" "The rest is proposal 2."
+  proposal 2 "Add the second part of it" "## Blocked by proposal 1"
+  proposal 3 "Change the loop for it" "" "Also edit tools/loop/run.sh."
+  proposal 4 "A fourth ticket too many" ""; } >"$LP/plan-good"
+
+# planned <case> <VAR=value...>: one call of the driver with the planner on and a clean history.
+planned() {
+  c=$1; shift
+  rm -f "$LP/repo/runs/"*.tsv "$LP/repo/runs/asked.txt"
+  expect 0 "the loop runs the case '$c'" loop_run "$c" PLAN=1 FAKE_STOP="$ARB" FAKE_PLAN="$LP/plan-good" "$@"
+}
+planned covered FAKE_TICKETS="$LP/covered.json" FAKE_READY="$(ready 40 'Work')" FAKE_SESSION="$LP/session-pr"
+check "a line an open ticket names starts no planner, and the work goes on" \
+  sh -c '[ ! -s "$1/plans" ] && [ "$(wc -l <"$1/plays")" -eq 1 ] && grep -q "pr create" "$1/gh"' _ "$LP/covered"
+expect 0 "the loop runs again on the same main" loop_run samemain PLAN=1 FAKE_STOP="$ARB" FAKE_TICKETS="$LP/covered.json" \
+  FAKE_READY="$(ready 41 'Work')" FAKE_SESSION="$LP/session-pr"
+check "the game starts once per state of main" test ! -s "$LP/samemain/plays"
+
+planned newline FAKE_TICKETS="$LP/open.json" FAKE_READY="$(ready 42 'Work')" FAKE_READY_AFTER="$(ready 200 'Add the address arbiter')" \
+  FAKE_SESSION="$LP/session-pr"
+check "a line no ticket names starts the planner; the import map does not count as one" \
+  test "$(wc -l <"$LP/newline/plans")" -eq 1
+check "the planner gets the line without its call site, the tickets and the map" \
+  sh -c '[ "$(cat "$1/in-stop")" = "guest: STOP unimplemented svc 0x21 CreateAddressArbiter" ] &&
+    grep -q "#17 Kernel memory" "$1/in-tickets" && ! grep -q "Import map" "$1/in-tickets" && grep -q "everything else" "$1/in-map"' \
+  _ "$LP/newline"
+check "at most three tickets are created" test "$(grep -c 'issue create' "$LP/newline/gh")" -eq 3
+check "the first is ready, the second waits for it, the third changes the loop and waits for the maintainer" \
+  sh -c 'grep -q "title Add the address arbiter .*--label planned --label ready" "$1/gh" &&
+    grep "title Add the second part" "$1/gh" | grep -q -- "--label planned$" && grep -q "## Blocked by #200" "$1/public" &&
+    grep -q "title Change the loop for it .*--label planned --label needs-human" "$1/gh"' _ "$LP/newline"
+check "each ticket has its whole text" \
+  test "$(grep -c '^The address arbiter: create' "$LP/newline/public")" -eq 3
+check "a text names another proposal by its title, not by a number nobody knows" \
+  sh -c 'grep -q "The rest is \"Add the second part of it\"\." "$1" && ! grep -q "proposal [0-9]" "$1"' _ "$LP/newline/public"
+check "the loop takes a new ticket at once" grep -q "issue edit 200 --add-label in-progress" "$LP/newline/gh"
+expect 0 "the loop runs again with the same line" loop_run sameline PLAN=1 FAKE_STOP="$ARB" FAKE_TICKETS="$LP/open.json" \
+  FAKE_PLAN="$LP/plan-good" FAKE_READY="$(ready 43 'Work')" FAKE_SESSION="$LP/session-pr"
+check "the same line on the same main is not planned twice" test ! -s "$LP/sameline/plans"
+
+planned empty FAKE_TICKETS="$LP/covered.json"
+check "an empty list starts the planner too" test "$(wc -l <"$LP/empty/plans")" -eq 1
+planned wait FAKE_TICKETS="$LP/waiting.json"
+check "but not while a pull request waits for its merge" test ! -s "$LP/wait/plans"
+
+echo 'echo 17 >"$OUT/covered"; mkdir -p "$OUT/tickets"; ln -s /etc/passwd "$OUT/tickets/1.md"' >"$LP/plan-bad"
+planned badplan FAKE_TICKETS="$LP/open.json" FAKE_PLAN="$LP/plan-bad"
+check "a link is no proposal, and a closed ticket covers nothing" \
+  sh -c '[ ! -s "$1/created" ] && [ ! -e "$2/runs/covered.tsv" ]' _ "$LP/badplan" "$LP/repo"
+echo 'echo 18 >"$OUT/covered"' >"$LP/plan-covered"
+planned told FAKE_STOP="guest: STOP something else" FAKE_TICKETS="$LP/covered.json" FAKE_PLAN="$LP/plan-covered"
+rm -f "$LP/repo/runs/asked.txt"
+expect 0 "the loop runs after the planner named a ticket" loop_run told2 PLAN=1 FAKE_STOP=x FAKE_TICKETS="$LP/covered.json" \
+  FAKE_PLAN="$LP/plan-covered" FAKE_READY="$(ready 44 'Work')" FAKE_SESSION="$LP/session-pr"
+check "a ticket the planner named covers the line from then on" test ! -s "$LP/told2/plans"
+
+sed "s/site, /&/; s/^The address arbiter.*/{ $IMAGE_WORDS }/" "$LP/plan-good" >"$LP/plan-leak"
+planned leakplan FAKE_TICKETS="$LP/open.json" FAKE_PLAN="$LP/plan-leak"
+check "a proposal with bytes of the image is not created, nor one that waits for it" test ! -s "$LP/leakplan/created"
+
+main_now=$(git -C "$LP/repo" rev-parse refs/remotes/origin/main)
+for i in 1 2 3; do printf 'c%s\tt\tguest: STOP x\n' "$i"; done >"$LP/repo/runs/frontier.tsv"
+printf '%s\tt\tguest: STOP x\n' "$main_now" >>"$LP/repo/runs/frontier.tsv"
+expect 1 "the loop stops without progress" loop_run stall PLAN=1 STALL_LIMIT=3 FAKE_TICKETS="$LP/covered.json" \
+  FAKE_READY="$(ready 45 'Work')"
+check "and says so before it starts a session" \
+  sh -c 'case "$1" in *"STOP no progress: 3 more states"*) [ ! -s "$2/sandbox" ] ;; *) exit 1 ;; esac' _ "$LAST_OUT" "$LP/stall"
+expect 0 "one state less goes on" loop_run nostall PLAN=1 STALL_LIMIT=4 FAKE_TICKETS="$LP/covered.json" \
+  FAKE_STOP=x FAKE_PLAN="$LP/plan-covered" FAKE_READY="$(ready 45 'Work')" FAKE_SESSION="$LP/session-pr"
+rm -f "$LP/repo/runs/"*.tsv
+expect 1 "the loop stops when main does not build" loop_run nobuild PLAN=1 FAKE_BUILD="GUEST BUILD: FAIL" \
+  FAKE_TICKETS="$LP/covered.json" FAKE_READY="$(ready 46 'Work')"
+rm -f "$LP/repo/runs/"*.tsv "$LP/repo/runs/asked.txt"
+
+# plan-check.py on its own: each refusal.
+mkdir -p "$LP/p"
+refused() { # refused <label> <text in the reason> <sed script on a good proposal>
+  rm -f "$LP/p/"*; OUT=$LP/p sh -c "$(proposal 1 'Add the address arbiter' '')"; mv "$LP/p/tickets/1.md" "$LP/p/1.md"; rmdir "$LP/p/tickets"
+  sed -i "$3" "$LP/p/1.md"
+  got=$(python3 -I tools/loop/plan-check.py "$LP/p" "$LP/covered.json" 2>&1)
+  case "$got" in *"$2"*) echo "ok:   plan-check $1" ;; *) echo "FAIL: plan-check $1: $got"; fail=1 ;; esac
+}
+refused "accepts a good proposal" '"title": "Add the address arbiter"' ''
+refused "refuses a title that exists, whatever its case" "has this title already" '1s/.*/# THREADS, and Arbiter/'
+refused "refuses a closed ticket's title" "has this title already" '1s/.*/# Kernel memory/'
+refused "refuses a file without a title" "the first line is not a title" '1d'
+refused "refuses a proposal without its limits" "'## What stays out' is missing" '/^## What stays out/d'
+refused "refuses a proposal without a check command" "no check command" 's/`cmake.*`/It/'
+refused "refuses an unknown blocker" "#999, which is no ticket" 's/^## What comes/## Blocked by #999\n\n&/'
+refused "refuses a blocker that was not accepted" "proposal 2, which was not accepted" 's/^## What comes/## Blocked by proposal 2\n\n&/'
+
+stop_line() { printf '%b' "$1" >"$LP/run.log"; sh tools/loop/stop-line.sh "$LP/run.log" "$2"; }
+check "stop-line cuts the call site" test "$(stop_line "a\n$ARB\n" 3)" = "guest: STOP unimplemented svc 0x21 CreateAddressArbiter"
+check "stop-line cuts the frame" test "$(stop_line "pica: STOP blend 7 frame 12\n" 3)" = "pica: STOP blend 7"
+check "stop-line names a run without a STOP line" test "$(stop_line "guest: enter\n" 137)" = "no STOP line, exit 137: guest: enter"
 
 printf 'CLOSED\n' >"$LP/states/1"
 printf 'CLOSED\n' >"$LP/states/2"
