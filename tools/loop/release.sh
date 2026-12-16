@@ -2,6 +2,9 @@
 # Releases blocked tickets: gives the label `ready` to every open ticket that
 # has none of ready, in-progress, blocked or needs-human, names at least one
 # blocker in its body as `Blocked by #N`, and has all of its blockers closed.
+# Only tickets by the repository's owner: the repository is public, and a released ticket is
+# text a session acts on.
+# OWNER names the owner (run.sh sets it); without it GitHub is asked.
 set -eu
 
 for tool in gh jq; do
@@ -11,9 +14,13 @@ for tool in gh jq; do
   }
 done
 
-candidates=$(gh issue list --state open --limit 1000 --json number,body,labels |
-  jq -r '
+OWNER=${OWNER:-$(gh repo view --json owner --jq .owner.login)}
+[ -n "$OWNER" ] || { echo "release: STOP no repository owner" >&2; exit 1; }
+
+candidates=$(gh issue list --state open --limit 1000 --json number,body,labels,author |
+  jq -r --arg owner "$OWNER" '
     .[]
+    | select(.author.login == $owner)
     | select(([.labels[]? | .name]
         | any(. == "ready" or . == "in-progress" or . == "blocked" or . == "needs-human"))
       | not)

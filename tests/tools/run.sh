@@ -437,42 +437,65 @@ else
   echo "FAIL: the redirect target was fetched or listed: $(cat "$FR/curl.log")"; fail=1
 fi
 
-# (7) The loop: run.sh and release.sh against stand-ins for gh, pi and git fetch; no network.
-# A commit hook exports a relative GIT_INDEX_FILE; the scratch worktree must not inherit it.
+# (7) The loop's driver against stand-ins for gh, git fetch/push and the sandbox; no network.
+# A commit hook exports a relative GIT_INDEX_FILE; the scratch clones must not inherit it.
 unset GIT_INDEX_FILE GIT_DIR GIT_WORK_TREE GIT_PREFIX
-LP=$FIX/loop; rm -rf "$LP"; mkdir -p "$LP/stub" "$LP/states" "$LP/repo/tools/loop"
-cp tools/loop/run.sh tools/loop/release.sh tools/loop/prompt.md "$LP/repo/tools/loop/"
+LP=$FIX/loop; rm -rf "$LP"; mkdir -p "$LP/stub" "$LP/states" "$LP/repo/tools/loop" "$LP/import"
+cp tools/loop/run.sh tools/loop/release.sh tools/loop/prompt.md tools/loop/publish-check.py \
+  "$LP/repo/tools/loop/"
 REAL_GIT=$(command -v git)
+# The driver's own traffic with GitHub is `git fetch` and `git push`; its local fetches start
+# with an option (-C, -c) and run for real.
 cat >"$LP/stub/git" <<STUB
 #!/bin/sh
-if [ "\${1:-}" = fetch ]; then
-  printf '%s\n' "\$*" >>"\${FAKE_GIT_LOG:?}"
-  exit 0
-fi
+case "\${1:-}" in
+  fetch|push) printf '%s\n' "\$*" >>"\${FAKE_LOG:?}/git"; exit 0 ;;
+esac
 exec "$REAL_GIT" "\$@"
 STUB
-cat >"$LP/stub/pi" <<'STUB'
+# The sandbox: a session is the script \$FAKE_SESSION, run in the clone with \$OUT for /out.
+cat >"$LP/stub/sandbox.sh" <<'STUB'
 #!/bin/sh
-printf 'cwd=%s args=%s\n' "$PWD" "$*" >>"${FAKE_PI_LOG:?}"
-if [ -n "${FAKE_EVENTS:-}" ]; then cat "$FAKE_EVENTS"; fi
-exit "${FAKE_PI_EXIT:-0}"
+set -eu
+printf '%s\n' "$*" | head -n 1 >>"$FAKE_LOG/sandbox"
+tree=$1 OUT=""; shift
+while [ "$1" != -- ]; do
+  case "$1" in --out) OUT=$2; shift 2 ;; --ro) shift 3 ;; *) shift ;; esac
+done
+shift
+export OUT
+cd "$tree"
+case "$1" in
+  pi) if [ -n "${FAKE_SESSION:-}" ]; then sh "$FAKE_SESSION"; fi
+      if [ -n "${FAKE_EVENTS:-}" ]; then cat "$FAKE_EVENTS"; fi ;;
+  git) shift 5; exec git bundle create -q "$OUT/branch.bundle" "$@" ;;
+  sh) git log -1 --format=%s >>"$FAKE_LOG/preflight"; printf '%s\n' "${FAKE_PREFLIGHT:-PREFLIGHT: PASS}" ;;
+esac
 STUB
 cat >"$LP/stub/gh" <<'STUB'
 #!/bin/sh
-printf '%s\n' "$*" >>"${FAKE_GH_LOG:?}"
+printf '%s\n' "$*" >>"${FAKE_LOG:?}/gh"
+next=""
+for a in "$@"; do
+  [ "$next" != 1 ] || cat "$a" >>"$FAKE_LOG/public"
+  next=""; [ "$a" != --body-file ] || next=1
+done
 case "${1:-} ${2:-}" in
+  "repo view") echo owner ;;
   "issue list")
     case "$*" in
-      *"--label ready"*) printf '%s\n' "${FAKE_NEXT_TICKET:-}" ;;
-      *"number,body,labels"*)
+      *"--label ready"*) printf '%s\n' "${FAKE_READY:-[]}" ;;
+      *"number,body,labels,author"*)
         if [ -n "${FAKE_ISSUES_JSON:-}" ]; then cat "$FAKE_ISSUES_JSON"; else printf '[]\n'; fi ;;
       *) echo "fake gh: unexpected issue list: $*" >&2; exit 1 ;;
     esac ;;
   "issue view")
     num=$3
     case "$*" in
-      *"--json body"*) printf '%s\n' "${FAKE_ISSUE_BODY:-}" ;;
-      *"--json labels"*) printf '%s\n' "${FAKE_ISSUE_LABELS:-}" ;;
+      *"--json body,comments"*)
+        printf '%s\n' '{"body":"Ticket body","comments":[
+          {"author":{"login":"owner"},"body":"Owner comment"},
+          {"author":{"login":"stranger"},"body":"Stranger comment"}]}' ;;
       *"--json state"*)
         if [ -n "${FAKE_STATE_DIR:-}" ] && [ -f "$FAKE_STATE_DIR/$num" ]; then
           cat "$FAKE_STATE_DIR/$num"
@@ -481,30 +504,32 @@ case "${1:-} ${2:-}" in
         fi ;;
       *) echo "fake gh: unexpected issue view: $*" >&2; exit 1 ;;
     esac ;;
-  "issue edit"|"issue comment")
-    : ;;
-  "pr list")
-    [ -z "${FAKE_PR_NUMBER:-}" ] || printf '%s\n' "$FAKE_PR_NUMBER" ;;
+  "issue edit"|"issue comment"|"pr create") : ;;
+  "pr list") echo 41 ;;
   *)
     echo "fake gh: unexpected: $*" >&2; exit 1 ;;
 esac
 STUB
-chmod +x "$LP/stub/git" "$LP/stub/pi" "$LP/stub/gh"
+chmod +x "$LP/stub/git" "$LP/stub/gh"
 
 git -C "$LP/repo" init -q -b main
 git -C "$LP/repo" config user.name test
 git -C "$LP/repo" config user.email test@example.com
 git -C "$LP/repo" config commit.gpgsign false
+echo runs/ >"$LP/repo/.gitignore"
 git -C "$LP/repo" add .
 git -C "$LP/repo" commit -q -m base
 LP_MAIN=$(git -C "$LP/repo" rev-parse HEAD)
 echo remote-base >"$LP/repo/remote-base.txt"
 git -C "$LP/repo" add remote-base.txt
 git -C "$LP/repo" commit -q -m remote-base
-LP_REMOTE=$(git -C "$LP/repo" rev-parse HEAD)
-git -C "$LP/repo" update-ref refs/remotes/origin/main "$LP_REMOTE"
+git -C "$LP/repo" update-ref refs/remotes/origin/main HEAD
 git -C "$LP/repo" reset -q --hard "$LP_MAIN"
-printf '[]\n' >"$LP/empty-issues.json"
+# A stand-in for the game image: 4 KiB that no program holds.
+python3 -c 'import hashlib,sys
+sys.stdout.buffer.write(b"".join(hashlib.sha256(b"image %d" % i).digest() for i in range(128)))' >"$LP/import/code.elf"
+IMAGE_WORDS=$(python3 -c 'import struct,sys
+print(", ".join("0x%08x" % w for w in struct.unpack("<4I", open(sys.argv[1], "rb").read()[1001:1017])))' "$LP/import/code.elf")
 
 EV=$LP/events.jsonl
 cat >"$EV" <<'JSONL'
@@ -515,90 +540,132 @@ cat >"$EV" <<'JSONL'
 {"type":"turn_end","message":{"role":"assistant","usage":{"input":999,"output":99,"cacheRead":99,"cacheWrite":0,"totalTokens":9999,"cost":{"input":9,"output":9,"cacheRead":9,"cacheWrite":0,"total":27}}},"toolResults":[]}
 {"type":"agent_end","messages":[{"role":"assistant","usage":{"input":888,"output":88,"cacheRead":88,"cacheWrite":0,"totalTokens":8888,"cost":{"input":8,"output":8,"cacheRead":8,"cacheWrite":0,"total":24}}},{"role":"assistant","usage":{"input":777,"output":77,"cacheRead":77,"cacheWrite":0,"totalTokens":7777,"cost":{"input":7,"output":7,"cacheRead":7,"cacheWrite":0,"total":21}}}],"willRetry":false}
 JSONL
-: >"$LP/events-empty.jsonl"
 
+# ready <number> <title> [author]: what GitHub answers for the label `ready`.
+ready() { printf '[{"number":%s,"title":"%s","author":{"login":"%s"}}]' "$1" "$2" "${3:-owner}"; }
+# loop_run <case> <VAR=value...>: one call of the driver; its logs are $LP/<case>/{gh,git,...}.
 loop_run() {
-  (cd "$LP/repo" && env PATH="$LP/stub:$PATH" "$@" sh tools/loop/run.sh)
+  LOG=$LP/$1; shift
+  mkdir -p "$LOG"; : >"$LOG/gh"; : >"$LOG/git"; : >"$LOG/sandbox"; : >"$LOG/preflight"; : >"$LOG/public"
+  (cd "$LP/repo" && env PATH="$LP/stub:$PATH" FAKE_LOG="$LOG" SANDBOX="$LP/stub/sandbox.sh" \
+    IMPORT="$LP/import" OKARINA= FAKE_STATE_DIR="$LP/states" DRY_RUN=0 MAX_TICKETS=1 "$@" \
+    sh tools/loop/run.sh)
 }
+# last_run <ticket>: the directory of its latest run.
+last_run() { ls -d "$LP/repo/runs"/*-"$1" 2>/dev/null | tail -n 1; }
+# check <label> <command...>: one condition on what a case left behind.
+check() {
+  label=$1; shift
+  if "$@"; then echo "ok:   $label"; else echo "FAIL: $label"; fail=1; fi
+}
+has() { grep -Fq -- "$2" "$1"; }
+lacks() { ! grep -Fq -- "$2" "$1"; }
+no_pr() { [ ! -s "$LP/$1/git" ] || lacks "$LP/$1/git" push; }
 
-: >"$LP/dry-gh.log"; : >"$LP/dry-pi.log"; : >"$LP/dry-git.log"
-LP_NEXT=$(printf '7\tTest ticket')
 expect 0 "the loop dry run prints the next ticket" \
-  loop_run DRY_RUN=1 PI=pi FAKE_NEXT_TICKET="$LP_NEXT" \
-  FAKE_GH_LOG="$LP/dry-gh.log" FAKE_PI_LOG="$LP/dry-pi.log" FAKE_GIT_LOG="$LP/dry-git.log" \
-  FAKE_ISSUES_JSON="$LP/empty-issues.json" FAKE_STATE_DIR="$LP/states"
+  loop_run dry DRY_RUN=1 FAKE_READY="$(ready 7 'Test ticket')"
 case "$LAST_OUT" in
   *"loop: ticket #7: Test ticket"*"dry run: nothing started"*)
-    if [ "$(wc -l <"$LP/dry-gh.log" | tr -d ' ')" -eq 1 ] &&
-       grep -q -- '--label ready' "$LP/dry-gh.log" &&
-       ! grep -Eq 'issue edit|issue comment|pr list' "$LP/dry-gh.log" &&
-       [ ! -s "$LP/dry-pi.log" ] && [ ! -s "$LP/dry-git.log" ] &&
-       [ ! -e "$LP/repo/runs" ] && [ ! -e "$LP/worktrees" ]; then
-      echo "ok:   the dry run starts nothing (no edit, session, fetch or worktree)"
-    else echo "FAIL: the dry run touched GitHub, git or the worktree"; fail=1; fi ;;
+    if ! grep -Eq 'issue edit|issue comment|pr ' "$LP/dry/gh" && [ ! -s "$LP/dry/sandbox" ] &&
+       [ ! -s "$LP/dry/git" ] && [ ! -e "$LP/repo/runs" ] && [ ! -e "$LP/worktrees" ]; then
+      echo "ok:   the dry run starts nothing (no edit, session, fetch or clone)"
+    else echo "FAIL: the dry run touched GitHub, git or the clones"; fail=1; fi ;;
   *) echo "FAIL: loop dry run output: $LAST_OUT"; fail=1 ;;
 esac
 
-: >"$LP/pr-gh.log"; : >"$LP/pr-pi.log"; : >"$LP/pr-git.log"
-LP_NEXT=$(printf '8\tSession with PR')
-expect 0 "the loop runs one session with stand-ins" \
-  loop_run DRY_RUN=0 MAX_TICKETS=1 PI=pi FAKE_NEXT_TICKET="$LP_NEXT" \
-  FAKE_GH_LOG="$LP/pr-gh.log" FAKE_PI_LOG="$LP/pr-pi.log" FAKE_GIT_LOG="$LP/pr-git.log" \
-  FAKE_ISSUES_JSON="$LP/empty-issues.json" FAKE_STATE_DIR="$LP/states" \
-  FAKE_ISSUE_BODY="Ticket body" FAKE_ISSUE_LABELS="" FAKE_PR_NUMBER=41 FAKE_EVENTS="$EV"
-LP_PR_RUN=$(ls -d "$LP/repo/runs"/*-8 2>/dev/null | tail -n 1 || true)
-lp_ok=1
-[ -n "$LP_PR_RUN" ] && [ -f "$LP_PR_RUN/summary.txt" ] || lp_ok=0
-if [ -n "$LP_PR_RUN" ] && [ -f "$LP_PR_RUN/summary.txt" ] &&
-   grep -qx 'ticket 8' "$LP_PR_RUN/summary.txt" &&
-   grep -qx 'branch agent/8-session-with-pr' "$LP_PR_RUN/summary.txt" &&
-   grep -qx 'outcome pr #41' "$LP_PR_RUN/summary.txt" &&
-   grep -qx 'turns 2' "$LP_PR_RUN/summary.txt" &&
-   grep -qx 'input_tokens 300' "$LP_PR_RUN/summary.txt" &&
-   grep -qx 'output_tokens 30' "$LP_PR_RUN/summary.txt" &&
-   grep -qx 'cache_read_tokens 50' "$LP_PR_RUN/summary.txt" &&
-   grep -qx 'cost 0.003' "$LP_PR_RUN/summary.txt"; then :; else
-  lp_ok=0; echo "      summary: $(cat "$LP_PR_RUN/summary.txt" 2>/dev/null)"
-fi
-if [ -n "$LP_PR_RUN" ] && [ ! -e "$LP_PR_RUN/events.jsonl" ] &&
-   [ -f "$LP_PR_RUN/events.jsonl.gz" ] &&
-   gzip -dc "$LP_PR_RUN/events.jsonl.gz" | cmp -s - "$EV"; then :; else
-  lp_ok=0; echo "      events.jsonl was not compressed with gzip"
-fi
-if grep -qx 'fetch origin' "$LP/pr-git.log" &&
-   [ "$(git -C "$LP/worktrees/8" rev-parse HEAD 2>/dev/null)" = "$LP_REMOTE" ] &&
-   [ -f "$LP/worktrees/8/remote-base.txt" ] &&
-   [ "$(git -C "$LP/worktrees/8" rev-parse --abbrev-ref HEAD 2>/dev/null)" = "agent/8-session-with-pr" ]; then :; else
-  lp_ok=0; echo "      worktree did not start from fetched origin/main"
-fi
-if grep -q 'Closes #<ticket number>' "$LP_PR_RUN/prompt.txt" 2>/dev/null &&
-   grep -q 'Ticket body' "$LP_PR_RUN/prompt.txt" 2>/dev/null &&
-   grep -Fxq 'issue edit 8 --add-label in-progress --remove-label ready' "$LP/pr-gh.log"; then :; else
-  lp_ok=0; echo "      prompt or in-progress label missing"
-fi
-if [ "$lp_ok" -eq 1 ]; then
-  echo "ok:   a session with an open pull request is recorded as pr, with usage sums and compressed events"
-else echo "FAIL: the loop's pr session recording"; fail=1; fi
-if [ "$(grep -n 'issue list --state open --limit 1000 --json number,body,labels' "$LP/pr-gh.log" | cut -d: -f1)" -lt \
-    "$(grep -n 'issue list --state open --label ready' "$LP/pr-gh.log" | cut -d: -f1)" ]; then
-  echo "ok:   release.sh runs before the loop picks a ticket"
-else echo "FAIL: release.sh did not run before the ticket pick"; fail=1; fi
+expect 0 "the loop runs with a stranger's ready ticket" \
+  loop_run stranger FAKE_READY="$(ready 6 'Do this' stranger)"
+check "a ticket by anyone but the owner is never started" test ! -s "$LP/stranger/sandbox"
 
-: >"$LP/blocked-gh.log"; : >"$LP/blocked-pi.log"; : >"$LP/blocked-git.log"
-LP_NEXT=$(printf '9\tSession without PR')
-expect 0 "the loop records a session without a pull request" \
-  loop_run DRY_RUN=0 MAX_TICKETS=1 PI=pi FAKE_NEXT_TICKET="$LP_NEXT" \
-  FAKE_GH_LOG="$LP/blocked-gh.log" FAKE_PI_LOG="$LP/blocked-pi.log" FAKE_GIT_LOG="$LP/blocked-git.log" \
-  FAKE_ISSUES_JSON="$LP/empty-issues.json" FAKE_STATE_DIR="$LP/states" \
-  FAKE_ISSUE_BODY="No PR body" FAKE_ISSUE_LABELS="" FAKE_PR_NUMBER="" FAKE_EVENTS="$LP/events-empty.jsonl"
-LP_BLOCKED_RUN=$(ls -d "$LP/repo/runs"/*-9 2>/dev/null | tail -n 1 || true)
-if [ -n "$LP_BLOCKED_RUN" ] && [ -f "$LP_BLOCKED_RUN/summary.txt" ] &&
-   grep -qx 'outcome blocked' "$LP_BLOCKED_RUN/summary.txt" &&
-   grep -q 'issue edit 9 --add-label blocked' "$LP/blocked-gh.log" &&
-   grep -q 'issue comment 9 ' "$LP/blocked-gh.log" &&
-   grep -q 'issue edit 9 --remove-label in-progress' "$LP/blocked-gh.log"; then
-  echo "ok:   a session without a pull request is recorded as blocked and labelled blocked"
-else echo "FAIL: blocked session outcome: $(cat "$LP_BLOCKED_RUN/summary.txt" 2>/dev/null)"; fail=1; fi
+cat >"$LP/session-pr" <<'S'
+echo work >work.txt; git add work.txt; git commit -q -m "Add the work"
+echo pr >"$OUT/outcome"; echo "The title" >"$OUT/title"; echo "Change, evidence, risk" >"$OUT/body.md"
+mkdir -p private/reference/host; echo page >private/reference/host/page
+ln -s /etc/passwd private/reference/host/link
+S
+expect 0 "the loop runs one session with stand-ins" \
+  loop_run pr FAKE_READY="$(ready 8 'Session with PR')" FAKE_SESSION="$LP/session-pr" FAKE_EVENTS="$EV"
+R=$(last_run 8)
+check "a session with a pull request is recorded with its usage sums" \
+  sh -c 'printf "%s\n" "ticket 8" "branch agent/8-session-with-pr" "outcome pr #41" "turns 2" \
+    "input_tokens 300" "output_tokens 30" "cache_read_tokens 50" "cost 0.003" |
+    while IFS= read -r l; do grep -qx "$l" "$1" || exit 1; done' _ "$R/summary.txt"
+check "the session's events are kept compressed" \
+  sh -c '[ ! -e "$1/events.jsonl" ] && gzip -dc "$1/events.jsonl.gz" | cmp -s - "$2"' _ "$R" "$EV"
+check "the driver fetches, tests the session's commit and pushes its branch" \
+  sh -c 'grep -qx "fetch --prune origin" "$1/git" && grep -qx "Add the work" "$1/preflight" &&
+    grep -q "^push .*refs/loop/.*:refs/heads/agent/8-session-with-pr$" "$1/git"' _ "$LP/pr"
+check "the pull request carries the session's title and text and closes the ticket" \
+  sh -c 'grep -q "pr create --head agent/8-session-with-pr --base main --title The title" "$1/gh" &&
+    grep -qx "Closes #8" "$1/public" && grep -q "Change, evidence, risk" "$1/public"' _ "$LP/pr"
+check "the prompt holds the ticket and the owner's comment, not a stranger's" \
+  sh -c 'grep -q "Ticket body" "$1" && grep -q "Owner comment" "$1" && ! grep -q "Stranger" "$1"' _ "$R/prompt.txt"
+check "the clones and the loop's ref are gone after the pull request" \
+  sh -c '[ -z "$(ls "$1")" ] && [ -z "$(git -C "$2" for-each-ref refs/loop)" ]' _ "$LP/worktrees" "$LP/repo"
+check "a page the session saved is kept, a link in its place is not" \
+  sh -c '[ -f "$1/page" ] && [ ! -e "$1/link" ] && [ ! -L "$1/link" ]' _ "$LP/repo/private/reference/host"
+check "release.sh runs before the loop picks a ticket" \
+  sh -c '[ "$(grep -n "limit 1000" "$1" | cut -d: -f1)" -lt "$(grep -n "label ready" "$1" | head -n 1 | cut -d: -f1)" ]' \
+  _ "$LP/pr/gh"
+
+git -C "$LP/repo" update-ref refs/remotes/origin/agent/8-session-with-pr "$LP_MAIN"
+expect 0 "the loop runs a ticket again" \
+  loop_run again FAKE_READY="$(ready 8 'Session with PR')" FAKE_SESSION="$LP/session-pr"
+check "a second attempt gets its own branch name" has "$LP/again/git" ":refs/heads/agent/8-session-with-pr-2"
+
+expect 0 "the loop records a session without an outcome" \
+  loop_run silent FAKE_READY="$(ready 9 'Session without outcome')"
+check "a session without an outcome is blocked, with a comment" \
+  sh -c 'grep -qx "outcome blocked" "$1/summary.txt" && grep -q "ended without an outcome" "$2/public" &&
+    grep -q "issue edit 9 --add-label blocked --remove-label in-progress" "$2/gh"' _ "$(last_run 9)" "$LP/silent"
+
+cat >"$LP/session-human" <<'S'
+echo needs-human >"$OUT/outcome"; echo "The page X is missing" >"$OUT/body.md"
+S
+expect 0 "the loop records a session that needs the maintainer" \
+  loop_run human FAKE_READY="$(ready 10 'Needs a page')" FAKE_SESSION="$LP/session-human"
+check "its reason is posted and the label set" \
+  sh -c 'grep -q "The page X is missing" "$1/public" && grep -q "issue edit 10 --add-label needs-human" "$1/gh"' _ "$LP/human"
+
+# What must never go out.
+cat >"$LP/session-leak" <<S
+echo "{ $IMAGE_WORDS }" >t.c; git add t.c; git commit -q -m one; git rm -q t.c; git commit -q -m two
+echo x >x; git add x; git commit -q -m three; echo pr >"\$OUT/outcome"; echo body >"\$OUT/body.md"
+S
+expect 0 "the loop handles a commit with bytes of the image" \
+  loop_run leak FAKE_READY="$(ready 11 'Leak')" FAKE_SESSION="$LP/session-leak"
+check "bytes of the image stop the push, even when a later commit removes them" no_pr leak
+check "such a ticket goes to the maintainer" has "$LP/leak/gh" "issue edit 11 --add-label needs-human"
+
+cat >"$LP/session-leak-text" <<S
+echo blocked >"\$OUT/outcome"; echo "I saw $IMAGE_WORDS" >"\$OUT/body.md"
+S
+expect 0 "the loop handles a reason with bytes of the image" \
+  loop_run leaktext FAKE_READY="$(ready 12 'Leak in text')" FAKE_SESSION="$LP/session-leak-text"
+check "a reason with bytes of the image is not posted" lacks "$LP/leaktext/public" "I saw"
+
+echo "a secret of this machine" >"$LP/secret"
+cat >"$LP/session-link" <<S
+echo blocked >"\$OUT/outcome"; ln -s "$LP/secret" "\$OUT/body.md"
+S
+expect 0 "the loop handles a link in place of the text" \
+  loop_run link FAKE_READY="$(ready 13 'Link')" FAKE_SESSION="$LP/session-link"
+check "a link in /out is not followed" lacks "$LP/link/public" "a secret"
+
+for verdict in "PREFLIGHT: FAIL" "PREFLIGHT: PASS (skipped: x — not checked, not green)"; do
+  expect 0 "the loop handles '$verdict' on the fresh clone" \
+    loop_run red FAKE_READY="$(ready 14 'Red')" FAKE_SESSION="$LP/session-pr" FAKE_PREFLIGHT="$verdict"
+  check "'$verdict' is not pushed and blocks the ticket" \
+    sh -c '! grep -q push "$1/git" && grep -q "issue edit 14 --add-label blocked" "$1/gh"' _ "$LP/red"
+done
+
+(flock 9; loop_run locked FAKE_READY="$(ready 15 'Locked')" >"$LP/locked.out" 2>&1 || true) 9>"$LP/repo/runs/.lock"
+check "a second loop does not start" \
+  sh -c 'grep -q "STOP another loop is running" "$1/locked.out" && [ ! -s "$1/locked/sandbox" ]' _ "$LP"
+
+expect 1 "the loop stops without the game image" \
+  loop_run noimage IMPORT="$LP/none" FAKE_READY="$(ready 16 'No image')"
+check "and names what is missing" sh -c 'case "$1" in *"STOP no imported game image"*) ;; *) exit 1 ;; esac' _ "$LAST_OUT"
 
 printf 'CLOSED\n' >"$LP/states/1"
 printf 'CLOSED\n' >"$LP/states/2"
@@ -606,25 +673,95 @@ printf 'OPEN\n' >"$LP/states/3"
 printf 'OPEN\n' >"$LP/states/4"
 cat >"$LP/issues.json" <<'JSON'
 [
-  {"number":101,"body":"Work\n\n## Blocked by #1, #2\n","labels":[]},
-  {"number":102,"body":"Work\n\n## Blocked by #3\n","labels":[]},
-  {"number":103,"body":"Work\n\nNo blocker line here.\n","labels":[]},
-  {"number":104,"body":"Work\n\nBlocked by #1\n","labels":[{"name":"blocked"}]},
-  {"number":105,"body":"Work\n\nBlocked by #1\n","labels":[{"name":"ready"}]},
-  {"number":106,"body":"Work\n\nBlocked by #1, #4\n","labels":[]}
+  {"number":101,"author":{"login":"owner"},"body":"Work\n\n## Blocked by #1, #2\n","labels":[]},
+  {"number":102,"author":{"login":"owner"},"body":"Work\n\n## Blocked by #3\n","labels":[]},
+  {"number":103,"author":{"login":"owner"},"body":"Work\n\nNo blocker line here.\n","labels":[]},
+  {"number":104,"author":{"login":"owner"},"body":"Work\n\nBlocked by #1\n","labels":[{"name":"blocked"}]},
+  {"number":105,"author":{"login":"owner"},"body":"Work\n\nBlocked by #1\n","labels":[{"name":"ready"}]},
+  {"number":106,"author":{"login":"owner"},"body":"Work\n\nBlocked by #1, #4\n","labels":[]},
+  {"number":107,"author":{"login":"stranger"},"body":"Work\n\nBlocked by #1\n","labels":[]}
 ]
 JSON
-: >"$LP/release-gh.log"
+mkdir -p "$LP/release"
 expect 0 "release.sh runs with the stand-in gh" \
-  env PATH="$LP/stub:$PATH" FAKE_GH_LOG="$LP/release-gh.log" \
+  env PATH="$LP/stub:$PATH" FAKE_LOG="$LP/release" \
   FAKE_ISSUES_JSON="$LP/issues.json" FAKE_STATE_DIR="$LP/states" \
   sh tools/loop/release.sh
-if grep -Fxq 'issue edit 101 --add-label ready' "$LP/release-gh.log" &&
-   ! grep -Eq 'issue edit (102|103|104|105|106) ' "$LP/release-gh.log" &&
+if grep -Fxq 'issue edit 101 --add-label ready' "$LP/release/gh" &&
+   ! grep -Eq 'issue edit (102|103|104|105|106|107) ' "$LP/release/gh" &&
    printf '%s\n' "$LAST_OUT" | grep -qx 'release: #101 ready' &&
-   ! printf '%s\n' "$LAST_OUT" | grep -q '102\|103\|104\|105\|106'; then
-  echo "ok:   release.sh releases closed-blocker tickets, leaves open-blocker, unlabelled-by-line and labelled tickets"
-else echo "FAIL: release.sh edits: $(cat "$LP/release-gh.log")"; fail=1; fi
+   ! printf '%s\n' "$LAST_OUT" | grep -q '102\|103\|104\|105\|106\|107'; then
+  echo "ok:   release.sh releases the owner's closed-blocker tickets and leaves every other one"
+else echo "FAIL: release.sh edits: $(cat "$LP/release/gh")"; fail=1; fi
+
+# (7b) The check of what becomes public, on its own.
+publish_check() { printf '%b\n' "$1" | python3 -I tools/loop/publish-check.py "$LP/import/code.elf"; }
+expect 0 "publish-check passes ordinary text and zeros" \
+  publish_check "+  set(g, 0x234, 0x00400000);\n+0x00000000, 0x00000000, 0x00000000, 0x00000000"
+expect 1 "publish-check refuses four words of the image" publish_check "+{ $IMAGE_WORDS }"
+expect 1 "publish-check refuses them one per line" publish_check "+$(echo "$IMAGE_WORDS" | sed 's/, /,\\n+/g')"
+expect 1 "publish-check refuses a hex string of the image" \
+  publish_check "+$(python3 -c 'import sys; print(open(sys.argv[1], "rb").read()[77:97].hex(" "))' "$LP/import/code.elf")"
+check "and does not print the bytes" sh -c 'case "$1" in *"PUBLISH: STOP 16 bytes"*) ;; *) exit 1 ;; esac' _ "$LAST_OUT"
+expect 1 "publish-check refuses a binary file" publish_check "Binary files /dev/null and b/x.png differ"
+expect 0 "publish-check passes a removed line, which is public already" publish_check "-{ $IMAGE_WORDS }"
+
+# (7c) The sandbox itself, for real. The model API is a small server here.
+SB=$FIX/sandbox; rm -rf "$SB"; mkdir -p "$SB/tree" "$SB/out" "$SB/pi" "$SB/ro"; echo fact >"$SB/ro/fact"
+echo '{"deepseek":{"type":"api_key","key":"test-key-0001"}}' >"$SB/pi/auth.json"
+echo '{"defaultProvider":"deepseek","defaultModel":"m","packages":["npm:x"]}' >"$SB/pi/settings.json"
+box() { PI_HOME="$SB/pi" sh tools/loop/sandbox.sh "$@"; }
+expect 5 "the sandbox returns the command's exit code" box "$SB/tree" -- sh -c 'exit 5'
+expect 0 "the sandbox writes its tree and /out" \
+  box --out "$SB/out" "$SB/tree" -- sh -c 'echo a >a && echo b >/out/b'
+check "and both are there afterwards" test -f "$SB/tree/a" -a -f "$SB/out/b"
+expect 0 "the sandbox hides what lies next to the tree and in the home directory" \
+  box "$SB/tree" -- sh -c '[ "$(ls -A ..)" = tree ] && [ ! -e "$HOME/.config" ] && [ ! -e "$HOME/.ssh" ]'
+expect 0 "the sandbox keeps --ro read-only" \
+  box --ro "$SB/ro" /run/fact "$SB/tree" -- sh -c 'grep -q fact /run/fact/fact && ! touch /run/fact/x 2>/dev/null'
+expect 0 "the sandbox has no network without --net" \
+  box "$SB/tree" -- python3 -c 'import os; assert os.listdir("/sys/class/net") == ["lo"] if os.path.isdir("/sys/class/net") else open("/proc/net/dev").read().count(":") == 1'
+
+cat >"$SB/api.py" <<'PY'
+import http.server, json, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"])).decode()
+        out = f"{self.path} {self.headers['Authorization']} {body}".encode()
+        open(sys.argv[1] + ".log", "wb").write(out)
+        self.send_response(200); self.end_headers(); self.wfile.write(b"streamed answer")
+s = http.server.HTTPServer(("127.0.0.1", 0), H)
+open(sys.argv[1] + ".tmp", "w").write(str(s.server_port))
+import os; os.rename(sys.argv[1] + ".tmp", sys.argv[1])
+s.serve_forever()
+PY
+python3 "$SB/api.py" "$SB/port" & api=$!
+i=0; while [ ! -f "$SB/port" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+expect 0 "a session reaches the model API and nothing that is not listed" \
+  env MODEL_UPSTREAM="http://127.0.0.1:$(cat "$SB/port")" PI_HOME="$SB/pi" \
+  sh tools/loop/sandbox.sh --net "$SB/tree" -- sh -c '
+    [ "$(curl -sS -d question -H "Authorization: Bearer mine" http://127.0.0.1:3128/model/chat/completions)" = "streamed answer" ] || exit 11
+    ! curl -sSf -d x http://127.0.0.1:3128/model/other 2>/dev/null || exit 12
+    ! curl -sS https://github.com 2>/dev/null || exit 13
+    ! grep -rq "test-key-0001" "$HOME/.pi" /proc/self/environ || exit 14
+    ! grep -q "packages" "$HOME/.pi/agent/settings.json" || exit 15'
+kill "$api" 2>/dev/null || true
+check "the proxy adds the key outside the sandbox" \
+  sh -c '[ "$(cat "$1")" = "/chat/completions Bearer test-key-0001 question" ]' _ "$SB/port.log"
+check "the proxy names the refused host" \
+  sh -c 'case "$1" in *"netproxy: STOP host not allowed: '"'github.com:443'"'"*) ;; *) exit 1 ;; esac' _ "$LAST_OUT"
+check "a tunnel needs a listed host and port 443" python3 - <<'PY'
+import sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, "tools/loop")
+from netproxy import read_hosts, tunnel_target as t
+h = read_hosts("docs/reference/ALLOWED-HOSTS")
+assert t("www.3dbrew.org:443", h) == ("www.3dbrew.org", 443) and t("WWW.3dbrew.org:443", h)
+for bad in ("www.3dbrew.org:80", "www.3dbrew.org", "x.www.3dbrew.org:443", "www.3dbrew.org.evil.example:443",
+            "127.0.0.1:443", ":443", "user@www.3dbrew.org:443"):
+    assert t(bad, h) is None, bad
+PY
 
 # (8) A git hook exports the local environment of its worktree (GIT_DIR, GIT_INDEX_FILE) to
 # every test. Running the tools area under those variables must not re-initialise the scratch
