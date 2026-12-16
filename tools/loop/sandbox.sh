@@ -112,7 +112,9 @@ printf '%s\0' --setenv HOME "$HOME" --setenv PATH "$path" --setenv USER "$(id -u
   --setenv LANG C.UTF-8 --setenv TERM dumb >>"$tmp/args"
 
 # In the background: a signal then ends the sandbox at once, not after the command.
-bwrap --args 3 -- sh -c "$start" sandbox "$@" 3<"$tmp/args" &
+# No input: Pi reads its standard input to the end before it starts, and one inherited from a
+# timer or a pipe may never end (seen once: a session that waited 10 minutes and did nothing).
+bwrap --args 3 -- sh -c "$start" sandbox "$@" 3<"$tmp/args" </dev/null &
 box=$!
 rc=0
 wait "$box" || rc=$?

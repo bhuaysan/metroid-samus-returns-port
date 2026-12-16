@@ -712,6 +712,9 @@ echo '{"deepseek":{"type":"api_key","key":"test-key-0001"}}' >"$SB/pi/auth.json"
 echo '{"defaultProvider":"deepseek","defaultModel":"m","packages":["npm:x"]}' >"$SB/pi/settings.json"
 box() { PI_HOME="$SB/pi" sh tools/loop/sandbox.sh "$@"; }
 expect 5 "the sandbox returns the command's exit code" box "$SB/tree" -- sh -c 'exit 5'
+mkfifo "$SB/open"
+expect 0 "the sandbox's command gets no input that never ends" \
+  sh -c 'exec timeout 10 sh tools/loop/sandbox.sh "$1" -- cat <>"$2"' _ "$SB/tree" "$SB/open"
 expect 0 "the sandbox writes its tree and /out" \
   box --out "$SB/out" "$SB/tree" -- sh -c 'echo a >a && echo b >/out/b'
 check "and both are there afterwards" test -f "$SB/tree/a" -a -f "$SB/out/b"
