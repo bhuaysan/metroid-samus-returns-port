@@ -5,7 +5,7 @@
 //
 // The names below are the 3dbrew SVC table: https://www.3dbrew.org/wiki/SVC (checked
 // 2026-12-16 against the saved page listed in docs/reference/SOURCES.md).
-SVC_TODO(0x01, ControlMemory)
+SVC(0x01, ControlMemory, svc_control_memory)  // partial: commit and free, heap and linear; other actions stop
 SVC_TODO(0x02, QueryMemory)
 SVC(0x03, ExitProcess, svc_exit_process)  // done
 SVC_TODO(0x04, GetProcessAffinityMask)
@@ -35,11 +35,11 @@ SVC_TODO(0x1B, SetTimer)
 SVC_TODO(0x1C, CancelTimer)
 SVC_TODO(0x1D, ClearTimer)
 SVC_TODO(0x1E, CreateMemoryBlock)
-SVC_TODO(0x1F, MapMemoryBlock)
+SVC(0x1F, MapMemoryBlock, svc_map_memory_block)  // partial: mapped once, page-aligned in the shared-block area; other shapes stop
 SVC_TODO(0x20, UnmapMemoryBlock)
 SVC_TODO(0x21, CreateAddressArbiter)
 SVC_TODO(0x22, ArbitrateAddress)
-SVC_TODO(0x23, CloseHandle)
+SVC(0x23, CloseHandle, svc_close_handle)  // partial: thread handles stop until threads are implemented
 SVC_TODO(0x24, WaitSynchronization1)
 SVC_TODO(0x25, WaitSynchronizationN)
 SVC_TODO(0x26, SignalAndWait)
@@ -57,12 +57,12 @@ SVC_TODO(0x31, SendSyncRequest4)
 SVC_TODO(0x32, SendSyncRequest)
 SVC_TODO(0x33, OpenProcess)
 SVC_TODO(0x34, OpenThread)
-SVC_TODO(0x35, GetProcessId)
+SVC(0x35, GetProcessId, svc_get_process_id)  // partial: the current process only; its ID a constant
 SVC_TODO(0x36, GetProcessIdOfThread)
 SVC_TODO(0x37, GetThreadId)
-SVC_TODO(0x38, GetResourceLimit)
+SVC(0x38, GetResourceLimit, svc_get_resource_limit)  // partial: the current process only
 SVC_TODO(0x39, GetResourceLimitLimitValues)
-SVC_TODO(0x3A, GetResourceLimitCurrentValues)
+SVC(0x3A, GetResourceLimitCurrentValues, svc_get_resource_limit_current_values)  // partial: committed memory, current process only
 SVC_TODO(0x3B, GetThreadContext)
 SVC_TODO(0x3C, Break)
 SVC(0x3D, OutputDebugString, svc_output_debug_string)  // done

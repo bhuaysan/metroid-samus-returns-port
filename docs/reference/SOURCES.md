@@ -13,3 +13,5 @@
 - <https://www.3dbrew.org/wiki/Memory_layout> — 2026-12-16 — sha256 d57117838c3351a1d1cc9a5babb720601c5e3ef6cce1b89ac6d93fc968ffc043
 - <https://registry.khronos.org/OpenGL-Refpages/es1.1/xhtml/glTexEnv.xml> — 2026-12-16 — sha256 9dc7ac651236b937215c65c76ceb9a6d8ab0aa3868bc3ba796ea94f589f4f8df
 - <https://registry.khronos.org/OpenGL/extensions/OES/OES_compressed_ETC1_RGB8_texture.txt> — 2026-12-16 — sha256 113eabf43f24c99ab2dd821113f04b25ea77ee2159bbc3776c93728348458284
+- <https://www.3dbrew.org/wiki/Memory_Management> — 2026-12-16 — sha256 39db60aa7a685130122a756a4aba30cea8426a59f879f215d9d6c88705a97269
+- <https://www.3dbrew.org/wiki/Configuration_Memory> — 2026-12-16 — sha256 d677d94fe1409de633ecf680983c34664e7434cda8f8921675a0102545942a0e

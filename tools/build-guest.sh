@@ -20,5 +20,6 @@ mkdir -p "$OUT"
   -o "$OUT/guest" \
   runtime/guest/main.cpp runtime/guest/loader.cpp runtime/guest/patch.cpp \
   runtime/guest/trap.cpp runtime/guest/title.cpp runtime/guest/entry.s \
-  runtime/hle/svc.cpp
+  runtime/hle/svc.cpp runtime/hle/handles.cpp runtime/hle/svc_memory.cpp \
+  runtime/hle/svc_reslimit.cpp
 echo "GUEST BUILD: PASS $OUT/guest"
