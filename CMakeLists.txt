@@ -20,6 +20,19 @@ target_compile_options(romtool_t_romcore PRIVATE -Wall -Wextra -Werror -fno-exce
 set_target_properties(romtool_t_romcore PROPERTIES OUTPUT_NAME t_romcore
                       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/romcore")
 
+# The boundary between the guest and the app (runtime/shared/boundary.h): one host program per
+# tests/boundary/t_<name>.cpp, built as build/boundary/t_<name> and run by tests/run.sh with a
+# scratch directory.
+file(GLOB BOUNDARY_TESTS CONFIGURE_DEPENDS tests/boundary/t_*.cpp)
+foreach(src ${BOUNDARY_TESTS})
+  get_filename_component(name ${src} NAME_WE)
+  add_executable(boundary_${name} ${src})
+  target_include_directories(boundary_${name} PRIVATE runtime/shared)
+  target_compile_options(boundary_${name} PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+  set_target_properties(boundary_${name} PROPERTIES OUTPUT_NAME ${name}
+                        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/boundary")
+endforeach()
+
 # Optional guest target hook for the guest import ticket. Once tools/build-guest.sh and the
 # guest sources are present and an NDK compiler is found, build/guest/guest is part of ALL.
 # Without either one the target is simply absent, so the host-only build stays green.

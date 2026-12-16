@@ -1,0 +1,339 @@
+// The boundary's protocol (runtime/shared/boundary.h), with both sides in two host processes on
+// one file, as the guest and the app run it. Each part is checked:
+//   frames     2000 frames cross, the app waiting for the guest in the first half and the guest
+//              for the app (a full ring) in the second; each frame's payload is made from its
+//              own number and checked against the number the app expects next, so a lost,
+//              repeated or stale frame fails, not only a bad checksum; any wait that ended by its
+//              timeout fails (a lost wake-up ends in a timeout; a wake sent before the publish
+//              does not: the frame then arrives with the next signal, one frame late);
+//   stop       the app's stop request wakes a guest that waits on a full ring, at once;
+//   state      the guest's end (run_state) wakes an app that waits for a frame, at once;
+//   gone       the app dies while the guest waits: the guest's wait times out and it sees the
+//              app gone (its lock released) — the guest's defined behaviour, then it ends;
+//   refuse     a file of another layout is refused at attach, a frame larger than a slot is
+//              refused by publish.
+// In "frames" every frame's publish time (published_ns) is the guest's, after the app's start and
+// no later than the app's receive, in order. "waited" checks that a frame's publish time is taken
+// after publish()'s wait for a free slot; "refuse" also refuses a file of layout version 6.
+// Every wait here uses 2000 ms, so a lost wake-up is a counted timeout, not a slow pass.
+#include "boundary.h"
+
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+namespace {
+
+using namespace boundary;
+
+char g_path[4096];
+int g_fail = 0;
+
+#define CHECK(c)                                                       \
+  do {                                                                 \
+    if (!(c)) {                                                        \
+      printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c);               \
+      g_fail = 1;                                                      \
+    }                                                                  \
+  } while (0)
+
+uint64_t now_us() {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return uint64_t(t.tv_sec) * 1000000 + uint64_t(t.tv_nsec) / 1000;
+}
+
+void sleep_us(uint32_t us) {
+  struct timespec t = {time_t(us / 1000000), long(us % 1000000) * 1000};
+  nanosleep(&t, nullptr);
+}
+
+// Frame k's record: the docs/pica-capture.md header ("FRAM", k, size, 0 records) and then bytes
+// that only k makes; its size varies with k, from 16 bytes to just under 64 KiB.
+uint32_t make_frame(uint32_t k, uint8_t* out) {
+  const uint32_t size = 16 + (k * 2654435761u >> 16) % 0xFFF0 / 4 * 4;
+  const uint32_t head[4] = {0x4D415246u, k, size, 0};
+  memcpy(out, head, 16);
+  uint32_t x = k * 0x9E3779B9u + 1;
+  for (uint32_t i = 16; i < size; ++i) {
+    x ^= x << 13, x ^= x >> 17, x ^= x << 5;
+    out[i] = uint8_t(x);
+  }
+  return size;
+}
+
+// The guest's side of "frames": publish frames 0..n-1, slowly in the first half, then end.
+[[noreturn]] void guest_frames(uint32_t n) {
+  Map m;
+  const char* why;
+  if (!attach(g_path, &m, &why)) {
+    printf("FAIL guest attach: %s\n", why);
+    _exit(1);
+  }
+  set_state(m, kRunning, 0);
+  static uint8_t frame[0x10000];
+  for (uint32_t k = 0; k < n; ++k) {
+    if (k < n / 2) sleep_us(200);  // the app waits for each of these
+    const uint32_t size = make_frame(k, frame);
+    if (publish(m, k, frame, size) != Publish::kOk) {
+      printf("FAIL guest publish %u\n", k);
+      _exit(1);
+    }
+  }
+  set_state(m, kStopped, 4);
+  _exit(0);
+}
+
+void frames() {
+  constexpr uint32_t kFrames = 2000;
+  Map m;
+  const char* why;
+  CHECK(create(g_path, 2000, &m, &why));
+  const uint64_t t_start = now_us() * 1000;
+  const pid_t guest = fork();
+  if (guest == 0) guest_frames(kFrames);
+  static uint8_t want[0x10000];
+  uint32_t k = 0, bad_payload = 0, bad_time = 0;
+  uint64_t last_pub = t_start;
+  bool bad = false;
+  for (;;) {
+    const uint8_t* record;
+    uint32_t size;
+    const Next r = next(m, k, &record, &size, &bad, &why);
+    if (r == Next::kTimeout) continue;  // counted in app_timeouts, checked below
+    if (r == Next::kStopped) {
+      if (bad) request_stop(m);  // the guest ends instead of waiting on a ring nobody reads
+      break;
+    }
+    const uint64_t pub = published_ns(m, k), got = now_us() * 1000 + 1000;  // now_us() truncates
+    if (pub < last_pub || pub < t_start || pub > got) ++bad_time;
+    last_pub = pub;
+    const uint32_t n = make_frame(k, want);
+    if (size != n || memcmp(record, want, n) != 0) ++bad_payload;
+    if (k >= kFrames / 2) sleep_us(200);  // the guest fills the ring and waits for these
+    done(m, k);
+    ++k;
+  }
+  int status = 0;
+  waitpid(guest, &status, 0);
+  const Control& c = *m.control;
+  printf("frames: %u read, %u bad payloads, %u bad publish times, timeouts guest %u app %u, exit "
+         "%d\n", k, bad_payload, bad_time, c.guest_timeouts, c.app_timeouts, c.exit_code);
+  CHECK(bad_time == 0);
+  if (bad) printf("FAIL frames: %s\n", why);
+  CHECK(!bad && k == kFrames && bad_payload == 0);
+  CHECK(c.guest_timeouts == 0 && c.app_timeouts == 0);
+  CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+  CHECK(c.run_state == kStopped && c.exit_code == 4 && c.frame_seq == kFrames);
+  munmap(m.base, kFileBytes);
+  close(m.fd);
+}
+
+// "stop": the guest fills the ring (3 frames, the app reads none) and waits in publish; 50 ms
+// later the app asks it to stop. publish must return kStop long before the 2000 ms timeout.
+void stop() {
+  Map m;
+  const char* why;
+  CHECK(create(g_path, 2000, &m, &why));
+  const pid_t guest = fork();
+  if (guest == 0) {
+    Map g;
+    if (!attach(g_path, &g, &why)) _exit(1);
+    static uint8_t frame[0x10000];
+    for (uint32_t k = 0; k < 3; ++k)
+      if (publish(g, k, frame, make_frame(k, frame)) != Publish::kOk) _exit(2);
+    const uint64_t t0 = now_us();
+    const Publish r = publish(g, 3, frame, make_frame(3, frame));
+    const uint64_t waited = now_us() - t0;
+    printf("stop: the waiting guest returned after %llu us\n", (unsigned long long)waited);
+    _exit(r == Publish::kStop && waited < 1000000 ? 0 : 3);
+  }
+  while (load(m.control->frame_seq) < 3) sleep_us(1000);
+  sleep_us(50000);  // the guest is asleep in its wait by now
+  request_stop(m);
+  int status = 0;
+  waitpid(guest, &status, 0);
+  CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+  CHECK(m.control->guest_timeouts == 0);
+  munmap(m.base, kFileBytes);
+  close(m.fd);
+}
+
+// "waited": the guest fills the ring (3 frames, the app reads none) and
+// waits in publish for frame 3; 50 ms later the app frees frame 0's slot. Frame 3's publish time
+// is after that (publish_ns is taken after the wait for a free slot), frame 2's before it.
+void waited() {
+  Map m;
+  const char* why;
+  CHECK(create(g_path, 2000, &m, &why));
+  const pid_t guest = fork();
+  if (guest == 0) {
+    Map g;
+    if (!attach(g_path, &g, &why)) _exit(1);
+    static uint8_t frame[0x10000];
+    for (uint32_t k = 0; k < 4; ++k)
+      if (publish(g, k, frame, make_frame(k, frame)) != Publish::kOk) _exit(2);
+    set_state(g, kStopped, 4);
+    _exit(0);
+  }
+  while (load(m.control->frame_seq) < 3) sleep_us(1000);
+  sleep_us(50000);  // the guest is asleep in its wait for frame 3's slot by now
+  uint64_t pub[4] = {};
+  uint64_t freed = 0;
+  bool bad = false;
+  for (uint32_t k = 0; k < 4; ++k) {
+    const uint8_t* record;
+    uint32_t size;
+    Next r;
+    do r = next(m, k, &record, &size, &bad, &why);
+    while (r == Next::kTimeout);
+    CHECK(r == Next::kFrame);
+    if (r != Next::kFrame) break;
+    pub[k] = published_ns(m, k);
+    if (k == 0) freed = now_us() * 1000;  // truncated down: before done() frees the slot
+    done(m, k);
+  }
+  int status = 0;
+  waitpid(guest, &status, 0);
+  printf("waited: frame 2 published %lld us before the slot was freed, frame 3 %lld us after\n",
+         (long long)(freed - pub[2]) / 1000, (long long)(pub[3] - freed) / 1000);
+  CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+  CHECK(pub[2] != 0 && pub[2] < freed && pub[3] >= freed);
+  munmap(m.base, kFileBytes);
+  close(m.fd);
+}
+
+// "state": the app waits for frame 0; the guest publishes none, and 50 ms in it ends. next()
+// must return kStopped at once, with no timeout.
+void state() {
+  Map m;
+  const char* why;
+  CHECK(create(g_path, 2000, &m, &why));
+  const pid_t guest = fork();
+  if (guest == 0) {
+    Map g;
+    if (!attach(g_path, &g, &why)) _exit(1);
+    set_state(g, kRunning, 0);
+    sleep_us(50000);
+    set_state(g, kStopped, 3);
+    _exit(0);
+  }
+  const uint8_t* record;
+  uint32_t size;
+  bool bad;
+  const uint64_t t0 = now_us();
+  Next r;
+  do r = next(m, 0, &record, &size, &bad, &why);
+  while (r == Next::kTimeout);
+  const uint64_t waited = now_us() - t0;
+  printf("state: the waiting app returned after %llu us\n", (unsigned long long)waited);
+  int status = 0;
+  waitpid(guest, &status, 0);
+  CHECK(r == Next::kStopped && !bad && waited < 1000000);
+  CHECK(m.control->app_timeouts == 0 && m.control->exit_code == 3);
+  munmap(m.base, kFileBytes);
+  close(m.fd);
+}
+
+// "gone": the app (a child here) creates the file, reads two frames and dies without a word.
+// The guest fills the ring, waits, times out (200 ms), finds the app's lock released and gets
+// kGone, within a few timeouts.
+void gone() {
+  int ready[2];
+  CHECK(pipe(ready) == 0);
+  const pid_t app = fork();
+  if (app == 0) {
+    Map m;
+    const char* why;
+    if (!create(g_path, 200, &m, &why)) _exit(1);
+    if (write(ready[1], "r", 1) != 1) _exit(1);
+    for (uint32_t k = 0; k < 2; ++k) {
+      const uint8_t* record;
+      uint32_t size;
+      bool bad;
+      Next r;
+      do r = next(m, k, &record, &size, &bad, &why);
+      while (r == Next::kTimeout);
+      if (r != Next::kFrame) _exit(1);
+      done(m, k);
+    }
+    _exit(0);  // dies holding its lock: the kernel releases it
+  }
+  char c;
+  CHECK(read(ready[0], &c, 1) == 1);
+  Map g;
+  const char* why;
+  CHECK(attach(g_path, &g, &why));
+  static uint8_t frame[0x10000];
+  Publish r = Publish::kOk;
+  uint32_t k = 0;
+  const uint64_t t0 = now_us();
+  for (; k < 100 && (r = publish(g, k, frame, make_frame(k, frame))) == Publish::kOk; ++k) {
+  }
+  const uint64_t waited = now_us() - t0;
+  int status = 0;
+  waitpid(app, &status, 0);
+  printf("gone: the guest saw the app gone at frame %u after %llu us, %u timeouts\n", k,
+         (unsigned long long)waited, g.control->guest_timeouts);
+  CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+  CHECK(r == Publish::kGone && k == 5 && g.control->guest_timeouts >= 1 && waited < 2000000);
+  munmap(g.base, kFileBytes);
+  close(g.fd);
+  close(ready[0]);
+  close(ready[1]);
+}
+
+// "refuse": attach refuses another magic and another slot size; publish refuses a record that
+// does not fit a slot, and publishes nothing.
+void refuse() {
+  Map m, g;
+  const char* why;
+  CHECK(create(g_path, 2000, &m, &why));
+  store(m.control->magic, kMagic + 1);
+  CHECK(!attach(g_path, &g, &why) && strcmp(why, "the boundary file's identity or sizes are "
+                                                "not this build's") == 0);
+  store(m.control->magic, kMagic);
+  // A file of layout version 6 (no publish_ns) is refused by name.
+  m.control->layout_version = 6;
+  Map v6;
+  CHECK(!attach(g_path, &v6, &why) && strcmp(why, "the boundary file's identity or sizes are "
+                                                  "not this build's") == 0);
+  m.control->layout_version = kLayoutVersion;
+  m.control->frame_slot_bytes = kFrameSlotBytes / 2;
+  Map h;
+  CHECK(!attach(g_path, &h, &why));
+  m.control->frame_slot_bytes = kFrameSlotBytes;
+  Map ok;
+  CHECK(attach(g_path, &ok, &why));
+  static uint8_t big[kFrameSlotBytes];
+  CHECK(publish(ok, 0, big, kFrameSlotBytes - kSlotHeaderBytes + 4) == Publish::kTooBig);
+  CHECK(publish(ok, 0, big, kFrameSlotBytes - kSlotHeaderBytes) == Publish::kOk);
+  CHECK(m.control->frame_seq == 1);
+  munmap(m.base, kFileBytes);
+  close(m.fd);
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  if (argc != 2) {
+    fprintf(stderr, "usage: t_boundary <scratch-dir>\n");
+    return 2;
+  }
+  snprintf(g_path, sizeof g_path, "%s/boundary.bin", argv[1]);
+  setvbuf(stdout, nullptr, _IONBF, 0);
+  frames();
+  stop();
+  waited();
+  state();
+  gone();
+  refuse();
+  unlink(g_path);
+  if (g_fail != 0) return 1;
+  printf("PASS boundary\n");
+  return 0;
+}
