@@ -1,4 +1,4 @@
-// Vertex shader programs written by hand for the tests (-b, 070-c): instruction and
+// Vertex shader programs written by hand for the tests: instruction and
 // operand descriptor encoders as 3dbrew GPU/Shader Instruction Set
 // (https://www.3dbrew.org/wiki/GPU/Shader_Instruction_Set) lays them out, and the command lists
 // that upload a program, its uniforms and its configuration to a pica::Gpu.
