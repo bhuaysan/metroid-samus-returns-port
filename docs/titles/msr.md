@@ -88,6 +88,14 @@ The ACI begins at `0x200`; its ARM11 local system capabilities hold Flag1 at
 | affinity mask | `0x20E` bits 2-3 | 1 |
 | Old3DS system mode | `0x20E` bits 4-7 | 0 |
 | `.code` compressed | `0x0D` bit 0 | yes |
+| kernel release version | a word of the 28 at `0x370`, bits 0-15 | `0x0234` (2.52) |
+
+The kernel maps the LINEAR memory of a process at `0x30000000`-`0x38000000`
+when this version is `0x022c` or later, and at `0x14000000` before that
+(3dbrew "Memory Management"). This title's is at `0x30000000`. Ocarina's was
+at `0x14000000`: a place in imported code that names `0x14000000`,
+`0x1C000000` or the distance `0x0C000000` to the physical address is wrong
+here.
 
 ## 5. RomFS files per extension (`read`)
 

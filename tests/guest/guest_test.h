@@ -5,6 +5,9 @@
 // PASS("<name>"). tests/guest/run.sh builds and runs every t_*.c and requires the line
 // "debug: PASS <name>" and exit code 0. Nothing else has to be edited to add a test.
 //
+//   s_<name>.c   must be STOPPED by the loader (exit 3, a "guest: STOP" line) before it
+//                reaches a PASS - for requests that have no implementation on purpose
+//
 //   #include "guest_test.h"
 //   void test_main(void) {
 //     struct Regs a = {{0}};
