@@ -1,6 +1,7 @@
 #!/bin/sh
 # The outer loop: one ticket, one branch, and fresh Pi sessions in a sandbox: one does the work,
-# one reviews it, and up to MAX_REWORK more repair what the review found.
+# one reviews it, and up to MAX_REWORK more repair what the review found. Between tickets the
+# driver starts the game on the main branch; what stops it, and an empty list, start a planner.
 # tools/loop/README.md says what is built and what is not.
 #
 # A session has no GitHub access. It commits and leaves its outcome in files; this driver
@@ -15,6 +16,11 @@
 #   MERGE=0                   1: merge what passed the review and touches no protected path
 #   MAX_REWORK=2              repair sessions per ticket
 #   REVIEW_PASSES=2           reviewers that must pass the same commits, each without the other's word
+#   PLAN=1                    0: do not start the game and do not write new tickets
+#   PLAY_SECONDS=60           seconds the game may run
+#   STALL_LIMIT=10            stop after this many new states of main that end the game at the same
+#                             line; 0: never
+#   MAP_TICKET=28             the import map; it names everything, so it covers nothing
 #   SESSION_TIMEOUT=3600      seconds one working session may take
 #   REVIEW_TIMEOUT=1800       seconds one review may take
 #   CHECK_TIMEOUT=1800        seconds the driver's own preflight may take
@@ -30,6 +36,10 @@ set -eu
 DRY_RUN=${DRY_RUN:-1}
 MAX_TICKETS=${MAX_TICKETS:-10}
 MAX_BLOCKED_IN_A_ROW=${MAX_BLOCKED_IN_A_ROW:-5}
+PLAN=${PLAN:-1}
+PLAY_SECONDS=${PLAY_SECONDS:-60}
+STALL_LIMIT=${STALL_LIMIT:-10}
+MAP_TICKET=${MAP_TICKET:-28}
 SESSION_TIMEOUT=${SESSION_TIMEOUT:-3600}
 CHECK_TIMEOUT=${CHECK_TIMEOUT:-1800}
 MERGE=${MERGE:-0}
@@ -57,7 +67,8 @@ for tool in git gh timeout jq gzip python3 flock; do
   command -v "$tool" >/dev/null 2>&1 || die "missing program: $tool"
 done
 case "$MERGE" in 0|1) ;; *) die "MERGE is 0 or 1, not '$MERGE'" ;; esac
-for file in "$TEXTS/prompt.md" "$TEXTS/review.md" "$TEXTS/rework.md" "$TEXTS/review-hints.sh" "$SANDBOX" "$ROOT/tools/loop/release.sh" "$ROOT/tools/loop/publish-check.py"; do
+for file in "$TEXTS/prompt.md" "$TEXTS/review.md" "$TEXTS/rework.md" "$TEXTS/review-hints.sh" \
+  "$TEXTS/plan.md" "$TEXTS/plan-check.py" "$TEXTS/stop-line.sh" "$SANDBOX" "$ROOT/tools/loop/release.sh" "$ROOT/tools/loop/publish-check.py"; do
   [ -f "$file" ] || die "missing file: $file"
 done
 
@@ -162,9 +173,15 @@ session() {
   status=0
   # The options are split into words on purpose.
   # shellcheck disable=SC2086
-  with_sources "$2" "$tree" --net --out "$out" -- \
+  # What a session is given besides its prompt lies in $run/in.
+  mkdir -p "$run/in"
+  # Linux takes no argument over 128 KiB; a longer prompt is read from its file.
+  cp "$here/prompt.txt" "$run/in/prompt.txt"
+  ask=$(cat "$here/prompt.txt")
+  [ "$(wc -c <"$here/prompt.txt")" -lt 120000 ] || ask="Read the file /in/prompt.txt to its end, in parts, and do what it says."
+  with_sources "$2" "$tree" --net --out "$out" --ro "$run/in" /in -- \
     pi --no-extensions --no-mcp --no-skills --no-prompt-templates --no-approve --no-session \
-    $3 --mode json -p "$(cat "$here/prompt.txt")" \
+    $3 --mode json -p "$ask" \
     >"$here/events.jsonl" 2>"$here/stderr.log" || status=$?
   seconds=$(( $(date +%s) - start ))
 
@@ -364,6 +381,146 @@ publish() {
   merged=yes
 }
 
+# usage_lines: the sums over the run's sessions and one line for each.
+# sessions.txt: <n>-<kind> <seconds> <exit> <turns> <input> <output> <cache read> <cost>
+usage_lines() {
+  awk '{ s += $2; t += $4; i += $5; o += $6; c += $7; d += $8
+         line = line sprintf("session %s seconds %s exit %s turns %s cost %s\n", $1, $2, $3, $4, $8) }
+       END { printf "seconds %d\nturns %d\ninput_tokens %d\noutput_tokens %d\ncache_read_tokens %d\ncost %.6g\n%s", s, t, i, o, c, d, line }' \
+    "$run/sessions.txt"
+}
+
+# start_run <what>: the folder and the names of one run of the driver, a ticket's or its own.
+start_run() {
+  id="$(date +%Y%m%d-%H%M%S)-$1"
+  # A second run of the same name within a second waits for its own.
+  while [ -e "$RUNS/$id" ] || [ -e "$TREES/$id" ]; do
+    sleep 1; id="$(date +%Y%m%d-%H%M%S)-$1"
+  done
+  run="$RUNS/$id"
+  new="refs/loop/$id/new" tested="refs/loop/$id/tested"
+}
+
+# play: start the game on the main branch, unless that was done for this commit. Sets `stop`, the
+# line that ended it. runs/frontier.tsv keeps one line per commit: <commit> <date> <line>.
+play() {
+  main=$(git rev-parse "refs/remotes/$BASE")
+  [ -f "$RUNS/frontier.tsv" ] || : >"$RUNS/frontier.tsv"
+  if [ "$(tail -n 1 "$RUNS/frontier.tsv" | cut -f1)" != "$main" ]; then
+    start_run play
+    mkdir -p "$run" "$TREES/$id"
+    branch=play
+    new_tree main "refs/remotes/$BASE"
+    played=0
+    # shellcheck disable=SC2016
+    with_sources "$CHECK_TIMEOUT" "$tree" -- sh -c \
+      'sh tools/build-guest.sh && exec sh tools/run-guest.sh build/import/code.elf "$1"' play "$PLAY_SECONDS" \
+      >"$run/run.log" 2>&1 || played=$?
+    grep -q '^GUEST BUILD: PASS' "$run/run.log" || die "$BASE does not build, see $run/run.log"
+    sh "$TEXTS/stop-line.sh" "$run/run.log" "$played" >"$run/stop.txt"
+    printf '%s\t%s\t%s\n' "$main" "$(date +%Y-%m-%dT%H:%M:%S)" "$(cat "$run/stop.txt")" >>"$RUNS/frontier.tsv"
+    cp "$run/run.log" "$RUNS/frontier.log"
+    rm -rf "${TREES:?}/$id"
+  fi
+  stop=$(tail -n 1 "$RUNS/frontier.tsv" | cut -f3)
+  say "the game on $BASE ends with: $stop"
+  same=$(awk -F '\t' '{ if ($3 == last) n++; else n = 0; last = $3 } END { print n + 0 }' "$RUNS/frontier.tsv")
+  if [ "$STALL_LIMIT" -gt 0 ] && [ "$same" -ge "$STALL_LIMIT" ]; then
+    die "no progress: $same more states of $BASE ended the game at the same line (STALL_LIMIT=$STALL_LIMIT)"
+  fi
+}
+
+# covering: the number of an open ticket that is about $stop, or nothing: one that holds the line,
+# one that names the missing kernel call, or the one a planner named for this line before.
+covering() {
+  name=$(printf '%s' "$stop" | sed -n 's/^guest: STOP unimplemented svc 0x[0-9a-f]* \([A-Za-z0-9]*\)$/\1/p')
+  told=0
+  [ ! -f "$RUNS/covered.tsv" ] ||
+    told=$(awk -F '\t' -v l="$stop" '$2 == l { n = $1 } END { print n + 0 }' "$RUNS/covered.tsv")
+  jq -r --arg line "$stop" --arg name "$name" --argjson map "$MAP_TICKET" --argjson told "$told" '
+    [ .[] | select(.state == "OPEN" and .number != $map)
+      | select(.number == $told or ((.title + "\n" + (.body // "")) as $t
+          | ($t | contains($line)) or ($name != "" and ($t | test("\\b" + $name + "\\b"))))) ]
+    | sort_by(.number) | .[0].number // empty' "$RUNS/tickets.json"
+}
+
+# plan: one planner session; the driver creates what plan-check.py accepts. Sets `planned`, the
+# number of new tickets.
+plan() {
+  start_run plan
+  mkdir -p "$run/in" "$TREES/$id"
+  number=plan branch=plan sessions=0 planned=0
+  base=$(git rev-parse "refs/remotes/$BASE")
+  : >"$run/sessions.txt"
+  printf '%s\n' "$stop" >"$run/in/stop.txt"
+  tail -n 60 "$RUNS/frontier.log" | cut -c1-400 >"$run/in/run.log"
+  jq -r --argjson map "$MAP_TICKET" '.[] | select(.number == $map) | .body' "$RUNS/tickets.json" >"$run/in/map.md"
+  jq -r --argjson map "$MAP_TICKET" '
+    (map(select(.state == "OPEN" and .number != $map)) | sort_by(.number) | .[]
+      | "# #\(.number) \(.title)\nLabels: \([.labels[].name] | join(", "))\n\n\(.body)\n"),
+    "# Closed tickets\n",
+    (map(select(.state != "OPEN")) | sort_by(.number) | .[] | "- #\(.number) \(.title)")' \
+    "$RUNS/tickets.json" >"$run/in/tickets.md"
+  new_tree plan "refs/remotes/$BASE"
+  cp "$TEXTS/plan.md" "$run/prompt.txt"
+  session plan "$SESSION_TIMEOUT" "$PI_ARGS"
+
+  covered=$(word covered | tr -cd '0-9')
+  if [ -n "$covered" ] && jq -e --argjson n "$covered" --argjson map "$MAP_TICKET" \
+      'any(.[]; .number == $n and .number != $map and .state == "OPEN")' "$RUNS/tickets.json" >/dev/null; then
+    printf '%s\t%s\n' "$covered" "$stop" >>"$RUNS/covered.tsv"
+    say "ticket #$covered covers the line"
+  fi
+  python3 -I "$TEXTS/plan-check.py" "$out/tickets" "$RUNS/tickets.json" >"$run/accepted.jsonl" 2>"$run/refused.log" ||
+    die "plan-check.py failed, see $run/refused.log"
+  while IFS= read -r refusal; do say "$refusal"; done <"$run/refused.log"
+
+  # made.tsv: <proposal> <ticket>. A ticket's text names another proposal by its number on GitHub,
+  # or by its title when that one does not exist yet; "proposal 2" would mean nothing there.
+  : >"$run/made.tsv"
+  jq -r '"\(.file)\t\"\(.title)\""' "$run/accepted.jsonl" >"$run/titles.tsv"
+  while IFS= read -r proposal; do
+    get() { printf '%s' "$proposal" | jq -r "$1"; }
+    n=$(get .file)
+    get .title >"$run/title-$n.txt"
+    get .body | awk -v made="$run/made.tsv" -v titles="$run/titles.tsv" '
+      BEGIN { while ((getline line < titles) > 0) { split(line, a, "\t"); gsub(/[&\\]/, "", a[2]); name[a[1]] = a[2] }
+              while ((getline line < made) > 0) { split(line, a, "\t"); to[a[1]] = "#" a[2] } }
+      { for (p in to) gsub("proposal " p, to[p]) }
+      !/Blocked by/ { for (p in name) gsub("proposal " p, name[p]) }
+      { print }' >"$run/body-$n.md"
+    if grep -q 'Blocked by.*proposal [0-9]' "$run/body-$n.md"; then
+      say "plan: STOP $n.md: it waits for a proposal that was not created"
+      continue
+    fi
+    printf '\n---\nWritten by the loop'"'"'s planner at `%s`.\n' "$(git rev-parse --short "$base")" >>"$run/body-$n.md"
+    if ! publishable "$base" "$run/title-$n.txt" "$run/body-$n.md"; then
+      say "plan: STOP $n.md: the check of what would become public stopped, see $here/publish.log"
+      continue
+    fi
+    # release.sh gives `ready` to a ticket whose blockers are closed; one without any starts here.
+    label=ready
+    if [ "$(get .guarded)" = true ]; then label=needs-human
+    elif grep -q 'Blocked by.*#[0-9]' "$run/body-$n.md"; then label=""; fi
+    made=$(gh issue create --title "$(cat "$run/title-$n.txt")" --body-file "$run/body-$n.md" \
+      --label planned ${label:+--label "$label"} </dev/null | grep -oE '[0-9]+$') || die "gh issue create failed"
+    printf '%s\t%s\n' "$n" "$made" >>"$run/made.tsv"
+    planned=$((planned + 1))
+    say "new ticket #$made: $(cat "$run/title-$n.txt")"
+  done <"$run/accepted.jsonl"
+
+  { printf 'plan %s\nstop %s\nnew_tickets %s\nrefused %s\n' "$(git rev-parse --short "$base")" "$stop" \
+      "$(cut -f2 "$run/made.tsv" | tr '\n' ' ')" "$(wc -l <"$run/refused.log")"
+    usage_lines; } >"$run/summary.txt"
+  rm -rf "${TREES:?}/$id"
+}
+
+# all_tickets: every ticket of the owner, in runs/tickets.json.
+all_tickets() {
+  gh issue list --state all --limit 1000 --json number,title,body,labels,state,author |
+    jq --arg owner "$OWNER" 'map(select(.author.login == $owner))' >"$RUNS/tickets.json"
+}
+
 # A driver that stops in the middle of a ticket gives it back.
 active=""
 give_back() {
@@ -394,19 +551,35 @@ blocked_row=0
 
 while [ "$done_count" -lt "$MAX_TICKETS" ]; do
   if [ "$DRY_RUN" = 0 ]; then
+    git fetch --prune origin >"$RUNS/fetch.log" 2>&1 || die "git fetch origin failed, see $RUNS/fetch.log"
     sh "$ROOT/tools/loop/release.sh" || die "release.sh failed"
   fi
   ticket=$(next_ticket)
+  if [ "$DRY_RUN" = 0 ] && [ "$PLAN" = 1 ]; then
+    play
+    all_tickets
+    # One plan per state of main and line: the same question gives no better answer.
+    asked="$main $stop"
+    by=$(covering)
+    waiting=$(jq '[.[] | select(.state == "OPEN" and any(.labels[]; .name == "in-progress"))] | length' "$RUNS/tickets.json")
+    if [ -n "$by" ]; then say "ticket #$by is about it"; fi
+    why_plan=""
+    if [ -z "$by" ] && [ "$(cat "$RUNS/asked.txt" 2>/dev/null)" != "$asked" ]; then why_plan="no ticket is about it"
+    elif [ -z "$ticket" ] && [ "$waiting" -eq 0 ]; then why_plan="no ticket is ready"
+    elif [ -z "$ticket" ]; then say "$waiting pull requests wait for the maintainer"
+    fi
+    if [ -n "$why_plan" ]; then
+      say "planning: $why_plan"
+      plan
+      printf '%s\n' "$asked" >"$RUNS/asked.txt"
+      sh "$ROOT/tools/loop/release.sh" || die "release.sh failed"
+      ticket=$(next_ticket)
+    fi
+  fi
   [ -n "$ticket" ] || { say "no ticket with the label ready"; break; }
   number=${ticket%%"	"*}
   title=${ticket#*"	"}
-  id="$(date +%Y%m%d-%H%M%S)-$number"
-  # The second attempt of one ticket within a second waits for its own name.
-  while [ -e "$RUNS/$id" ] || [ -e "$TREES/$id" ]; do
-    sleep 1; id="$(date +%Y%m%d-%H%M%S)-$number"
-  done
-  run="$RUNS/$id"
-  new="refs/loop/$id/new" tested="refs/loop/$id/tested"
+  start_run "$number"
 
   if [ "$DRY_RUN" != 0 ]; then
     say "ticket #$number: $title"
@@ -470,14 +643,10 @@ while [ "$done_count" -lt "$MAX_TICKETS" ]; do
   active=""
   if [ "$verdict" = pass ]; then blocked_row=0; else blocked_row=$((blocked_row + 1)); fi
 
-  # sessions.txt: <n>-<kind> <seconds> <exit> <turns> <input> <output> <cache read> <cost>
   { printf 'ticket %s\nbranch %s\noutcome %s\nverdict %s\nverdicts %s\nrework %s\nprotected %s\nmerged %s\n' \
       "$number" "$branch" "$outcome" "$verdict" "${verdicts:-none}" "$rounds" \
       "$([ -n "$guarded" ] && echo yes || echo no)" "$merged"
-    awk '{ s += $2; t += $4; i += $5; o += $6; c += $7; d += $8
-           line = line sprintf("session %s seconds %s exit %s turns %s cost %s\n", $1, $2, $3, $4, $8) }
-         END { printf "seconds %d\nturns %d\ninput_tokens %d\noutput_tokens %d\ncache_read_tokens %d\ncost %.6g\n%s", s, t, i, o, c, d, line }' \
-      "$run/sessions.txt"
+    usage_lines
   } >"$run/summary.txt"
   say "ticket #$number: $outcome, verdict $verdict, merged $merged"
 

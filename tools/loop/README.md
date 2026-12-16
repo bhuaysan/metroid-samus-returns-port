@@ -1,6 +1,7 @@
 # The loop
 
-The outer loop gives Pi one ticket at a time. Each ticket gets a fresh
+The outer loop gives Pi one ticket at a time, and writes new ones from what
+stops the game. Each ticket gets a fresh
 session, its own branch and its own clone. The loop is new; nothing in it
 comes from Okarina-RGDS.
 
@@ -26,7 +27,9 @@ folder there with its prompt, its `/out` files and `events.jsonl.gz`.
 | `review-hints.sh` | lists the lines of a change a reviewer must settle: possible addresses, claims with a source, leftovers |
 | `rework.md` | what a repairing session is told; the same and the last review follow it |
 | `release.sh` | gives `ready` to unlabelled open tickets whose `Blocked by` tickets are all closed |
-| `stop-to-ticket.sh` | turns the last `STOP` line of a log into a ticket, once per line |
+| `plan.md` | what the planner is told; the files it reads lie in `/in` |
+| `plan-check.py` | refuses a proposed ticket without a source, limits or a check command, and one that exists |
+| `stop-line.sh` | what ended a run of the game, as one line that is the same for the same missing thing |
 | `labels.sh` | creates the labels the loop uses; run it once per repository |
 
 ## Use
@@ -101,6 +104,35 @@ Measured on 2026-12-16, with a stand-in for GitHub:
 Turn the switch on only after the trial's "keep": the reviewer's verdicts are
 compared with the maintainer's decisions first.
 
+## New tickets
+
+Between two tickets the driver looks at the main branch. When it changed, the
+driver builds it and starts the game for `PLAY_SECONDS` (60) in the sandbox.
+`runs/frontier.tsv` keeps one line per commit: how far the game got.
+
+A planner session starts in two cases: no open ticket is about the line that
+ended the game, or no ticket is ready and none waits for its merge. A ticket
+is about the line when it holds it, names the missing kernel call, or was
+named by a planner before. The import map (`MAP_TICKET`, #28) names
+everything and covers nothing.
+
+The planner writes at most three proposals. `plan-check.py` refuses one
+without a source, limits or a check command, one whose title exists, and one
+with an unknown blocker; the check of what becomes public comes after. The
+driver creates the rest with the label `planned`: `ready` when nothing blocks
+it, `needs-human` when it would change the loop, the gate or the rules.
+Nobody reads a new ticket before a session works on it; look at the label
+`planned` now and then.
+
+Measured on 2026-12-16 with the real tickets and a stand-in for GitHub: with
+#18 open the line was covered and nothing was planned. With #18 hidden the
+planner wrote three tickets in 6 minutes for 0.20 USD: the work of #18 in two
+parts, and the two kernel calls the game reaches next, which no ticket had.
+
+The loop stops when `STALL_LIMIT` (10) more states of main end the game at
+the same line. Some parts do not move that line, the renderer for example;
+raise the limit for them. `PLAN=0` turns all of this off.
+
 ## The trial
 
 The loop starts as a trial with a fixed frame. The question: does the loop
@@ -116,5 +148,5 @@ close tickets at a lower cost than an attended session?
 
 ## Not built yet
 
-- new tickets from the game's own `STOP` lines (#39)
+- a timer, a daily budget and a report
 - a lock per device, so two loops never use one handheld
