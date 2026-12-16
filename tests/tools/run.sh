@@ -110,8 +110,8 @@ else
   echo "FAIL: tests/run.sh's verdict over stub areas"; fail=1
 fi
 
-# (4) The fast stage's selection fails safe, and the area lists agree: tools/test-areas.sh,
-# tests/run.sh and the directories tests/<area>/run.sh.
+# (4) The fast stage's selection fails safe, maps the runtime modules to their future areas,
+# and the area lists agree: tools/test-areas.sh, tests/run.sh and tests/<area>/run.sh.
 ta() { printf '%s\n' "$@" | sh tools/test-areas.sh; }
 ALLA=$(sh tools/test-areas.sh --all)
 ta_ok=1
@@ -128,12 +128,57 @@ ta_case "tools" "tests/tools/run.sh"
 ta_case "tools" ""
 ta_case "romtool tools" "tests/romtool/run.sh"
 ta_case "romtool tools" "romtool/src/romtool.cpp"
-ta_case "romtool tools" "CMakeLists.txt"
+ta_case "$ALLA" "CMakeLists.txt"
 ta_case "$ALLA" "README.md"
+# The runtime areas do not exist yet, so their mapped rules fall back to all present areas.
+ta_case "$ALLA" "runtime/shared/boundary.h"
+ta_case "$ALLA" "tests/boundary/run.sh"
+ta_case "$ALLA" "app/jni/input.h"
+ta_case "$ALLA" "runtime/guest/loader.cpp"
+ta_case "$ALLA" "runtime/hle/svc.cpp"
+ta_case "$ALLA" "tests/guest/run.sh"
+ta_case "$ALLA" "tools/build-guest.sh"
+ta_case "$ALLA" "tools/run-guest.sh"
+ta_case "$ALLA" "runtime/pica/draw.cpp"
+ta_case "$ALLA" "tests/pica/run.sh"
+ta_case "$ALLA" "tools/gen-pica-names.py"
 if [ "$ta_ok" -eq 1 ]; then
-  echo "ok:   the fast stage's area selection fails safe (10 cases)"
+  echo "ok:   the fast stage's area selection fails safe (21 cases)"
 else
   echo "FAIL: tools/test-areas.sh selects the wrong areas"; fail=1
+fi
+# The same mapping with the runtime areas in ALL (as their import tickets will add them).
+FU=$FIX/test-areas-future; rm -rf "$FU"; mkdir -p "$FU/tools"
+sed 's/^ALL="romtool tools"/ALL="romtool pica boundary guest tools"/' tools/test-areas.sh >"$FU/tools/test-areas.sh"
+taf() { printf '%s\n' "$@" | sh "$FU/tools/test-areas.sh"; }
+TAFA="romtool pica boundary guest tools"
+taf_ok=1
+taf_case() { # taf_case <want> <path...>
+  w=$1; shift
+  g=$(taf "$@")
+  [ "$g" = "$w" ] || { taf_ok=0; echo "      [$*] -> [$g], want [$w]"; }
+}
+taf_case "boundary tools" "runtime/shared/boundary.h"
+taf_case "boundary tools" "tests/boundary/run.sh"
+taf_case "boundary tools" "app/jni/input.h"
+taf_case "guest tools" "runtime/guest/loader.cpp"
+taf_case "guest tools" "runtime/hle/svc.cpp"
+taf_case "guest tools" "tests/guest/run.sh"
+taf_case "guest tools" "tools/build-guest.sh"
+taf_case "guest tools" "tools/run-guest.sh"
+taf_case "pica tools" "runtime/pica/draw.cpp"
+taf_case "pica tools" "tests/pica/run.sh"
+taf_case "pica tools" "tools/gen-pica-names.py"
+taf_case "romtool tools" "romtool/src/romtool.cpp"
+taf_case "romtool tools" "tests/romtool/run.sh"
+taf_case "pica guest tools" "runtime/pica/draw.cpp" "runtime/guest/loader.cpp"
+taf_case "tools" ""
+taf_case "$TAFA" "CMakeLists.txt"
+taf_case "$TAFA" "runtime/other/new.cpp"
+if [ "$taf_ok" -eq 1 ]; then
+  echo "ok:   the runtime area mapping selects the named area once its ticket adds it (17 cases)"
+else
+  echo "FAIL: the runtime area mapping in tools/test-areas.sh"; fail=1
 fi
 drv=$(sed -n 's/^ALL="\(.*\)"$/\1/p' tests/run.sh)
 dirs=$(for d in tests/*/run.sh; do a=${d#tests/}; a=${a%/run.sh}; echo "$a"; done | sort | tr '\n' ' ')
@@ -144,44 +189,92 @@ else
   echo "FAIL: the areas differ: test-areas.sh [$ALLA], tests/run.sh [$drv], directories [$dirs]"; fail=1
 fi
 
-# (5) preflight's two stages in a scratch checkout with stub gate scripts: the full stage runs all
-# present areas and the guard, the fast stage runs the mapped areas and the guard, and its verdict
-# names no area that is not present.
-PF=$FIX/preflight; rm -rf "$PF"; mkdir -p "$PF/tools" "$PF/tests"
+# (5) preflight's two stages in a scratch checkout with stub gate scripts and a stub cmake:
+# the host build runs before all present areas/the mapped areas and the guard, its failure is a
+# failed gate, and the verdict names no area that is not present.
+PF=$FIX/preflight; rm -rf "$PF"; mkdir -p "$PF/tools" "$PF/tests" "$PF/stub"
 cp tools/preflight.sh tools/test-areas.sh "$PF/tools/"
 cat >"$PF/tests/run.sh" <<'STUB'
 #!/bin/sh
 set -eu
-printf 'args:%s\n' "$*" >>"${PF_LOG:?}"
+printf 'tests:%s\n' "$*" >>"${PF_LOG:?}"
 echo "AREA stub: PASS"
 echo "TESTS: PASS"
 STUB
 cat >"$PF/tools/guard-repo.sh" <<'STUB'
 #!/bin/sh
+printf 'guard\n' >>"${PF_LOG:?}"
 echo "GUARD: ok"
 STUB
-chmod +x "$PF/tests/run.sh" "$PF/tools/guard-repo.sh"
+cat >"$PF/stub/cmake" <<'STUB'
+#!/bin/sh
+printf 'cmake:%s\n' "$*" >>"${PF_LOG:?}"
+case "${1:-}" in
+  -B)
+    [ "${PF_CMAKE_CONFIGURE_FAIL:-0}" = 1 ] && { echo "stub configure failed"; exit 1; }
+    mkdir -p "$2"; : >"$2/CMakeCache.txt"
+    exit 0 ;;
+  --build)
+    [ "${PF_CMAKE_BUILD_FAIL:-0}" = 1 ] && { echo "stub build failed"; exit 1; }
+    exit 0 ;;
+  *) echo "unexpected cmake call: $*" >&2; exit 1 ;;
+esac
+STUB
+chmod +x "$PF/tests/run.sh" "$PF/tools/guard-repo.sh" "$PF/stub/cmake"
 : >"$PF/log"
-expect 0 "preflight full stage runs the present areas and the guard" env PF_LOG="$PF/log" sh "$PF/tools/preflight.sh"
+expect 0 "preflight full stage builds, then runs the present areas and the guard" \
+  env PATH="$PF/stub:$PATH" PF_LOG="$PF/log" sh "$PF/tools/preflight.sh"
 case "$LAST_OUT" in
-  *"ok:   fixture tests"*"ok:   repository guard"*"time  full stage: "*"PREFLIGHT: PASS"*)
+  *"ok:   build (build)"*"ok:   fixture tests"*"ok:   repository guard"*"time  full stage: "*"PREFLIGHT: PASS"*)
     if printf '%s\n' "$LAST_OUT" | grep -Eq 'romtool|pica|builder|guest|boundary|APK|ROM stage'; then
       echo "FAIL: preflight names an area that is not present: $LAST_OUT"; fail=1
     else
-      echo "ok:   preflight's full stage prints its verdict and names only present areas"
+      echo "ok:   preflight's full stage builds first and names only present gates"
     fi ;;
   *) echo "FAIL: preflight full stage: $LAST_OUT"; fail=1 ;;
 esac
-[ "$(cat "$PF/log")" = "args:" ] || { echo "FAIL: preflight full stage did not run tests/run.sh without area names: $(cat "$PF/log")"; fail=1; }
+want=$(printf 'cmake:-B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo\ncmake:--build build --parallel\ntests:\nguard')
+[ "$(cat "$PF/log")" = "$want" ] || { echo "FAIL: preflight full stage order: $(cat "$PF/log" | tr '\n' ';')"; fail=1; }
 printf 'tools/guard-repo.sh\n' >"$PF/paths"
 : >"$PF/log"
-expect 0 "preflight --fast runs the mapped areas and the guard" env PF_LOG="$PF/log" FAST_PATHS="$PF/paths" sh "$PF/tools/preflight.sh" --fast
+expect 0 "preflight --fast builds, then runs the mapped areas and the guard" \
+  env PATH="$PF/stub:$PATH" PF_LOG="$PF/log" FAST_PATHS="$PF/paths" sh "$PF/tools/preflight.sh" --fast
 case "$LAST_OUT" in
-  *"ok:   fixture tests, areas: $ALLA"*"ok:   repository guard"*"time  fast stage: "*"PREFLIGHT: PASS"*)
-    echo "ok:   preflight's fast stage takes its areas from the change and prints its verdict" ;;
+  *"ok:   build (build)"*"ok:   fixture tests, areas: $ALLA"*"ok:   repository guard"*"time  fast stage: "*"PREFLIGHT: PASS"*)
+    echo "ok:   preflight's fast stage configures no cache twice and takes its areas from the change" ;;
   *) echo "FAIL: preflight --fast: $LAST_OUT"; fail=1 ;;
 esac
-[ "$(cat "$PF/log")" = "args:$ALLA" ] || { echo "FAIL: preflight --fast did not run the mapped areas: $(cat "$PF/log")"; fail=1; }
+want=$(printf 'cmake:--build build --parallel\ntests:%s\nguard' "$ALLA")
+[ "$(cat "$PF/log")" = "$want" ] || { echo "FAIL: preflight --fast order: $(cat "$PF/log" | tr '\n' ';')"; fail=1; }
+: >"$PF/log"
+expect 1 "preflight fails when the CMake build fails" \
+  env PATH="$PF/stub:$PATH" PF_LOG="$PF/log" PF_CMAKE_BUILD_FAIL=1 sh "$PF/tools/preflight.sh"
+case "$LAST_OUT" in
+  *"FAIL: build"*"stub build failed"*"PREFLIGHT: FAIL"*)
+    if printf '%s\n' "$LAST_OUT" | grep -q 'PREFLIGHT: PASS'; then
+      echo "FAIL: failed build still printed PREFLIGHT: PASS"; fail=1
+    else
+      echo "ok:   a failed CMake build fails the stage"
+    fi ;;
+  *) echo "FAIL: preflight build failure: $LAST_OUT"; fail=1 ;;
+esac
+grep -q '^tests:' "$PF/log" && grep -q '^guard$' "$PF/log" ||
+  { echo "FAIL: preflight skipped the gates after a build failure: $(cat "$PF/log" | tr '\n' ';')"; fail=1; }
+rm -rf "$PF/build"
+: >"$PF/log"
+expect 1 "preflight fails when CMake configure fails" \
+  env PATH="$PF/stub:$PATH" PF_LOG="$PF/log" PF_CMAKE_CONFIGURE_FAIL=1 sh "$PF/tools/preflight.sh"
+case "$LAST_OUT" in
+  *"FAIL: cmake configure"*"stub configure failed"*)
+    if printf '%s\n' "$LAST_OUT" | grep -q 'PREFLIGHT: PASS'; then
+      echo "FAIL: failed configure still printed PREFLIGHT: PASS"; fail=1
+    else
+      echo "ok:   a failed CMake configure fails the stage before the gates"
+    fi ;;
+  *) echo "FAIL: preflight configure failure: $LAST_OUT"; fail=1 ;;
+esac
+[ "$(cat "$PF/log")" = "cmake:-B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo" ] ||
+  { echo "FAIL: preflight ran further gates after configure failed: $(cat "$PF/log" | tr '\n' ';')"; fail=1; }
 expect 2 "preflight refuses an unknown argument" sh tools/preflight.sh --bogus
 case "$LAST_OUT" in
   "usage: sh tools/preflight.sh [--fast]") echo "ok:   preflight names its usage and exits 2 on a wrong argument" ;;

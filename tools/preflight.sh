@@ -1,9 +1,9 @@
 #!/bin/sh
 # preflight — the one definition of "this repository is green", in two stages.
 #
-#   sh tools/preflight.sh          the full stage: every test area and the guard
-#   sh tools/preflight.sh --fast   the fast stage, per commit: the guard and the test areas the
-#                                  staged change touches (tools/test-areas.sh).
+#   sh tools/preflight.sh          the full stage: the CMake host build, every test area and the guard
+#   sh tools/preflight.sh --fast   the fast stage, per commit: the CMake host build, the guard and the test areas
+#                                  the staged change touches (tools/test-areas.sh).
 #                                  FAST_PATHS=<file> reads the changed paths from that file
 #                                  instead of the index.
 #
@@ -12,7 +12,7 @@
 # Every gate is asserted twice: its exit code and its verdict line. A check that exits 0 with
 # empty output is its own failure class. Each stage prints its time and the time of every gate.
 #
-# Exit: 0 green · 1 a gate failed · 2 a wrong argument.
+# Exit: 0 green · 1 a gate failed · 2 a wrong argument or a missing prerequisite.
 set -u
 cd "$(dirname "$0")/.."
 
@@ -23,6 +23,7 @@ case "${1:-}" in
   *) echo "usage: sh tools/preflight.sh [--fast]"; exit 2 ;;
 esac
 
+BUILD=${BUILD:-build}
 fail=0
 skipped=""  # "; name" per block that was not run, printed in the verdict
 times=""    # ", label N s" per gate, printed in the stage's time line
@@ -68,7 +69,29 @@ gate_eval() { # gate_eval <label> <expected verdict substring> <exit code> <outp
   fi
 }
 
-# The gates. The fast stage runs the areas its change touches; the full stage all of them.
+# 1. The host build gate: new code must compile warning-clean (the targets use -Werror). The
+#    build runs before the test areas and the guard.
+if ! command -v cmake >/dev/null 2>&1; then
+  say "FAIL: cmake is not installed"
+  exit 2
+fi
+log=$(mktemp)
+trap 'rm -f "$log"' EXIT
+t0=$(date +%s)
+if [ ! -f "$BUILD/CMakeCache.txt" ]; then
+  cmake -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo >"$log" 2>&1 ||
+    { say "FAIL: cmake configure"; sed 's/^/      /' "$log"; exit 1; }
+fi
+if cmake --build "$BUILD" --parallel >"$log" 2>&1; then
+  say "ok:   build ($BUILD)"
+else
+  say "FAIL: build"
+  sed 's/^/      /' "$log"
+  fail=1
+fi
+took build "$t0"
+
+# 2. The gates. The fast stage runs the areas its change touches; the full stage all of them.
 if [ "$MODE" = fast ]; then
   if [ -n "${FAST_PATHS:-}" ]; then
     areas=$(sh tools/test-areas.sh <"$FAST_PATHS")

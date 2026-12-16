@@ -4,8 +4,14 @@
 # Usage: <paths, one per line> | sh tools/test-areas.sh        (sh tools/test-areas.sh --all: every area)
 # Prints the areas on one line, in tests/run.sh's order.
 #
-# It fails safe: a path no rule below names, or a change to the gate itself
-# (the driver, the prelude, preflight, the hooks, this file, the guard), runs every area.
+# Runtime areas follow the module layout: a path under runtime/<module> maps to the area whose
+# import ticket brought its first real tests, and an area enters ALL only with those tests. A
+# rule may name an area before its ticket has added it to ALL; add() then falls back to every
+# present area, so nothing is silently skipped while the area does not exist yet.
+#
+# It fails safe: a path no rule below names, or a change to the gate itself or the host build
+# (the driver, the prelude, preflight, the hooks, this file, the guard, CMakeLists.txt), runs
+# every area. A rule lists every area that reads the path.
 set -eu
 ALL="romtool tools"  # tests/run.sh's order (tests/tools checks)
 case "${1:-}" in
@@ -15,15 +21,27 @@ case "${1:-}" in
 esac
 
 sel=" tools "
-add() { for a in "$@"; do case "$sel" in *" $a "*) ;; *) sel="$sel$a " ;; esac; done; }
 everything=0
+add() {
+  for a in "$@"; do
+    case " $ALL " in
+      *" $a "*) case "$sel" in *" $a "*) ;; *) sel="$sel$a " ;; esac ;;
+      *) everything=1 ;;  # not an area yet: fail safe over the areas that do exist
+    esac
+  done
+}
 while IFS= read -r p || [ -n "$p" ]; do
   [ -n "$p" ] || continue
   case "$p" in
-    tests/run.sh|tests/lib.sh|tools/preflight.sh|tools/install-hooks.sh|tools/test-areas.sh|tools/guard-repo.sh)
+    tests/run.sh|tests/lib.sh|tools/preflight.sh|tools/install-hooks.sh|tools/test-areas.sh|\
+    tools/guard-repo.sh|CMakeLists.txt)
       everything=1 ;;
+    tests/romtool/*|romtool/*) add romtool ;;
+    # Runtime areas, ready for their import tickets (only areas actually in ALL are selected).
+    runtime/shared/*|tests/boundary/*|app/jni/input.h) add boundary ;;
+    runtime/guest/*|runtime/hle/*|tests/guest/*|tools/build-guest.sh|tools/run-guest.sh) add guest ;;
+    runtime/pica/*|tests/pica/*|tools/gen-pica-names.py) add pica ;;
     tests/tools/*|tools/*) add tools ;;
-    tests/romtool/*|romtool/*|CMakeLists.txt) add romtool ;;
     *) everything=1 ;;
   esac
 done

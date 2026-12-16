@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.20)
 project(romtool LANGUAGES CXX)
 
+# Host build gate: tools/preflight.sh builds here before the test areas. Each runtime import
+# ticket adds its targets together with the tests that exercise them.
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -17,3 +19,29 @@ target_compile_definitions(romtool_t_romcore PRIVATE ROMTOOL_NO_MAIN)
 target_compile_options(romtool_t_romcore PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
 set_target_properties(romtool_t_romcore PROPERTIES OUTPUT_NAME t_romcore
                       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/romcore")
+
+# Optional guest target hook for the guest import ticket. Once tools/build-guest.sh and the
+# guest sources are present and an NDK compiler is found, build/guest/guest is part of ALL.
+# Without either one the target is simply absent, so the host-only build stays green.
+set(GUEST_NDK "$ENV{ANDROID_NDK}")
+if(NOT GUEST_NDK)
+  set(GUEST_NDK "$ENV{HOME}/Tools/android-sdk/ndk/27.2.12479018")
+endif()
+set(GUEST_CXX "${GUEST_NDK}/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi34-clang++")
+if(EXISTS "${GUEST_CXX}" AND EXISTS "${CMAKE_SOURCE_DIR}/tools/build-guest.sh")
+  file(GLOB_RECURSE GUEST_SOURCES CONFIGURE_DEPENDS
+       runtime/guest/* runtime/hle/* runtime/shared/*)
+  add_custom_command(
+    OUTPUT "${CMAKE_BINARY_DIR}/guest/guest"
+    COMMAND ${CMAKE_COMMAND} -E env "ANDROID_NDK=${GUEST_NDK}"
+            sh "${CMAKE_SOURCE_DIR}/tools/build-guest.sh" "${CMAKE_BINARY_DIR}/guest"
+    DEPENDS ${GUEST_SOURCES} "${CMAKE_SOURCE_DIR}/tools/build-guest.sh"
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+    COMMENT "guest process (tools/build-guest.sh)"
+    VERBATIM)
+  add_custom_target(guest ALL DEPENDS "${CMAKE_BINARY_DIR}/guest/guest")
+elseif(NOT EXISTS "${GUEST_CXX}")
+  message(STATUS "guest process: no NDK compiler at ${GUEST_CXX}; build/guest/guest is not built")
+else()
+  message(STATUS "guest process: no tools/build-guest.sh yet; build/guest/guest is not built")
+endif()

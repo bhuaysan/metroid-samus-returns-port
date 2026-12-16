@@ -4,7 +4,7 @@
 # Hooks live in .git/hooks and are therefore not versioned, so this script is how
 # a checkout gets them. It is deliberately thin: the hooks call the same
 # tools/preflight.sh that defines green, so there is only one definition.
-#   pre-commit  the fast stage (preflight --fast): guard, the areas the staged change touches
+#   pre-commit  the fast stage (preflight --fast): build, guard, the areas the staged change touches
 #   pre-push    the full stage (preflight): every test area and the guard
 # .git/hooks is shared by every worktree of the checkout: install only from a checkout whose
 # tools/preflight.sh has --fast, or every commit in the others breaks.
@@ -21,8 +21,8 @@ hook_text() {
   case "$1" in
     pre-commit) cat <<'HOOK'
 #!/bin/sh
-# Fast stage on every commit (tools/preflight.sh --fast): the guard and the test areas the
-# staged change touches (tools/test-areas.sh).
+# Fast stage on every commit (tools/preflight.sh --fast): the host build, the guard and the
+# test areas the staged change touches (tools/test-areas.sh).
 set -eu
 cd "$(git rev-parse --show-toplevel)"
 exec sh tools/preflight.sh --fast
