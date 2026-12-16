@@ -6,6 +6,15 @@ fail=0
 
 die() { echo "GUARD: $1" >&2; fail=1; }
 
+# A repository damaged into bare mode (or a directory outside any work tree) is not guarded:
+# stop with a named line instead of running the checks against the wrong place.
+inside=$(git rev-parse --is-inside-work-tree 2>/dev/null || true)
+if [ "$inside" != true ]; then
+  die "not inside a git work tree (git rev-parse --is-inside-work-tree: ${inside:-failed})"
+  echo "GUARD: FAILED" >&2
+  exit 1
+fi
+
 # 1. No ROM / container / extracted game data anywhere in the tree.
 bad=$(git ls-files | grep -Ei '\.(cci|cia|cxi|3ds|app|ncch|romfs|zar|shbin|bcsar|bcstm|bffnt|zsi)$' || true)
 [ -n "$bad" ] && die "game data tracked: $bad"

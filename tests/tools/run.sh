@@ -8,12 +8,31 @@ FIX=$(cd "$FIX" && pwd)
 guard_run() { (cd "$1" && sh "$ROOT/tools/guard-repo.sh"); }
 
 # (1) The guard: a clean checkout passes; a staged file named like a dump is refused, and so is
-# a staged file under the dump drop folder.
+# a staged file under the dump drop folder. A directory outside any work tree and a repository
+# damaged to core.bare=true are refused with a named line.
 GR=$FIX/guard-clean; rm -rf "$GR"; mkdir -p "$GR"; git -C "$GR" init -q
 expect 0 "guard accepts a clean checkout" guard_run "$GR"
 case "$LAST_OUT" in
   "GUARD: ok") echo "ok:   the guard prints its ok verdict" ;;
   *) echo "FAIL: guard clean output: $LAST_OUT"; fail=1 ;;
+esac
+
+NR=$(mktemp -d)
+expect 1 "guard refuses to run outside a git work tree" guard_run "$NR"
+rm -rf "$NR"
+case "$LAST_OUT" in
+  *"GUARD: not inside a git work tree"*"GUARD: FAILED"*)
+    echo "ok:   the guard names the missing work tree and fails" ;;
+  *) echo "FAIL: guard outside a work tree: $LAST_OUT"; fail=1 ;;
+esac
+
+GR=$FIX/guard-bare; rm -rf "$GR"; mkdir -p "$GR"; git -C "$GR" init -q
+git -C "$GR" config core.bare true
+expect 1 "guard refuses a repository whose core.bare is true" guard_run "$GR"
+case "$LAST_OUT" in
+  *"GUARD: not inside a git work tree"*"GUARD: FAILED"*)
+    echo "ok:   the guard names a bare-damaged repository and fails" ;;
+  *) echo "FAIL: guard bare repository: $LAST_OUT"; fail=1 ;;
 esac
 
 GR=$FIX/guard-dump; rm -rf "$GR"; mkdir -p "$GR"; git -C "$GR" init -q
@@ -54,7 +73,7 @@ cp tools/install-hooks.sh "$IH/tools/install-hooks.sh"
 cat >"$IH/tools/preflight.sh" <<'STUB'
 #!/bin/sh
 set -eu
-printf '%s\n' "$*" >>"${IH_LOG:?}"
+printf '%s|%s|%s\n' "$*" "${GIT_DIR-}" "${GIT_INDEX_FILE-}" >>"${IH_LOG:?}"
 echo "PREFLIGHT: PASS"
 STUB
 chmod +x "$IH/tools/preflight.sh"
@@ -67,9 +86,9 @@ ih_ok=1
 : >"$IH/log"
 expect 0 "a commit runs preflight --fast" env IH_LOG="$IH/log" \
   git -C "$IH" -c user.name=test -c user.email=test@example.com -c commit.gpgsign=false commit -q -m test
-[ "$(cat "$IH/log" 2>/dev/null)" = "--fast" ] || ih_ok=0
+[ "$(cat "$IH/log" 2>/dev/null)" = "--fast||" ] || ih_ok=0
 if [ "$ih_ok" -eq 1 ]; then
-  echo "ok:   install-hooks writes executable hooks and a commit runs preflight --fast"
+  echo "ok:   install-hooks writes executable hooks that clear git's local environment before preflight --fast"
 else
   echo "FAIL: install-hooks hooks: $(cat "$FIX/install-hooks.out" 2>/dev/null); log $(cat "$IH/log" 2>/dev/null)"; fail=1
 fi
@@ -605,5 +624,41 @@ if grep -Fxq 'issue edit 101 --add-label ready' "$LP/release-gh.log" &&
    ! printf '%s\n' "$LAST_OUT" | grep -q '102\|103\|104\|105\|106'; then
   echo "ok:   release.sh releases closed-blocker tickets, leaves open-blocker, unlabelled-by-line and labelled tickets"
 else echo "FAIL: release.sh edits: $(cat "$LP/release-gh.log")"; fail=1; fi
+
+# (8) A git hook exports the local environment of its worktree (GIT_DIR, GIT_INDEX_FILE) to
+# every test. Running the tools area under those variables must not re-initialise the scratch
+# repository; its core.bare and core.worktree stay as they were. The inner run sets
+# HOOK_ENV_CHILD=1 so this test does not recurse into itself.
+if [ "${HOOK_ENV_CHILD:-0}" != 1 ]; then
+  HE=$FIX/hook-env; rm -rf "$HE"; mkdir -p "$HE/main"
+  git -C "$HE/main" init -q
+  git -C "$HE/main" config user.name test
+  git -C "$HE/main" config user.email test@example.com
+  git -C "$HE/main" config commit.gpgsign false
+  : >"$HE/main/a.txt"
+  git -C "$HE/main" add a.txt
+  git -C "$HE/main" commit -q -m base
+  git -C "$HE/main" worktree add -q -b hook-env "$HE/wt"
+  HE_DIR=$(git -C "$HE/wt" rev-parse --absolute-git-dir)
+  HE_INDEX=$(git -C "$HE/wt" rev-parse --git-path index)
+  cfg_val() { git -C "$HE/main" config --local --get "$1" || echo '<unset>'; }
+  bare_before=$(cfg_val core.bare)
+  worktree_before=$(cfg_val core.worktree)
+  expect 0 "the tools area runs under a linked worktree's hook environment" \
+    env GIT_DIR="$HE_DIR" GIT_INDEX_FILE="$HE_INDEX" HOOK_ENV_CHILD=1 sh tests/run.sh tools
+  if printf '%s\n' "$LAST_OUT" | grep -qx 'AREA tools: PASS' &&
+     printf '%s\n' "$LAST_OUT" | grep -qx 'TESTS: PASS'; then
+    :
+  else
+    echo "FAIL: the tools area under hook variables printed no verdict"; fail=1
+  fi
+  bare_after=$(cfg_val core.bare)
+  worktree_after=$(cfg_val core.worktree)
+  if [ "$bare_after" = "$bare_before" ] && [ "$worktree_after" = "$worktree_before" ]; then
+    echo "ok:   the scratch repository's core.bare and core.worktree are unchanged"
+  else
+    echo "FAIL: the scratch repository changed: core.bare $bare_before -> $bare_after, core.worktree $worktree_before -> $worktree_after"; fail=1
+  fi
+fi
 
 area_done tools

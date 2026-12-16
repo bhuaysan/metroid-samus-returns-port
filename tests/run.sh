@@ -12,6 +12,12 @@
 set -eu
 cd "$(dirname "$0")/.."
 
+# A git hook exports its local repository environment (GIT_DIR, GIT_INDEX_FILE, ...) to
+# everything it starts. A fixture repository created by `git init` would then re-initialise
+# the hook's repository instead (found when it made core.bare true). Clear every variable
+# `git rev-parse --local-env-vars` names before any area runs.
+for v in $(git rev-parse --local-env-vars); do unset "$v"; done
+
 # The area list is ordered: runtime areas before tools, and tools last because it tests this
 # driver. An area is added here only by the ticket that brings its first real tests; no empty
 # passing area is listed. Each runtime area owns its files under $FIX/<area> (or its build/
