@@ -25,6 +25,7 @@ hook_text() {
 # test areas the staged change touches (tools/test-areas.sh).
 set -eu
 cd "$(git rev-parse --show-toplevel)"
+for v in $(git rev-parse --local-env-vars); do unset "$v"; done
 exec sh tools/preflight.sh --fast
 HOOK
       ;;
@@ -33,6 +34,7 @@ HOOK
 # Full stage before anything leaves this machine.
 set -eu
 cd "$(git rev-parse --show-toplevel)"
+for v in $(git rev-parse --local-env-vars); do unset "$v"; done
 exec sh tools/preflight.sh
 HOOK
       ;;
