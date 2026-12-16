@@ -9,7 +9,10 @@ and opens the pull request. Do not push, and do not change git hooks.
 
 1. Read `AGENTS.md`. Its rules bind you. Where it says to label a ticket or
    to write on it, write the outcome files below instead.
-2. Read the ticket below. Read only the files and the one chapter it names.
+2. Read the ticket below. Read only the files and the one chapter it names,
+   and `docs/titles/msr.md`: what is known of this game. Imported code was
+   written for another one. Where a page ties a value to a condition, such as
+   a kernel version, check the condition against that file.
 3. Do the work on the current branch, in small commits. Only what is
    committed counts.
 4. Run the checks the ticket names, then `sh tools/preflight.sh`. A result

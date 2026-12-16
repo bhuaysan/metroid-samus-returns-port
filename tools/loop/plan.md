@@ -15,7 +15,9 @@ What you have:
   the closed ones;
 - the reference checkout of Okarina-RGDS, where the runtime comes from.
 
-1. Read `AGENTS.md` and the files in `/in`. Their rules bind your tickets.
+1. Read `AGENTS.md`, `docs/titles/msr.md` and the files in `/in`. Their rules
+   bind your tickets. Where the reference has a value that depends on the
+   title, name this title's value in the ticket.
 2. Find out what the game needs next. The line in `stop.txt` names it; look
    at the code that prints it, and at what the part that is missing needs
    itself.

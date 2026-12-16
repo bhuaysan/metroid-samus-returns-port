@@ -667,6 +667,7 @@ constexpr unsigned kSite = 0x00123458u;
 // The names are the 3dbrew table.
 // As round 214 decided.
 constexpr unsigned kSize = 0x00400000;
+constexpr unsigned kHeap = 0x14000000, kMask = 0x0FFF0FFF;
 C
 echo "site 0x00123458" >docs/titles/t.md
 git add -A
@@ -677,6 +678,9 @@ expect 0 "the loop runs a change with suspicious lines" \
 check "the reviewer gets the address, the source and the leftover, with file and line" \
   sh -c 'grep -q "runtime/x.cpp:1: constexpr" "$1" && grep -q "runtime/x.cpp:2: // The names" "$1" &&
     grep -q "runtime/x.cpp:3: // As round" "$1" && grep -q "addresses of a game (1)" "$1"' _ "$(last_run 37)/2-review/prompt.txt"
+check "and the memory address, but no mask or small size" \
+  sh -c 'grep -q "runtime/x.cpp:5: constexpr" "$1" && grep -q "Memory addresses and sizes (1)" "$1"' \
+  _ "$(last_run 37)/2-review/prompt.txt"
 
 # The reviewer's verdicts, the repairs and the merge.
 cat >"$LP/rework" <<'S'

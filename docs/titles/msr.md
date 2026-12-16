@@ -81,8 +81,8 @@ The ACI begins at `0x200`; its ARM11 local system capabilities hold Flag1 at
 
 | field | offset | value |
 | --- | --- | --- |
-| Flag1 | `0x20C` | `0x03` — bits not sourced |
-| Flag2 | `0x20D` | `0x01` — bits not sourced |
+| Flag1 | `0x20C` | `0x03`: bit 0 L2 cache, bit 1 804 MHz, both New3DS only |
+| Flag2 | `0x20D` | `0x01`: New3DS system mode 1, 124 MB for the application |
 | Flag0 | `0x20E` | `0x04` |
 | ideal processor | `0x20E` bits 0-1 | 0 |
 | affinity mask | `0x20E` bits 2-3 | 1 |
@@ -175,3 +175,24 @@ are not call sites. No `svc` exists in Thumb code:
 
 There are no Thumb `svc` sites, so `tools/inventory.py` keeps its A32-only
 kernel-call scan.
+
+## 8. Values that imported code may have wrong (`read`)
+
+The runtime comes from a project for another game. Its code can be copied
+without a fault and still be wrong here, where a value depends on the title.
+Read this before importing or reviewing such code.
+
+| what | this title | where it comes from |
+| --- | --- | --- |
+| kernel release | `0x0234` | section 4; a page that says "since 8.0.0" or "for newer titles" means `0x022c` and later, so this title |
+| LINEAR memory | `0x30000000`-`0x38000000` | 3dbrew "Memory Management", by the kernel release |
+| application memory on an Old3DS | 64 MB | section 4, system mode 0 |
+| application memory on a New3DS | 124 MB | section 4, Flag2; the port shows the game an Old3DS |
+| image | `0x00100000`-`0x007CEE10` | the segments of `code.elf` |
+| main stack | `0x20000` bytes | ExHeader `0x1C`, and `code.elf` |
+| processor ids of threads | -2, 0, 1 | section 6 |
+| FPSCR | `0x03000000` | section 3 |
+| kernel calls the reference leaves out and this title has | `QueryMemory`, `CreateMutex`, `CreateMemoryBlock`, `UnmapMemoryBlock`, `WaitSynchronization1`, `GetProcessInfo`, `GetThreadId`, `Break` | section 1, against `svc_list.inc` at Okarina-RGDS `6fb560d253cab814765f3bec71058ef5c8ed8950` |
+
+A value that is missing here is not known to be the same. Find it in the
+ExHeader or in `code.elf` and add it, or mark it as an `ASSUMPTION`.
