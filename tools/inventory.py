@@ -404,8 +404,8 @@ def main(argv):
     # at +0xD and Flag0 at +0xE.
     flag0 = ex[0x20E]
     print("== ExHeader ==")
-    print(f"Flag1: 0x{ex[0x20C]:02x} (offset 0x20C, bits not sourced)")
-    print(f"Flag2: 0x{ex[0x20D]:02x} (offset 0x20D, bits not sourced)")
+    print(f"Flag1: 0x{ex[0x20C]:02x} (offset 0x20C)")
+    print(f"Flag2: 0x{ex[0x20D]:02x} (offset 0x20D)")
     print(f"Flag0: 0x{flag0:02x} (offset 0x20E)")
     print(f"ideal processor: {flag0 & 0x03}")
     print(f"affinity mask: {(flag0 >> 2) & 0x03}")

@@ -101,6 +101,14 @@ Measured on 2026-12-16, with a stand-in for GitHub:
   got fewer, but a change of this size does not pass in two repairs. Small
   tickets are what makes the switch useful.
 
+- #43 as the loop's first run left it, with another title's address for the
+  linear heap: two reviews of two had passed it. Neither asked whether the
+  value held for this game. With that question, the list of memory addresses
+  and `docs/titles/msr.md`, five of five gave `fix` and named the address, the
+  condition on the page and the test that had copied the fault. Three of them
+  had only the kernel release in `msr.md`, not the conclusion. 136 to 306
+  seconds and 0.09 to 0.12 USD each. A fact that `msr.md` lacks was not tried.
+
 Turn the switch on only after the trial's "keep": the reviewer's verdicts are
 compared with the maintainer's decisions first.
 

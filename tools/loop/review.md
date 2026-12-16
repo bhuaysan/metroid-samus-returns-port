@@ -21,6 +21,12 @@ and it was green. Green tests are not enough: find what they do not see.
      `docs/reference/SOURCES.md`, a site in this game, or an `ASSUMPTION`
      comment? A comment that names a source must be true; compare it with the
      source when you can.
+   - Does every value hold for this game? The reference was written for
+     another one, so a faithful copy proves nothing here. For each address,
+     size, limit and version, read what the page says around it: does it hold
+     for every title, or under a condition, such as a kernel version? Check
+     the condition against `docs/titles/msr.md`. When that file lacks the
+     fact the condition needs, the verdict is not `pass`.
    - Is something missing covered by a plausible default instead of a named
      stop?
    - Was a test removed, skipped or weakened? Would the new tests fail if the

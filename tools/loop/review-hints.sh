@@ -3,7 +3,7 @@
 # one session of two passed a change with title addresses in general code (measured on #35).
 #
 # Usage: sh tools/loop/review-hints.sh <base commit> <commit>
-# Prints three lists in Markdown, each line as `file:line: text`. A line here is a question, not a
+# Prints four lists in Markdown, each line as `file:line: text`. A line here is a question, not a
 # fault. A list is cut after MAX_HINTS lines (80) and says so.
 set -eu
 
@@ -36,9 +36,16 @@ grep -vE '^docs/reference/' "$tmp/added" |
 grep -iE 'ocarina|oot3d|zelda|hyrule|\b(oot|usa|jpn)\b|\b(ledger|card|round|roadmap|spike|falsif[a-z]*|overnight|planning) ?[0-9]*\b|§|\([A-Z]?[0-9]{2,3}[a-z]?(-[a-z])?[,)]|\(the note' \
   "$tmp/added" >"$tmp/leftovers" || true
 
+# Page-aligned numbers of eight digits from 0x04000000 to 0x3fffffff: the guest's memory. #43 kept
+# the address another title has for its linear heap, and two reviews passed it.
+grep -E '^(runtime|app|tests|tools)/' "$tmp/added" |
+  grep -E '0x(0[4-9A-Fa-f]|[123][0-9A-Fa-f])[0-9A-Fa-f]{3}000u?l*([^0-9A-Fa-f]|$)' >"$tmp/memory" || true
+
 list "Numbers that may be addresses of a game" \
   "Is it an address in a game's image? Then it belongs in the title row or in docs/titles/, not here." "$tmp/addresses"
 list "Claims with a source" \
   "Is the named page listed in docs/reference/SOURCES.md, and does it say this? Was the measurement made in this repository?" "$tmp/sources"
 list "Possible leftovers of the imported project" \
   "Does the line still point to a game, a card, a round or a note that does not exist here?" "$tmp/leftovers"
+list "Memory addresses and sizes" \
+  "Does it hold for every title? Read the page it comes from for a condition, such as a kernel version, and check it against docs/titles/msr.md." "$tmp/memory"
