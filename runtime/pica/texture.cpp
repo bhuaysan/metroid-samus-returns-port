@@ -31,7 +31,8 @@ uint8_t ext6(uint32_t v) { return uint8_t(v << 2 | v >> 4); }
 // bits of its big-endian word).
 uint64_t le64(const uint8_t* p) {
   uint64_t v;
-  memcpy(&v, p, 8);  // both sides little endian (AGENTS.md section 1)
+  // ASSUMPTION: the host and PICA bytes are little-endian; flips if built on a big-endian host.
+  memcpy(&v, p, 8);
   return v;
 }
 
