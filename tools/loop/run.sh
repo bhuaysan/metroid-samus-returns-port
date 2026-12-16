@@ -6,14 +6,20 @@
 #
 # A session has no GitHub access. It commits and leaves its outcome in files; this driver
 # tests the commits on a fresh clone, checks what would become public, has them reviewed, pushes,
-# opens the pull request, sets the labels and, with MERGE=1, merges. Whatever the session leaves behind is data, not trusted code:
-# the driver runs no git command and no script in the session's clone outside the sandbox.
+# opens the pull request, sets the labels and, with MERGE=1, merges. Whatever the session leaves
+# behind is data, not trusted code: the driver runs no git command and no script in the session's
+# clone outside the sandbox.
+#
+# With MILESTONE it works through one milestone and reports (milestone.sh, started by start.sh).
 #
 # Settings (environment):
 #   DRY_RUN=1                 print the plan for the next ticket and stop (default)
-#   MAX_TICKETS=10            tickets per call
+#   MILESTONE=                a milestone's number, or `next` for the first open one: take only its
+#                             tickets, merge into its branch, stop when it is complete, and report
+#   MAX_TICKETS=10            tickets per call; 0: no limit
 #   MAX_BLOCKED_IN_A_ROW=5    stop after this many tickets in a row without a passed review
-#   MERGE=0                   1: merge what passed the review and touches no protected path
+#   MERGE=0                   1: merge what passed the review and touches no protected path;
+#                             with MILESTONE the default is 1
 #   MAX_REWORK=2              repair sessions per ticket
 #   REVIEW_PASSES=2           reviewers that must pass the same commits, each without the other's word
 #   PLAN=1                    0: do not start the game and do not write new tickets
@@ -26,10 +32,12 @@
 #   CHECK_TIMEOUT=1800        seconds the driver's own preflight may take
 #   PI_ARGS=                  more options for Pi, for example --thinking high
 #   REVIEW_ARGS=$PI_ARGS      the same for the reviewer, for example another --model
-#   BASE=origin/main          the remote branch tickets start from
+#   BASE=origin/main          the remote branch tickets start from; MILESTONE sets it
 #   IMPORT=build/import       the imported game image (build/romtool import <dump> --out build/import)
 #   OKARINA=~/Projekte/Okarina-RGDS   the reference checkout; empty: none
 #   OKARINA_COMMIT=6fb560d... the commit of it the sessions see
+#   SKILLS=~/.agents/skills   the skills; a session gets the ones its kind names, read-only
+#   RETRY_WAITS="60 300 900 1800 3600"   seconds between the tries when the model API does not answer
 #   SANDBOX=tools/loop/sandbox.sh     the sandbox (the tests use a stand-in)
 set -eu
 
@@ -42,6 +50,8 @@ STALL_LIMIT=${STALL_LIMIT:-10}
 MAP_TICKET=${MAP_TICKET:-28}
 SESSION_TIMEOUT=${SESSION_TIMEOUT:-3600}
 CHECK_TIMEOUT=${CHECK_TIMEOUT:-1800}
+MILESTONE=${MILESTONE:-}
+MERGE=${MERGE:-${MILESTONE:+1}}
 MERGE=${MERGE:-0}
 MAX_REWORK=${MAX_REWORK:-2}
 REVIEW_PASSES=${REVIEW_PASSES:-2}
@@ -58,19 +68,27 @@ IMPORT=${IMPORT:-$ROOT/build/import}
 OKARINA=${OKARINA-$HOME/Projekte/Okarina-RGDS}
 OKARINA_COMMIT=${OKARINA_COMMIT:-6fb560d253cab814765f3bec71058ef5c8ed8950}
 OKARINA_REF="$TREES/okarina-ref"
+SKILLS=${SKILLS:-$HOME/.agents/skills}
+RETRY_WAITS=${RETRY_WAITS-60 300 900 1800 3600}
 SANDBOX=${SANDBOX:-$ROOT/tools/loop/sandbox.sh}
 
 say() { printf 'loop: %s\n' "$*"; }
-die() { printf 'loop: STOP %s\n' "$*" >&2; exit 1; }
+die() { ended="$*"; printf 'loop: STOP %s\n' "$*" >&2; exit 1; }
 
 for tool in git gh timeout jq gzip python3 flock; do
   command -v "$tool" >/dev/null 2>&1 || die "missing program: $tool"
 done
 case "$MERGE" in 0|1) ;; *) die "MERGE is 0 or 1, not '$MERGE'" ;; esac
 for file in "$TEXTS/prompt.md" "$TEXTS/review.md" "$TEXTS/rework.md" "$TEXTS/review-hints.sh" \
+  "$TEXTS/milestone.sh" "$TEXTS/report.py" "$TEXTS/retro.md" \
   "$TEXTS/plan.md" "$TEXTS/plan-check.py" "$TEXTS/stop-line.sh" "$SANDBOX" "$ROOT/tools/loop/release.sh" "$ROOT/tools/loop/publish-check.py"; do
   [ -f "$file" ] || die "missing file: $file"
 done
+
+for skill in tdd diagnosing-bugs codebase-design code-review to-tickets retro writing-for-agents; do
+  [ -f "$SKILLS/$skill/SKILL.md" ] || die "missing skill: $SKILLS/$skill"
+done
+[ -z "$MILESTONE" ] || [ "$PLAN" = 1 ] || die "a milestone needs PLAN=1: the planner checks its goal"
 
 # Tickets come from the repository's owner only: the repository is public, and the text of a
 # ticket is what the session does.
@@ -78,11 +96,18 @@ OWNER=$(gh repo view --json owner --jq .owner.login)
 [ -n "$OWNER" ] || die "gh repo view names no owner"
 export OWNER
 
-# The oldest open ticket of the owner with the label `ready`, as "<number><TAB><title>"; empty if none.
+mile="" mile_title="" goal="" goal_line="" stop=""
+. "$TEXTS/milestone.sh"
+
+# The oldest open ticket of the owner with the label `ready`, of the milestone if there is one, as
+# "<number><TAB><title>"; empty if none. Without --label: gh answers that from GitHub's search
+# index, which lagged behind a label given seconds before (#22 was taken before #18).
 next_ticket() {
-  gh issue list --state open --label ready --search 'sort:created-asc' --limit 100 \
-    --json number,title,author |
-    jq -r --arg owner "$OWNER" 'map(select(.author.login == $owner)) | .[0] // empty | "\(.number)\t\(.title)"'
+  gh issue list --state open --limit 1000 --json number,title,author,labels,milestone |
+    jq -r --arg owner "$OWNER" --arg mile "$mile" '
+      map(select(.author.login == $owner and any(.labels[]; .name == "ready")
+        and ($mile == "" or (.milestone.number // "" | tostring) == $mile)))
+      | sort_by(.number) | .[0] // empty | "\(.number)\t\(.title)"'
 }
 
 # A branch name from the number and the title: agent/<number>-<lowercase-words>, with -2, -3 ...
@@ -98,10 +123,11 @@ branch_name() {
 }
 
 # fresh_clone <dir> <ref of this repository> <branch>: a clone of its own objects, so a session
-# cannot touch this repository. Its origin/main is the base the ticket starts from.
+# cannot touch this repository. Its origin/main is the base the ticket starts from, a milestone's
+# branch too: the prompts and checks know one name.
 fresh_clone() {
   git init -q -b loop-empty "$1" &&
-  git -C "$1" fetch -q --no-tags "$ROOT" "$2:refs/heads/$3" "refs/remotes/$BASE:refs/remotes/$BASE" &&
+  git -C "$1" fetch -q --no-tags "$ROOT" "$2:refs/heads/$3" "refs/remotes/$BASE:refs/remotes/origin/main" &&
   git -C "$1" checkout -q "$3" &&
   git -C "$1" config user.name "$(git config user.name)" &&
   git -C "$1" config user.email "$(git config user.email)"
@@ -146,13 +172,15 @@ with_sources() {
 # become public.
 publishable() {
   last=$1; shift
-  { git log -p -m --no-ext-diff --no-textconv --format='%H%n%an%n%B' "$base..$last"; cat "$@"; } |
-    python3 -I "$TEXTS/publish-check.py" "$IMPORT/code.elf" >"$here/publish.log" 2>&1
+  # The files of the reference commit are public: the same file again gives nothing away.
+  if [ -n "$OKARINA" ]; then git -C "$OKARINA_REF" ls-tree -r "$OKARINA_COMMIT"; fi >"$here/public-files.txt"
+  { git log -p -m --full-index --no-ext-diff --no-textconv --format='%H%n%an%n%B' "$base..$last"; cat "$@"; } |
+    python3 -I "$TEXTS/publish-check.py" "$IMPORT/code.elf" "$here/public-files.txt" >"$here/publish.log" 2>&1
 }
 
 # new_tree <name> <ref>: the ticket's next clone, $tree, with every page a session saved so far.
 new_tree() {
-  tree="$TREES/$id/$1"
+  tree="$TREES/$id/$1" tree_name=$1 tree_ref=$2
   fresh_clone "$tree" "$2" "$branch" >"$run/clone-$1.log" 2>&1 ||
     die "the clone failed, see $run/clone-$1.log"
   copy_pages "$ROOT" "$tree"
@@ -161,27 +189,60 @@ new_tree() {
   done
 }
 
-# session <kind> <seconds> <Pi options>: one Pi session in $tree with the prompt in
-# $run/prompt.txt. Its files are in $here = runs/<run>/<n>-<kind>, what it wrote to /out in $out. Sets
-# `status` and `seconds` and adds its usage to the ticket's.
+# session <kind> <seconds> <Pi options>: one Pi session (one_session), again in a new clone when the
+# model API failed it: after each of RETRY_WAITS when it gave no answer at all, once when it broke
+# off in the middle. Without any answer to the last try the driver stops.
 session() {
+  broke_off=no
+  for wait in $RETRY_WAITS last; do
+    one_session "$@"
+    [ "$api" != ok ] && [ -z "$(ls -A "$out")" ] || return 0
+    if [ "$api" = broke-off ]; then
+      [ "$broke_off" = no ] && [ "$wait" != last ] || return 0
+      broke_off=yes
+    elif [ "$wait" = last ]; then
+      # The milestone is done by then; only the advice is missing.
+      [ "$1" != retro ] || return 0
+      die "the model API does not answer, see $here"
+    fi
+    say "the model API failed session $sessions-$1; again in $wait s"
+    sleep "$wait"
+    cp "$here/prompt.txt" "$run/prompt.txt"
+    rm -rf "$tree"
+    new_tree "$tree_name" "$tree_ref"
+  done
+}
+
+# one_session <kind> <seconds> <Pi options>: one Pi session in $tree with the prompt in
+# $run/prompt.txt. Its files are in $here = runs/<run>/<n>-<kind>, what it wrote to /out in $out. Sets
+# `status`, `seconds` and `api` (ok, silent or broke-off) and adds its usage to the ticket's.
+one_session() {
   sessions=$((sessions + 1))
   here="$run/$sessions-$1" out="$run/$sessions-$1/out"
   mkdir -p "$out"
   mv "$run/prompt.txt" "$here/prompt.txt"
   start=$(date +%s)
   status=0
-  # The options are split into words on purpose.
-  # shellcheck disable=SC2086
+  case "$1" in
+    work|rework) skills="tdd diagnosing-bugs codebase-design" ;;
+    review) skills="code-review" ;;
+    plan) skills="to-tickets" ;;
+    retro) skills="retro writing-for-agents" ;;
+  esac
   # What a session is given besides its prompt lies in $run/in.
   mkdir -p "$run/in"
   # Linux takes no argument over 128 KiB; a longer prompt is read from its file.
   cp "$here/prompt.txt" "$run/in/prompt.txt"
   ask=$(cat "$here/prompt.txt")
   [ "$(wc -c <"$here/prompt.txt")" -lt 120000 ] || ask="Read the file /in/prompt.txt to its end, in parts, and do what it says."
-  with_sources "$2" "$tree" --net --out "$out" --ro "$run/in" /in -- \
-    pi --no-extensions --no-mcp --no-skills --no-prompt-templates --no-approve --no-session \
-    $3 --mode json -p "$ask" \
+  # The options are split into words on purpose. --no-skills leaves out every skill but these.
+  # shellcheck disable=SC2086
+  set -- "$1" "$2" pi --no-extensions --no-mcp --no-skills --no-prompt-templates --no-approve --no-session \
+    $(printf -- '--skill /skills/%s ' $skills) $3 --mode json -p "$ask"
+  kind=$1 limit=$2; shift 2
+  set -- -- "$@"
+  for skill in $skills; do set -- --ro "$SKILLS/$skill" "/skills/$skill" "$@"; done
+  with_sources "$limit" "$tree" --net --out "$out" --ro "$run/in" /in "$@" \
     >"$here/events.jsonl" 2>"$here/stderr.log" || status=$?
   seconds=$(( $(date +%s) - start ))
 
@@ -190,7 +251,7 @@ session() {
     [inputs | fromjson? | objects
       | select(.type == "message_end" and .message.role == "assistant")]
     | [
-        length,
+        (map(select(.message.stopReason != "error")) | length),
         (map(.message.usage.input // 0) | add // 0),
         (map(.message.usage.output // 0) | add // 0),
         (map(.message.usage.cacheRead // .message.usage.cache_read // 0) | add // 0),
@@ -199,16 +260,23 @@ session() {
       ]
     | "\(.[0]) \(.[1]) \(.[2]) \(.[3]) \(.[4])"
   ' "$here/events.jsonl")
-  printf '%s %s %s %s\n' "$sessions-$1" "$seconds" "$status" "$usage" >>"$run/sessions.txt"
+  last=$(jq -Rnr '[inputs | fromjson? | objects | select(.type == "message_end" and .message.role == "assistant")
+    | .message.stopReason // ""] | last // ""' "$here/events.jsonl")
+  api=ok
+  if [ "${usage%% *}" -eq 0 ] && { [ "$status" -ne 0 ] || [ "$last" = error ]; }; then api=silent
+  elif [ "$last" = error ]; then api=broke-off; fi
+  printf '%s %s %s %s\n' "$sessions-$kind" "$seconds" "$status" "$usage" >>"$run/sessions.txt"
   gzip -f "$here/events.jsonl"
-  say "ticket #$number: $sessions-$1 took $seconds s"
+  case "$number" in [0-9]*) of="ticket #$number" ;; *) of=$number ;; esac
+  say "$of: $sessions-$kind took $seconds s"
 }
 
 # accept: take over the commits the last session left in $tree, if they may become public and are
 # green. Then $tested points at them, and title and text of the pull request are the session's.
-# Otherwise it returns 1, `why` says what is wrong and `label` whose turn it is.
+# Otherwise it returns 1, `why` says what is wrong and `label` whose turn it is; `red` is yes when
+# the commits are there and only not green.
 accept() {
-  label=blocked
+  label=blocked red=no
   # The commits leave the sandbox as a bundle: no git of this driver reads the session's clone.
   if ! sandboxed "$CHECK_TIMEOUT" "$tree" --out "$out" -- \
       git bundle create -q /out/branch.bundle "refs/heads/$branch" "^$base" >"$here/bundle.log" 2>&1 ||
@@ -235,11 +303,37 @@ accept() {
   # The whole line: "PREFLIGHT: PASS (skipped: ...)" is not green.
   if [ "$check_status" -ne 0 ] || [ "$(tail -n 1 "$here/preflight.log")" != "PREFLIGHT: PASS" ]; then
     why="The session reported a pull request, but \`sh tools/preflight.sh\` is not green on a fresh clone of its commits (exit $check_status). Nothing of it was pushed."
+    red=yes
     return 1
   fi
   # Called where `set -e` does not act, so each step says so itself.
   git update-ref "$tested" "$new" && cp "$here/title.txt" "$run/pr-title.txt" &&
     cp "$here/body.md" "$run/pr-text.md" || die "cannot keep the tested commits of $here"
+}
+
+# accept_or_repair: accept, and while the commits are not green and rounds are left, one repairing
+# session with the end of the driver's log.
+accept_or_repair() {
+  while ! accept; do
+    [ "$red" = yes ] && [ "$rounds" -lt "$MAX_REWORK" ] || return 1
+    rounds=$((rounds + 1))
+    log="$here/preflight.log"
+    cp "$here/title.txt" "$run/pr-title.txt"; cp "$here/body.md" "$run/pr-text.md"
+    new_tree "rework-$rounds" "$new"
+    { cat "$TEXTS/rework.md"; ticket_and_text
+      printf '\n# The last review\n\n1. The driver ran `sh tools/preflight.sh` on a fresh clone of these commits, without a network. It is not green. The end of its output:\n\n'
+      tail -n 60 "$log" | cut -c1-400 | sed 's/^/    /'; } >"$run/prompt.txt"
+    session rework "$SESSION_TIMEOUT" "$PI_ARGS"
+    red=no label=blocked
+    case "$(word outcome)" in
+      pr) ;;
+      blocked|needs-human) label=$(word outcome); why="$(take body.md 30000)"; [ -n "$why" ] || why="The repair gave no reason."
+        printf '%s\n' "$why" >"$run/comment.md"
+        if ! publishable "$base" "$run/comment.md"; then label=needs-human why="The reason of the repair stays unpublished: the check of what would become public stopped."; fi
+        return 1 ;;
+      *) why="The repair of a run that was not green ended without an outcome (exit $status, $seconds s)."; return 1 ;;
+    esac
+  done
 }
 
 # ticket_and_text: what a reviewer and a repairing session are told besides their instructions.
@@ -256,7 +350,7 @@ ticket_and_text() {
 # $run/review.md collects what becomes the comment on the pull request, $run/faults.md the points
 # of earlier rounds. A reviewer is not told that another one passed the commits.
 review() {
-  verdict="" rounds=0 reviews=0 passes=0
+  verdict="" reviews=0 passes=0
   : >"$run/review.md"
   : >"$run/faults.md"
   while :; do
@@ -344,7 +438,7 @@ publish() {
 
   # --no-verify: the pre-push hook would test the files of this checkout, outside the sandbox.
   # The commits that go out were tested in accept().
-  git push -q --no-verify origin "$tested:refs/heads/$branch" >"$run/push.log" 2>&1 ||
+  retried git push -q --no-verify origin "$tested:refs/heads/$branch" >"$run/push.log" 2>&1 ||
     die "git push failed, see $run/push.log"
   gh pr create --head "$branch" --base "${BASE#origin/}" --title "$(cat "$run/pr-title.txt")" \
     --body-file "$run/pr-body.md" >"$run/pr.log" 2>&1 || die "gh pr create failed, see $run/pr.log"
@@ -352,20 +446,20 @@ publish() {
   [ -n "$pr" ] || die "no open pull request for $branch after gh pr create"
 
   # Who merges. Every way that is not a clear yes leaves the merge to the maintainer.
-  git fetch origin >>"$run/fetch.log" 2>&1 || die "git fetch origin failed, see $run/fetch.log"
+  retried git fetch origin >>"$run/fetch.log" 2>&1 || die "git fetch origin failed, see $run/fetch.log"
   label=""
   if [ "$verdict" != pass ]; then label=needs-human note="The maintainer decides."
   elif [ -n "$guarded" ]; then label=needs-human note="The maintainer merges: protected files changed."
   elif [ "$MERGE" != 1 ]; then note="The maintainer merges: the loop's merge switch is off."
   elif [ "$(git rev-parse "refs/remotes/$BASE")" != "$base" ]; then
     label=needs-human note="The maintainer merges: $BASE moved since the tests ran."
-  else note="The driver merges."
+  else note="The driver merges into ${BASE#origin/}."
   fi
   { printf '## Review by the loop: %s\n\n' "$verdict"; cat "$run/review.md"
     [ -z "$guarded" ] || { printf '\nProtected files:\n'; printf '%s\n' "$guarded" | sed 's/.*/- `&`/'; }
     printf '\n**%s**\n' "$note"; } >"$run/review-comment.md"
   gh pr comment "$pr" --body-file "$run/review-comment.md" >/dev/null || die "gh pr comment failed"
-  [ "$note" = "The driver merges." ] || return 0
+  case "$note" in "The driver merges"*) ;; *) return 0 ;; esac
 
   # GitHub may still be working out whether a new pull request can be merged.
   try=1
@@ -379,6 +473,7 @@ publish() {
     try=$((try + 1)); sleep "${MERGE_WAIT:-10}"
   done
   merged=yes
+  [ -z "$mile" ] || close_ticket "$number" "$pr"
 }
 
 # usage_lines: the sums over the run's sessions and one line for each.
@@ -402,7 +497,7 @@ start_run() {
 }
 
 # play: start the game on the main branch, unless that was done for this commit. Sets `stop`, the
-# line that ended it. runs/frontier.tsv keeps one line per commit: <commit> <date> <line>.
+# line that ended it. runs/frontier.tsv keeps one line per commit: <commit> <date> <line> <branch>.
 play() {
   main=$(git rev-parse "refs/remotes/$BASE")
   [ -f "$RUNS/frontier.tsv" ] || : >"$RUNS/frontier.tsv"
@@ -418,7 +513,7 @@ play() {
       >"$run/run.log" 2>&1 || played=$?
     grep -q '^GUEST BUILD: PASS' "$run/run.log" || die "$BASE does not build, see $run/run.log"
     sh "$TEXTS/stop-line.sh" "$run/run.log" "$played" >"$run/stop.txt"
-    printf '%s\t%s\t%s\n' "$main" "$(date +%Y-%m-%dT%H:%M:%S)" "$(cat "$run/stop.txt")" >>"$RUNS/frontier.tsv"
+    printf '%s\t%s\t%s\t%s\n' "$main" "$(date +%Y-%m-%dT%H:%M:%S)" "$(cat "$run/stop.txt")" "$BASE" >>"$RUNS/frontier.tsv"
     cp "$run/run.log" "$RUNS/frontier.log"
     rm -rf "${TREES:?}/$id"
   fi
@@ -453,7 +548,7 @@ plan() {
   base=$(git rev-parse "refs/remotes/$BASE")
   : >"$run/sessions.txt"
   printf '%s\n' "$stop" >"$run/in/stop.txt"
-  tail -n 60 "$RUNS/frontier.log" | cut -c1-400 >"$run/in/run.log"
+  if [ -n "$stop" ]; then tail -n 60 "$RUNS/frontier.log" | cut -c1-400; fi >"$run/in/run.log"
   jq -r --argjson map "$MAP_TICKET" '.[] | select(.number == $map) | .body' "$RUNS/tickets.json" >"$run/in/map.md"
   jq -r --argjson map "$MAP_TICKET" '
     (map(select(.state == "OPEN" and .number != $map)) | sort_by(.number) | .[]
@@ -461,6 +556,11 @@ plan() {
     "# Closed tickets\n",
     (map(select(.state != "OPEN")) | sort_by(.number) | .[] | "- #\(.number) \(.title)")' \
     "$RUNS/tickets.json" >"$run/in/tickets.md"
+  if [ -n "$mile" ]; then
+    { printf '# %s\n\n' "$mile_title"; cat "$picks.text"; printf '\n## Its tickets\n\n'
+      jq -r --argjson m "$mile" '.[] | select(.milestone.number == $m) | "- #\(.number) \(.title) (\(.state))"' "$RUNS/tickets.json"
+    } >"$run/in/milestone.md"
+  fi
   new_tree plan "refs/remotes/$BASE"
   cp "$TEXTS/plan.md" "$run/prompt.txt"
   session plan "$SESSION_TIMEOUT" "$PI_ARGS"
@@ -503,13 +603,15 @@ plan() {
     if [ "$(get .guarded)" = true ]; then label=needs-human
     elif grep -q 'Blocked by.*#[0-9]' "$run/body-$n.md"; then label=""; fi
     made=$(gh issue create --title "$(cat "$run/title-$n.txt")" --body-file "$run/body-$n.md" \
-      --label planned ${label:+--label "$label"} </dev/null | grep -oE '[0-9]+$') || die "gh issue create failed"
+      --label planned ${label:+--label "$label"} ${mile:+--milestone "$mile_title"} </dev/null | grep -oE '[0-9]+$') || die "gh issue create failed"
     printf '%s\t%s\n' "$n" "$made" >>"$run/made.tsv"
     planned=$((planned + 1))
     say "new ticket #$made: $(cat "$run/title-$n.txt")"
   done <"$run/accepted.jsonl"
 
-  { printf 'plan %s\nstop %s\nnew_tickets %s\nrefused %s\n' "$(git rev-parse --short "$base")" "$stop" \
+  { printf 'plan %s\n' "$(git rev-parse --short "$base")"
+    [ -z "$mile" ] || printf 'milestone %s\n' "$mile"
+    printf 'stop %s\nnew_tickets %s\nrefused %s\n' "$stop" \
       "$(cut -f2 "$run/made.tsv" | tr '\n' ' ')" "$(wc -l <"$run/refused.log")"
     usage_lines; } >"$run/summary.txt"
   rm -rf "${TREES:?}/$id"
@@ -517,15 +619,23 @@ plan() {
 
 # all_tickets: every ticket of the owner, in runs/tickets.json.
 all_tickets() {
-  gh issue list --state all --limit 1000 --json number,title,body,labels,state,author |
-    jq --arg owner "$OWNER" 'map(select(.author.login == $owner))' >"$RUNS/tickets.json"
+  retried sh -c 'gh issue list --state all --limit 1000 --json number,title,body,labels,state,author,milestone >"$1.raw" && [ -s "$1.raw" ]' \
+    _ "$RUNS/tickets.json" || return 1
+  jq --arg owner "$OWNER" 'map(select(.author.login == $owner))' "$RUNS/tickets.json.raw" >"$RUNS/tickets.json.new" &&
+    mv "$RUNS/tickets.json.new" "$RUNS/tickets.json" && rm "$RUNS/tickets.json.raw"
 }
 
-# A driver that stops in the middle of a ticket gives it back.
-active=""
+# A driver that stops in the middle of a ticket gives it back, and one that stops in the middle of a
+# milestone still reports.
+active="" ended="" mile_pr="" started=$(date +%Y%m%d-%H%M%S) picks=$(mktemp)
 give_back() {
   rc=$?
   [ -z "$active" ] || gh issue edit "$active" --add-label ready --remove-label in-progress >/dev/null || true
+  if [ -n "$mile" ] && [ "$DRY_RUN" = 0 ] && [ -f "$RUNS/tickets.json" ]; then
+    all_tickets || true
+    if report; then say "report: $report"; else say "the report could not be written"; fi
+  fi
+  rm -f "$picks" "$picks.text"
   exit "$rc"
 }
 trap give_back EXIT
@@ -549,34 +659,60 @@ fi
 done_count=0
 blocked_row=0
 
-while [ "$done_count" -lt "$MAX_TICKETS" ]; do
+if [ -n "$MILESTONE" ]; then
+  pick_milestone || { mile=""; say "END after 0 tickets"; exit 0; }
   if [ "$DRY_RUN" = 0 ]; then
-    git fetch --prune origin >"$RUNS/fetch.log" 2>&1 || die "git fetch origin failed, see $RUNS/fetch.log"
-    sh "$ROOT/tools/loop/release.sh" || die "release.sh failed"
+    enter_milestone
+    all_tickets
+    settle
+    all_tickets
+    take_back
+  else say "milestone $mile: $mile_title, branch $mile_branch, goal: $goal"
+  fi
+fi
+
+while :; do
+  if [ "$MAX_TICKETS" -gt 0 ] && [ "$done_count" -ge "$MAX_TICKETS" ]; then
+    ended="MAX_TICKETS=$MAX_TICKETS"; break
+  fi
+  if [ -e "$RUNS/STOP" ]; then
+    rm "$RUNS/STOP"; ended="runs/STOP"; say "runs/STOP ends the loop between two tickets"; break
+  fi
+  if [ "$DRY_RUN" = 0 ]; then
+    retried git fetch --prune origin >"$RUNS/fetch.log" 2>&1 || die "git fetch origin failed, see $RUNS/fetch.log"
+    if [ -n "$mile" ]; then all_tickets; settle; fi
+    MILE=$mile sh "$ROOT/tools/loop/release.sh" || die "release.sh failed"
   fi
   ticket=$(next_ticket)
   if [ "$DRY_RUN" = 0 ] && [ "$PLAN" = 1 ]; then
-    play
+    # A milestone whose goal is its tickets does not depend on how far the game gets.
+    if [ -z "$mile" ] || [ -n "$goal_line" ]; then play; fi
     all_tickets
+    if [ -n "$mile" ] && complete; then finish; break; fi
     # One plan per state of main and line: the same question gives no better answer.
-    asked="$main $stop"
-    by=$(covering)
-    waiting=$(jq '[.[] | select(.state == "OPEN" and any(.labels[]; .name == "in-progress"))] | length' "$RUNS/tickets.json")
+    asked="$(git rev-parse "refs/remotes/$BASE") $stop"
+    by=""
+    [ -z "$stop" ] || by=$(covering)
+    if [ -n "$mile" ]; then waiting=$(mile_tickets 'any(.labels[]; .name == "needs-human" or .name == "blocked")' | wc -l)
+    else waiting=$(jq '[.[] | select(.state == "OPEN" and any(.labels[]; .name == "in-progress"))] | length' "$RUNS/tickets.json"); fi
     if [ -n "$by" ]; then say "ticket #$by is about it"; fi
     why_plan=""
-    if [ -z "$by" ] && [ "$(cat "$RUNS/asked.txt" 2>/dev/null)" != "$asked" ]; then why_plan="no ticket is about it"
-    elif [ -z "$ticket" ] && [ "$waiting" -eq 0 ]; then why_plan="no ticket is ready"
-    elif [ -z "$ticket" ]; then say "$waiting pull requests wait for the maintainer"
+    if [ -n "$mile" ] && goal_reached && [ -n "$(jq -r --argjson m "$mile" '.[] | select(.milestone.number == $m) | .number' "$RUNS/tickets.json")" ]; then
+      : # the goal is reached and only open tickets are left: nothing to plan
+    elif [ -n "$stop" ] && [ -z "$by" ] && [ "$(cat "$RUNS/asked.txt" 2>/dev/null)" != "$asked" ]; then why_plan="no ticket is about it"
+    elif [ -z "$ticket" ] && [ "$waiting" -eq 0 ] && [ "$(cat "$RUNS/asked.txt" 2>/dev/null)" != "$asked empty" ]; then
+      why_plan="no ticket is ready" asked="$asked empty"
     fi
+    if [ -z "$ticket" ] && [ -z "$why_plan" ] && [ "$waiting" -gt 0 ]; then say "$waiting tickets wait for the maintainer"; fi
     if [ -n "$why_plan" ]; then
       say "planning: $why_plan"
       plan
       printf '%s\n' "$asked" >"$RUNS/asked.txt"
-      sh "$ROOT/tools/loop/release.sh" || die "release.sh failed"
+      MILE=$mile sh "$ROOT/tools/loop/release.sh" || die "release.sh failed"
       ticket=$(next_ticket)
     fi
   fi
-  [ -n "$ticket" ] || { say "no ticket with the label ready"; break; }
+  [ -n "$ticket" ] || { ended="no ticket is ready"; say "no ticket with the label ready"; break; }
   number=${ticket%%"	"*}
   title=${ticket#*"	"}
   start_run "$number"
@@ -589,7 +725,7 @@ while [ "$done_count" -lt "$MAX_TICKETS" ]; do
   fi
 
   mkdir -p "$run" "$TREES/$id"
-  git fetch --prune origin >"$run/fetch.log" 2>&1 ||
+  retried git fetch --prune origin >"$run/fetch.log" 2>&1 ||
     die "git fetch origin failed, see $run/fetch.log"
   branch=$(branch_name "$number" "$title")
   base=$(git rev-parse "refs/remotes/$BASE")
@@ -611,7 +747,7 @@ while [ "$done_count" -lt "$MAX_TICKETS" ]; do
   cat "$TEXTS/prompt.md" "$run/ticket.md" >"$run/prompt.txt"
   session work "$SESSION_TIMEOUT" "$PI_ARGS"
   case "$(word outcome)" in
-    pr) if accept; then review; publish; fi ;;
+    pr) if accept_or_repair; then why=""; review; publish; fi ;;
     needs-human|blocked)
       label=$(word outcome)
       take body.md 60000 >"$run/comment.md"
@@ -643,7 +779,8 @@ while [ "$done_count" -lt "$MAX_TICKETS" ]; do
   active=""
   if [ "$verdict" = pass ]; then blocked_row=0; else blocked_row=$((blocked_row + 1)); fi
 
-  { printf 'ticket %s\nbranch %s\noutcome %s\nverdict %s\nverdicts %s\nrework %s\nprotected %s\nmerged %s\n' \
+  { [ -z "$mile" ] || printf 'milestone %s\n' "$mile"
+    printf 'ticket %s\nbranch %s\noutcome %s\nverdict %s\nverdicts %s\nrework %s\nprotected %s\nmerged %s\n' \
       "$number" "$branch" "$outcome" "$verdict" "${verdicts:-none}" "$rounds" \
       "$([ -n "$guarded" ] && echo yes || echo no)" "$merged"
     usage_lines

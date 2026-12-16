@@ -5,9 +5,9 @@ stops the game. Each ticket gets a fresh
 session, its own branch and its own clone. The loop is new; nothing in it
 comes from Okarina-RGDS.
 
-**State: watched runs; three tickets of the trial are done.** `run.sh` starts
-in dry-run mode and only prints what it would do; its tests use stand-ins for
-`gh`, the sandbox and `git fetch`. The merge switch is off.
+`start.sh` is the command for a run nobody watches: it works through one
+milestone and reports. `run.sh` alone starts in dry-run mode and only prints
+what it would do. The tests use stand-ins for GitHub, Pi and the sandbox.
 
 After each ticket `runs/<run>/summary.txt` carries the outcome, every verdict,
 the repairs, whether a protected path changed, whether it was merged, and
@@ -18,10 +18,14 @@ folder there with its prompt, its `/out` files and `events.jsonl.gz`.
 
 | File | What it does |
 | --- | --- |
+| `start.sh` | works through one milestone: `run.sh` with the settings for it, on a computer kept awake |
+| `milestone.sh` | the part of `run.sh` that knows milestones: which one, its branch, its goal, its end |
+| `report.py` | the maintainer's report, in German, from what the driver recorded |
+| `retro.md` | what the last session of a milestone is told: look back and suggest |
 | `run.sh` | the driver: picks the next `ready` ticket, starts Pi in the sandbox, tests and publishes the result, records the outcome in `runs/` |
 | `sandbox.sh` | runs one command without the home directory, the GitHub token, the model key and, by default, the network |
 | `netproxy.py` | the sandbox's only way out: the hosts of `ALLOWED-HOSTS`, and the model API with the key added outside |
-| `publish-check.py` | refuses text with bytes of the game image, and binary files, before anything becomes public |
+| `publish-check.py` | refuses text with bytes of the game image before anything becomes public, and binary files that the public reference commit does not have |
 | `prompt.md` | what a working session is told; the ticket follows it |
 | `review.md` | what the reviewer is told; the ticket and the pull request's text follow it |
 | `review-hints.sh` | lists the lines of a change a reviewer must settle: possible addresses, claims with a source, leftovers |
@@ -37,8 +41,11 @@ folder there with its prompt, its `/out` files and `events.jsonl.gz`.
 ```sh
 sh tools/loop/labels.sh                  # once
 build/romtool import <dump> --out build/import   # once; the loop stops without it
+sh tools/loop/start.sh                   # the first open milestone, to its end
+sh tools/loop/start.sh 3                 # or a certain one
+touch runs/STOP                          # stop after the ticket in work; ^C stops at once
 sh tools/loop/run.sh                     # dry run: prints the plan for the next ticket
-DRY_RUN=0 MAX_TICKETS=1 sh tools/loop/run.sh
+DRY_RUN=0 MAX_TICKETS=1 sh tools/loop/run.sh      # one ticket, no milestone
 ```
 
 Settings are environment variables; `run.sh` lists them at its top. The model
@@ -68,6 +75,63 @@ names another.
 A ticket without a pull request keeps its clones in `../worktrees/<run>/` for
 a look; delete them when you are done.
 
+## Milestones
+
+A milestone on GitHub is one phase of the port; a ticket belongs to it through
+its milestone field. Its description ends with a line the driver can check:
+
+    Goal: tickets
+    Goal: the run ends with /^guest: STOP GetServiceHandle/
+
+With the first a milestone is complete when all of its tickets are closed. The
+second asks in addition that the line which ends the game matches the
+expression (`grep -E`). A milestone without such a line does not start.
+
+1. The driver makes the branch `milestone/<number>-<name>` from `main`, or
+   merges `main` into it when it exists.
+2. It takes the milestone's `ready` tickets, the lowest number first. Each
+   keeps its own branch and pull request, to the milestone's branch. What
+   passes the review is merged there and the ticket is closed; `main` is never
+   touched.
+3. While the goal is not reached, the planner writes tickets into the
+   milestone: when no ticket is about the line that ends the game, and when no
+   ticket is ready and none waits for the maintainer.
+4. When it is complete, the driver tests the branch as a whole, opens one pull
+   request to `main`, lets a last session look back, and ends. The maintainer
+   merges with a merge commit; the next start closes the milestone and takes
+   the next one.
+
+It ends earlier when everything left waits for the maintainer, when
+`MAX_BLOCKED_IN_A_ROW` or `STALL_LIMIT` is met, or when the model API stays
+away. The next start goes on from there: a pull request the maintainer merged
+into the milestone's branch closes its ticket, and a ticket a dead driver left
+`in-progress` is given back.
+
+Every end writes `runs/reports/<time>-milestone-<number>.md`: what is done,
+what it cost, how far the game got, what waits for the maintainer and why. It
+stays on this machine. There is no limit on cost and no timer.
+
+Milestones are worked in order. A closed ticket counts as done for its own
+milestone; its code reaches another one only through `main`.
+
+## Skills
+
+The sessions use Matt Pocock's skills from `~/.agents/skills` (`SKILLS`). The
+sandbox mounts only those a session needs, read-only; Pi sees no other.
+
+| Session | Skills |
+| --- | --- |
+| work, repair | `tdd`, `diagnosing-bugs`, `codebase-design` (which `tdd` refers to) |
+| review | `code-review`: its two axes, one after the other |
+| plan | `to-tickets`: its rules for cutting work |
+| look back | `retro`, `writing-for-agents` |
+
+They are written for a session with a person, subagents and GitHub; the
+prompts say what wins. Left out: the skills that interview somebody
+(`grilling`, `grill-me`, `grill-with-docs`, `triage`, `wayfinder`, `wizard`),
+and `implement`, `implement-spec` and `to-spec`, whose part the driver, the
+milestone's branch and its description have.
+
 ## Review and merge
 
 1. The work session's commits pass the checks above. Nothing is pushed yet.
@@ -75,13 +139,15 @@ a look; delete them when you are done.
    pull request's text, and the lines `review-hints.sh` found. Its verdict is
    `pass`, `fix` or `human`. A `pass` counts only when a second reviewer, who
    is not told of the first, passes the same commits (`REVIEW_PASSES`).
+   Before that, commits that are not green get a repairing session with the
+   end of the driver's log; it counts as one of the repairs below.
 3. `fix` starts a repairing session; its commits pass the same checks and are
    reviewed again. After `MAX_REWORK` repairs (2) the maintainer decides.
 4. The driver pushes the last tested commits, opens the pull request and posts
    every review on it.
 
 With `MERGE=1` the driver then merges (squash), if all of this holds: the last
-verdict is `pass`, no protected path changed, `main` is where it was when the
+verdict is `pass`, no protected path changed, the target branch is where it was when the
 tests ran, and GitHub accepts it. In every other case the ticket gets
 `needs-human` and the pull request waits. A missing or unclear verdict counts
 as `human`.
@@ -109,8 +175,9 @@ Measured on 2026-12-16, with a stand-in for GitHub:
   had only the kernel release in `msr.md`, not the conclusion. 136 to 306
   seconds and 0.09 to 0.12 USD each. A fact that `msr.md` lacks was not tried.
 
-Turn the switch on only after the trial's "keep": the reviewer's verdicts are
-compared with the maintainer's decisions first.
+In a milestone the switch is on, because its branch is not `main`. For runs
+without a milestone it stays off until the trial's "keep": the reviewer's
+verdicts are compared with the maintainer's decisions first.
 
 ## New tickets
 
@@ -156,5 +223,6 @@ close tickets at a lower cost than an attended session?
 
 ## Not built yet
 
-- a timer, a daily budget and a report
+- a check of a finished milestone's whole change by a reviewer; each ticket
+  was reviewed alone
 - a lock per device, so two loops never use one handheld

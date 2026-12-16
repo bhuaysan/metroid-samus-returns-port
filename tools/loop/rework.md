@@ -7,6 +7,10 @@ The network reaches the hosts in `docs/reference/ALLOWED-HOSTS` only; use
 `tools/fetch-reference.sh`. The game image is in `build/import/`, read-only.
 Do not push, and do not change git hooks.
 
+Skills lie in `/skills/`. They are written for a session with a person at hand.
+Where one wants to ask somebody, start a subagent, use GitHub or go against
+`AGENTS.md`, this text wins: decide from the ticket and do the work yourself.
+
 1. Read `AGENTS.md`. Its rules bind you. Where it says to label a ticket or
    to write on it, write the outcome files below instead.
 2. Read the ticket, the text of the pull request and the last review below,
@@ -14,7 +18,8 @@ Do not push, and do not change git hooks.
 3. Repair every point of the last review, in small commits on the current
    branch, and nothing else. When a point is wrong, do not change the code
    for it: show in the text of the pull request why, with a command or a
-   source.
+   source. For a fault in behaviour write the failing test first (skill
+   `tdd`); for one whose cause is not clear use the skill `diagnosing-bugs`.
 4. Run the checks the ticket names, then `sh tools/preflight.sh`.
 5. End with files in `/out`:
    - repaired and committed: `/out/outcome` holds `pr`, `/out/title` the
