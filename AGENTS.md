@@ -42,6 +42,7 @@ are English.
 - A played run needs the maintainer at the device. Use replays.
 - Never stop BananaOS's menu or a process the loop did not start.
 - No subagents. Do the work in this session.
+- A loop session runs in a sandbox without GitHub access. "Label the ticket" and "write what you need" then mean the outcome files its prompt names; the driver sets the label and posts the text.
 - End your last message with one line:
   `LOOP: pr|blocked|needs-human <one sentence>`.
 

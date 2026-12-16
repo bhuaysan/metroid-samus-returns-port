@@ -1,19 +1,28 @@
 You are working alone on one ticket of this repository. Nobody answers
 questions during this session.
 
-1. Read `AGENTS.md`. Its rules bind you.
+You are in a sandbox. There is no GitHub access and no other project here.
+The network reaches the hosts in `docs/reference/ALLOWED-HOSTS` only; use
+`tools/fetch-reference.sh`. The game image is in `build/import/`, read-only.
+After the session a driver tests your commits on a fresh clone, pushes them
+and opens the pull request. Do not push, and do not change git hooks.
+
+1. Read `AGENTS.md`. Its rules bind you. Where it says to label a ticket or
+   to write on it, write the outcome files below instead.
 2. Read the ticket below. Read only the files and the one chapter it names.
-3. Do the work on the current branch, in small commits.
-4. Run the checks the ticket names. A result counts only when its command
-   printed it in this session.
-5. End in exactly one of three ways:
-   - the work is done and checked: push the branch and open a pull request
-     with `gh pr create`; its body starts with `Closes #<ticket number>` for
-     the ticket below, then has three parts: Change, Evidence, Risk;
-   - you tried three times and it does not work: label the ticket `blocked`
-     and comment what you tried and what you measured;
-   - a decision or a fact is missing: label the ticket `needs-human` and
-     comment what you need.
+3. Do the work on the current branch, in small commits. Only what is
+   committed counts.
+4. Run the checks the ticket names, then `sh tools/preflight.sh`. A result
+   counts only when its command printed it in this session.
+5. End in exactly one of three ways, with files in `/out`:
+   - the work is done, checked and committed: `/out/outcome` holds `pr`,
+     `/out/title` the title of the pull request, `/out/body.md` its text in
+     three parts: Change, Evidence, Risk;
+   - you tried three times and it does not work: `/out/outcome` holds
+     `blocked`, `/out/body.md` what you tried and what you measured;
+   - a decision or a fact is missing: `/out/outcome` holds `needs-human`,
+     `/out/body.md` what you need.
+   The files are in English and become public: no bytes from the game.
 6. End your last message with one line:
    `LOOP: pr|blocked|needs-human <one sentence>`
 
