@@ -417,4 +417,193 @@ else
   echo "FAIL: the redirect target was fetched or listed: $(cat "$FR/curl.log")"; fail=1
 fi
 
+# (7) The loop: run.sh and release.sh against stand-ins for gh, pi and git fetch; no network.
+# A commit hook exports a relative GIT_INDEX_FILE; the scratch worktree must not inherit it.
+unset GIT_INDEX_FILE GIT_DIR GIT_WORK_TREE GIT_PREFIX
+LP=$FIX/loop; rm -rf "$LP"; mkdir -p "$LP/stub" "$LP/states" "$LP/repo/tools/loop"
+cp tools/loop/run.sh tools/loop/release.sh tools/loop/prompt.md "$LP/repo/tools/loop/"
+REAL_GIT=$(command -v git)
+cat >"$LP/stub/git" <<STUB
+#!/bin/sh
+if [ "\${1:-}" = fetch ]; then
+  printf '%s\n' "\$*" >>"\${FAKE_GIT_LOG:?}"
+  exit 0
+fi
+exec "$REAL_GIT" "\$@"
+STUB
+cat >"$LP/stub/pi" <<'STUB'
+#!/bin/sh
+printf 'cwd=%s args=%s\n' "$PWD" "$*" >>"${FAKE_PI_LOG:?}"
+if [ -n "${FAKE_EVENTS:-}" ]; then cat "$FAKE_EVENTS"; fi
+exit "${FAKE_PI_EXIT:-0}"
+STUB
+cat >"$LP/stub/gh" <<'STUB'
+#!/bin/sh
+printf '%s\n' "$*" >>"${FAKE_GH_LOG:?}"
+case "${1:-} ${2:-}" in
+  "issue list")
+    case "$*" in
+      *"--label ready"*) printf '%s\n' "${FAKE_NEXT_TICKET:-}" ;;
+      *"number,body,labels"*)
+        if [ -n "${FAKE_ISSUES_JSON:-}" ]; then cat "$FAKE_ISSUES_JSON"; else printf '[]\n'; fi ;;
+      *) echo "fake gh: unexpected issue list: $*" >&2; exit 1 ;;
+    esac ;;
+  "issue view")
+    num=$3
+    case "$*" in
+      *"--json body"*) printf '%s\n' "${FAKE_ISSUE_BODY:-}" ;;
+      *"--json labels"*) printf '%s\n' "${FAKE_ISSUE_LABELS:-}" ;;
+      *"--json state"*)
+        if [ -n "${FAKE_STATE_DIR:-}" ] && [ -f "$FAKE_STATE_DIR/$num" ]; then
+          cat "$FAKE_STATE_DIR/$num"
+        else
+          printf 'OPEN\n'
+        fi ;;
+      *) echo "fake gh: unexpected issue view: $*" >&2; exit 1 ;;
+    esac ;;
+  "issue edit"|"issue comment")
+    : ;;
+  "pr list")
+    [ -z "${FAKE_PR_NUMBER:-}" ] || printf '%s\n' "$FAKE_PR_NUMBER" ;;
+  *)
+    echo "fake gh: unexpected: $*" >&2; exit 1 ;;
+esac
+STUB
+chmod +x "$LP/stub/git" "$LP/stub/pi" "$LP/stub/gh"
+
+git -C "$LP/repo" init -q -b main
+git -C "$LP/repo" config user.name test
+git -C "$LP/repo" config user.email test@example.com
+git -C "$LP/repo" config commit.gpgsign false
+git -C "$LP/repo" add .
+git -C "$LP/repo" commit -q -m base
+LP_MAIN=$(git -C "$LP/repo" rev-parse HEAD)
+echo remote-base >"$LP/repo/remote-base.txt"
+git -C "$LP/repo" add remote-base.txt
+git -C "$LP/repo" commit -q -m remote-base
+LP_REMOTE=$(git -C "$LP/repo" rev-parse HEAD)
+git -C "$LP/repo" update-ref refs/remotes/origin/main "$LP_REMOTE"
+git -C "$LP/repo" reset -q --hard "$LP_MAIN"
+printf '[]\n' >"$LP/empty-issues.json"
+
+EV=$LP/events.jsonl
+cat >"$EV" <<'JSONL'
+{"type":"session","version":3,"id":"x"}
+{"type":"message_end","message":{"role":"user","content":"hello"}}
+{"type":"message_end","message":{"role":"assistant","usage":{"input":100,"output":10,"cacheRead":20,"cacheWrite":5,"totalTokens":135,"cost":{"input":0.0005,"output":0.001,"cacheRead":0.0002,"cacheWrite":0,"total":0.001}}}}
+{"type":"message_end","message":{"role":"assistant","usage":{"input":200,"output":20,"cacheRead":30,"cacheWrite":0,"totalTokens":250,"cost":{"input":0.001,"output":0.0015,"cacheRead":0.0005,"cacheWrite":0,"total":0.002}}}}
+{"type":"turn_end","message":{"role":"assistant","usage":{"input":999,"output":99,"cacheRead":99,"cacheWrite":0,"totalTokens":9999,"cost":{"input":9,"output":9,"cacheRead":9,"cacheWrite":0,"total":27}}},"toolResults":[]}
+{"type":"agent_end","messages":[{"role":"assistant","usage":{"input":888,"output":88,"cacheRead":88,"cacheWrite":0,"totalTokens":8888,"cost":{"input":8,"output":8,"cacheRead":8,"cacheWrite":0,"total":24}}},{"role":"assistant","usage":{"input":777,"output":77,"cacheRead":77,"cacheWrite":0,"totalTokens":7777,"cost":{"input":7,"output":7,"cacheRead":7,"cacheWrite":0,"total":21}}}],"willRetry":false}
+JSONL
+: >"$LP/events-empty.jsonl"
+
+loop_run() {
+  (cd "$LP/repo" && env PATH="$LP/stub:$PATH" "$@" sh tools/loop/run.sh)
+}
+
+: >"$LP/dry-gh.log"; : >"$LP/dry-pi.log"; : >"$LP/dry-git.log"
+LP_NEXT=$(printf '7\tTest ticket')
+expect 0 "the loop dry run prints the next ticket" \
+  loop_run DRY_RUN=1 PI=pi FAKE_NEXT_TICKET="$LP_NEXT" \
+  FAKE_GH_LOG="$LP/dry-gh.log" FAKE_PI_LOG="$LP/dry-pi.log" FAKE_GIT_LOG="$LP/dry-git.log" \
+  FAKE_ISSUES_JSON="$LP/empty-issues.json" FAKE_STATE_DIR="$LP/states"
+case "$LAST_OUT" in
+  *"loop: ticket #7: Test ticket"*"dry run: nothing started"*)
+    if [ "$(wc -l <"$LP/dry-gh.log" | tr -d ' ')" -eq 1 ] &&
+       grep -q -- '--label ready' "$LP/dry-gh.log" &&
+       ! grep -Eq 'issue edit|issue comment|pr list' "$LP/dry-gh.log" &&
+       [ ! -s "$LP/dry-pi.log" ] && [ ! -s "$LP/dry-git.log" ] &&
+       [ ! -e "$LP/repo/runs" ] && [ ! -e "$LP/worktrees" ]; then
+      echo "ok:   the dry run starts nothing (no edit, session, fetch or worktree)"
+    else echo "FAIL: the dry run touched GitHub, git or the worktree"; fail=1; fi ;;
+  *) echo "FAIL: loop dry run output: $LAST_OUT"; fail=1 ;;
+esac
+
+: >"$LP/pr-gh.log"; : >"$LP/pr-pi.log"; : >"$LP/pr-git.log"
+LP_NEXT=$(printf '8\tSession with PR')
+expect 0 "the loop runs one session with stand-ins" \
+  loop_run DRY_RUN=0 MAX_TICKETS=1 PI=pi FAKE_NEXT_TICKET="$LP_NEXT" \
+  FAKE_GH_LOG="$LP/pr-gh.log" FAKE_PI_LOG="$LP/pr-pi.log" FAKE_GIT_LOG="$LP/pr-git.log" \
+  FAKE_ISSUES_JSON="$LP/empty-issues.json" FAKE_STATE_DIR="$LP/states" \
+  FAKE_ISSUE_BODY="Ticket body" FAKE_ISSUE_LABELS="" FAKE_PR_NUMBER=41 FAKE_EVENTS="$EV"
+LP_PR_RUN=$(ls -d "$LP/repo/runs"/*-8 2>/dev/null | tail -n 1 || true)
+lp_ok=1
+[ -n "$LP_PR_RUN" ] && [ -f "$LP_PR_RUN/summary.txt" ] || lp_ok=0
+if [ -n "$LP_PR_RUN" ] && [ -f "$LP_PR_RUN/summary.txt" ] &&
+   grep -qx 'ticket 8' "$LP_PR_RUN/summary.txt" &&
+   grep -qx 'branch agent/8-session-with-pr' "$LP_PR_RUN/summary.txt" &&
+   grep -qx 'outcome pr #41' "$LP_PR_RUN/summary.txt" &&
+   grep -qx 'turns 2' "$LP_PR_RUN/summary.txt" &&
+   grep -qx 'input_tokens 300' "$LP_PR_RUN/summary.txt" &&
+   grep -qx 'output_tokens 30' "$LP_PR_RUN/summary.txt" &&
+   grep -qx 'cache_read_tokens 50' "$LP_PR_RUN/summary.txt" &&
+   grep -qx 'cost 0.003' "$LP_PR_RUN/summary.txt"; then :; else
+  lp_ok=0; echo "      summary: $(cat "$LP_PR_RUN/summary.txt" 2>/dev/null)"
+fi
+if [ -n "$LP_PR_RUN" ] && [ ! -e "$LP_PR_RUN/events.jsonl" ] &&
+   [ -f "$LP_PR_RUN/events.jsonl.gz" ] &&
+   gzip -dc "$LP_PR_RUN/events.jsonl.gz" | cmp -s - "$EV"; then :; else
+  lp_ok=0; echo "      events.jsonl was not compressed with gzip"
+fi
+if grep -qx 'fetch origin' "$LP/pr-git.log" &&
+   [ "$(git -C "$LP/worktrees/8" rev-parse HEAD 2>/dev/null)" = "$LP_REMOTE" ] &&
+   [ -f "$LP/worktrees/8/remote-base.txt" ] &&
+   [ "$(git -C "$LP/worktrees/8" rev-parse --abbrev-ref HEAD 2>/dev/null)" = "agent/8-session-with-pr" ]; then :; else
+  lp_ok=0; echo "      worktree did not start from fetched origin/main"
+fi
+if grep -q 'Closes #<ticket number>' "$LP_PR_RUN/prompt.txt" 2>/dev/null &&
+   grep -q 'Ticket body' "$LP_PR_RUN/prompt.txt" 2>/dev/null &&
+   grep -Fxq 'issue edit 8 --add-label in-progress --remove-label ready' "$LP/pr-gh.log"; then :; else
+  lp_ok=0; echo "      prompt or in-progress label missing"
+fi
+if [ "$lp_ok" -eq 1 ]; then
+  echo "ok:   a session with an open pull request is recorded as pr, with usage sums and compressed events"
+else echo "FAIL: the loop's pr session recording"; fail=1; fi
+if [ "$(grep -n 'issue list --state open --limit 1000 --json number,body,labels' "$LP/pr-gh.log" | cut -d: -f1)" -lt \
+    "$(grep -n 'issue list --state open --label ready' "$LP/pr-gh.log" | cut -d: -f1)" ]; then
+  echo "ok:   release.sh runs before the loop picks a ticket"
+else echo "FAIL: release.sh did not run before the ticket pick"; fail=1; fi
+
+: >"$LP/blocked-gh.log"; : >"$LP/blocked-pi.log"; : >"$LP/blocked-git.log"
+LP_NEXT=$(printf '9\tSession without PR')
+expect 0 "the loop records a session without a pull request" \
+  loop_run DRY_RUN=0 MAX_TICKETS=1 PI=pi FAKE_NEXT_TICKET="$LP_NEXT" \
+  FAKE_GH_LOG="$LP/blocked-gh.log" FAKE_PI_LOG="$LP/blocked-pi.log" FAKE_GIT_LOG="$LP/blocked-git.log" \
+  FAKE_ISSUES_JSON="$LP/empty-issues.json" FAKE_STATE_DIR="$LP/states" \
+  FAKE_ISSUE_BODY="No PR body" FAKE_ISSUE_LABELS="" FAKE_PR_NUMBER="" FAKE_EVENTS="$LP/events-empty.jsonl"
+LP_BLOCKED_RUN=$(ls -d "$LP/repo/runs"/*-9 2>/dev/null | tail -n 1 || true)
+if [ -n "$LP_BLOCKED_RUN" ] && [ -f "$LP_BLOCKED_RUN/summary.txt" ] &&
+   grep -qx 'outcome blocked' "$LP_BLOCKED_RUN/summary.txt" &&
+   grep -q 'issue edit 9 --add-label blocked' "$LP/blocked-gh.log" &&
+   grep -q 'issue comment 9 ' "$LP/blocked-gh.log" &&
+   grep -q 'issue edit 9 --remove-label in-progress' "$LP/blocked-gh.log"; then
+  echo "ok:   a session without a pull request is recorded as blocked and labelled blocked"
+else echo "FAIL: blocked session outcome: $(cat "$LP_BLOCKED_RUN/summary.txt" 2>/dev/null)"; fail=1; fi
+
+printf 'CLOSED\n' >"$LP/states/1"
+printf 'CLOSED\n' >"$LP/states/2"
+printf 'OPEN\n' >"$LP/states/3"
+printf 'OPEN\n' >"$LP/states/4"
+cat >"$LP/issues.json" <<'JSON'
+[
+  {"number":101,"body":"Work\n\n## Blocked by #1, #2\n","labels":[]},
+  {"number":102,"body":"Work\n\n## Blocked by #3\n","labels":[]},
+  {"number":103,"body":"Work\n\nNo blocker line here.\n","labels":[]},
+  {"number":104,"body":"Work\n\nBlocked by #1\n","labels":[{"name":"blocked"}]},
+  {"number":105,"body":"Work\n\nBlocked by #1\n","labels":[{"name":"ready"}]},
+  {"number":106,"body":"Work\n\nBlocked by #1, #4\n","labels":[]}
+]
+JSON
+: >"$LP/release-gh.log"
+expect 0 "release.sh runs with the stand-in gh" \
+  env PATH="$LP/stub:$PATH" FAKE_GH_LOG="$LP/release-gh.log" \
+  FAKE_ISSUES_JSON="$LP/issues.json" FAKE_STATE_DIR="$LP/states" \
+  sh tools/loop/release.sh
+if grep -Fxq 'issue edit 101 --add-label ready' "$LP/release-gh.log" &&
+   ! grep -Eq 'issue edit (102|103|104|105|106) ' "$LP/release-gh.log" &&
+   printf '%s\n' "$LAST_OUT" | grep -qx 'release: #101 ready' &&
+   ! printf '%s\n' "$LAST_OUT" | grep -q '102\|103\|104\|105\|106'; then
+  echo "ok:   release.sh releases closed-blocker tickets, leaves open-blocker, unlabelled-by-line and labelled tickets"
+else echo "FAIL: release.sh edits: $(cat "$LP/release-gh.log")"; fail=1; fi
+
 area_done tools

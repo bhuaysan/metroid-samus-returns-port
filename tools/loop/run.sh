@@ -9,7 +9,7 @@
 #   SESSION_TIMEOUT=3600      seconds one Pi session may take
 #   PI=pi                     the Pi program
 #   PI_ARGS=                  model and provider options, see `pi --help`
-#   BASE=main                 the branch tickets start from
+#   BASE=origin/main          the remote branch tickets start from
 set -eu
 
 DRY_RUN=${DRY_RUN:-1}
@@ -18,7 +18,7 @@ MAX_BLOCKED_IN_A_ROW=${MAX_BLOCKED_IN_A_ROW:-5}
 SESSION_TIMEOUT=${SESSION_TIMEOUT:-3600}
 PI=${PI:-pi}
 PI_ARGS=${PI_ARGS:-}
-BASE=${BASE:-main}
+BASE=${BASE:-origin/main}
 
 ROOT=$(git rev-parse --show-toplevel)
 RUNS="$ROOT/runs"
@@ -28,7 +28,7 @@ PROMPT="$ROOT/tools/loop/prompt.md"
 say() { printf 'loop: %s\n' "$*"; }
 die() { printf 'loop: STOP %s\n' "$*" >&2; exit 1; }
 
-for tool in git gh "$PI" timeout; do
+for tool in git gh "$PI" timeout jq gzip; do
   command -v "$tool" >/dev/null 2>&1 || die "missing program: $tool"
 done
 [ -f "$PROMPT" ] || die "missing file: tools/loop/prompt.md"
@@ -50,6 +50,10 @@ done_count=0
 blocked_row=0
 
 while [ "$done_count" -lt "$MAX_TICKETS" ]; do
+  if [ "$DRY_RUN" = 0 ]; then
+    [ -f "$ROOT/tools/loop/release.sh" ] || die "missing file: tools/loop/release.sh"
+    sh "$ROOT/tools/loop/release.sh" || die "release.sh failed"
+  fi
   ticket=$(next_ticket)
   [ -n "$ticket" ] || { say "no ticket with the label ready"; break; }
   number=${ticket%%"	"*}
@@ -66,6 +70,8 @@ while [ "$done_count" -lt "$MAX_TICKETS" ]; do
   fi
 
   mkdir -p "$run" "$TREES"
+  git fetch origin >"$run/fetch.log" 2>&1 ||
+    die "git fetch origin failed, see $run/fetch.log"
   gh issue edit "$number" --add-label in-progress --remove-label ready >/dev/null
   git worktree add -b "$branch" "$tree" "$BASE" >"$run/worktree.log" 2>&1 ||
     die "git worktree add failed, see $run/worktree.log"
@@ -80,6 +86,24 @@ while [ "$done_count" -lt "$MAX_TICKETS" ]; do
   (cd "$tree" && timeout "$SESSION_TIMEOUT" "$PI" $PI_ARGS --mode json -p "$(cat "$run/prompt.txt")") \
     >"$run/events.jsonl" 2>"$run/stderr.log" || status=$?
   seconds=$(( $(date +%s) - start ))
+
+  # Only the authoritative message_end events count; turn_end and agent_end repeat them.
+  usage=$(jq -Rnr '
+    [inputs | fromjson? | objects
+      | select(.type == "message_end" and .message.role == "assistant")]
+    | [
+        length,
+        (map(.message.usage.input // 0) | add // 0),
+        (map(.message.usage.output // 0) | add // 0),
+        (map(.message.usage.cacheRead // .message.usage.cache_read // 0) | add // 0),
+        (map((.message.usage.cost? // 0)
+          | if type == "object" then (.total // 0) else . end) | add // 0)
+      ]
+    | "\(.[0]) \(.[1]) \(.[2]) \(.[3]) \(.[4])"
+  ' "$run/events.jsonl")
+  read -r turns input_tokens output_tokens cache_read_tokens cost <<EOF
+$usage
+EOF
 
   # The outcome is read from GitHub, not from what the session says about itself.
   pr=$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // empty')
@@ -100,8 +124,10 @@ while [ "$done_count" -lt "$MAX_TICKETS" ]; do
     blocked_row=$((blocked_row + 1))
   fi
 
-  printf 'ticket %s\nbranch %s\nseconds %s\nexit %s\noutcome %s\n' \
-    "$number" "$branch" "$seconds" "$status" "$outcome" >"$run/summary.txt"
+  printf 'ticket %s\nbranch %s\nseconds %s\nexit %s\noutcome %s\nturns %s\ninput_tokens %s\noutput_tokens %s\ncache_read_tokens %s\ncost %s\n' \
+    "$number" "$branch" "$seconds" "$status" "$outcome" \
+    "$turns" "$input_tokens" "$output_tokens" "$cache_read_tokens" "$cost" >"$run/summary.txt"
+  gzip -f "$run/events.jsonl"
   say "ticket #$number: $outcome after $seconds s"
 
   done_count=$((done_count + 1))
