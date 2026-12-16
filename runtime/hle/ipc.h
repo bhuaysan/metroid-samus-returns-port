@@ -220,7 +220,7 @@ void capture_framebuffer_info();                        // GSP's framebuffer inf
 void capture_will_write(uint32_t addr, uint32_t size);
 void capture_frame(uint32_t frame);                     // VBlank pair `frame` was raised
 // The end of the linear heap handed out so far: every linear allocation of ControlMemory lies
-// from 0x14000000 up to this address (3dbrew "Memory Management",
+// from 0x30000000 up to this address (3dbrew "Memory Management",
 // https://www.3dbrew.org/wiki/Memory_Management); a freed one is no longer guest memory;
 // svc_memory.cpp.
 uint32_t linear_heap_end();

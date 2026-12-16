@@ -13,9 +13,11 @@
 #include "svc_handlers.h"
 
 // The application's heap and linear heap, the shared-block area and the main stack are laid out
-// as 3dbrew "Memory layout" (https://www.3dbrew.org/wiki/Memory_layout) describes.
+// as 3dbrew "Memory layout" (https://www.3dbrew.org/wiki/Memory_layout) describes. The linear heap
+// is at 0x30000000 for a title that asks for kernel release 0x022c or later, else at 0x14000000
+// (3dbrew "Memory Management"); this title asks for 0x0234 (docs/titles/msr.md, section 4).
 constexpr uint32_t kHeapBase = 0x08000000, kHeapEnd = 0x10000000;
-constexpr uint32_t kLinearBase = 0x14000000, kLinearEnd = 0x1C000000;
+constexpr uint32_t kLinearBase = 0x30000000, kLinearEnd = 0x38000000;
 constexpr uint32_t kSharedBase = 0x10000000, kSharedEnd = 0x14000000;   // MapMemoryBlock's area
 static uint32_t g_linear_next = kLinearBase;   // linear allocations are handed out upwards
 
@@ -43,7 +45,7 @@ const char* memory_state_made_check(const StateRange* r, uint32_t n, const State
   // The linear heap's end: ControlMemory maps the next linear commit there (MAP_FIXED) and only
   // ever moves it up by whole pages from kLinearBase.
   if (linear_next < kLinearBase || linear_next > kLinearEnd || linear_next % kPage != 0)
-    return state_why("the linear heap's end 0x%08x is not a page boundary of 0x%08x-0x1c000000",
+    return state_why("the linear heap's end 0x%08x is not a page boundary of 0x%08x-0x38000000",
                      linear_next, kLinearBase);
   // Every memory block: its size bounds MapMemoryBlock's mapping, so it fits the area; mapped, the
   // block lies there and is the stored range MapMemoryBlock added (address, size, rights).

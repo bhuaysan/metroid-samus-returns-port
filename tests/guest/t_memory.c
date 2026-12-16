@@ -33,13 +33,13 @@ void test_main(void) {
   struct Regs l1 = {{0x10003, 0, 0, 0x3000, 3, 0}};              // linear: the kernel picks
   svc_call(0x01, &l1);
   CHECK(l1.r[0] == 0);
-  CHECK(l1.r[1] == 0x14000000u);
+  CHECK(l1.r[1] == 0x30000000u);
   struct Regs l2 = {{0x10003, 0, 0, 0x1000, 3, 0}};
   svc_call(0x01, &l2);
   CHECK(l2.r[0] == 0);
-  CHECK(l2.r[1] == 0x14003000u);                                 // directly after the first
-  *(volatile uint32_t*)0x14003FFCu = 0xABCDEF01u;
-  CHECK(*(volatile uint32_t*)0x14003FFCu == 0xABCDEF01u);
+  CHECK(l2.r[1] == 0x30003000u);                                 // directly after the first
+  *(volatile uint32_t*)0x30003FFCu = 0xABCDEF01u;
+  CHECK(*(volatile uint32_t*)0x30003FFCu == 0xABCDEF01u);
 
   struct Regs f = {{1, 0x08000000u, 0, 0x2000, 0, 0}};           // free the heap pages
   svc_call(0x01, &f);
