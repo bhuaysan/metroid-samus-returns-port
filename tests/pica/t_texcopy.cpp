@@ -1,9 +1,10 @@
 // TextureCopy (runtime/pica/transfer.h) on buffers we filled by hand: a copy with gaps whose input
 // and output lines differ and whose last input line is cut, checked byte by byte against the
 // pages' rule and at offsets worked out by hand; a contiguous copy; large sizes; and
-// every kind it refuses. Pages: 3dbrew "GSP Shared Memory" ("TextureCopy"), GPU/External
-// Registers ("TextureCopy": widths and gaps in 16-byte units, "Gaps do not count
-// towards the total size").
+// every kind it refuses. Pages: 3dbrew "GSP Shared Memory"
+// (https://www.3dbrew.org/wiki/GSP_Shared_Memory, "TextureCopy"), 3dbrew "GPU/External
+// Registers" (https://www.3dbrew.org/wiki/GPU/External_Registers, "TextureCopy": widths and
+// gaps in 16-byte units, "Gaps do not count towards the total size").
 #include "pica_test.h"
 #include "transfer.h"
 

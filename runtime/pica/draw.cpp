@@ -1,5 +1,8 @@
 // The registers a draw reads, decoded (pica.h, draw_config). No GL, no memory: the
 // addresses stay physical, and the renderer fetches what they name.
+// Pages: https://www.3dbrew.org/wiki/GPU/Internal_Registers,
+// https://www.3dbrew.org/wiki/GPU/Pitfalls, https://www.3dbrew.org/wiki/GPU/Programming_Guide
+// and gbatek "3DS GPU".
 #include <math.h>
 #include <string.h>
 

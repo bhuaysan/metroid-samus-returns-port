@@ -1,8 +1,9 @@
 // The vertex shader's flow control on the CPU (runtime/pica/vsh.h): CMP, IFU, IFC and
 // CALL in the reference interpreter vsh_run(), each result worked out by hand from 3dbrew
-// GPU/Shader Instruction Set ("Comparison operator", "Conditions", "Control Flow"); the
-// programs whose flow the GLSL translation cannot express, where vsh_glsl() stops and the
-// interpreter does what the page's stacks do; and what stops both.
+// GPU/Shader Instruction Set ("Comparison operator", "Conditions", "Control Flow", saved at
+// https://www.3dbrew.org/wiki/GPU/Shader_Instruction_Set); the programs whose flow the GLSL
+// translation cannot express, where vsh_glsl() stops and the interpreter does what the page's
+// stacks do; and what stops both.
 #include "vsh_test.h"
 
 using namespace vt;

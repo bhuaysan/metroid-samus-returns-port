@@ -2,7 +2,8 @@
 // read to linear RGBA8. Pure functions on memory, no GL, no registers; the texture units choose
 // the format, size and address and call texture_decode().
 // Pages: gbatek "3DS GPU" ("3DS GPU Texture Formats", "ETC1", "ETC1A4", "3DS Video Texture
-// Swizzling"), Khronos "OES_compressed_ETC1_RGB8_texture" (the ETC1 block).
+// Swizzling"), Khronos "OES_compressed_ETC1_RGB8_texture" (the ETC1 block),
+// https://registry.khronos.org/OpenGL/extensions/OES/OES_compressed_ETC1_RGB8_texture.txt.
 #pragma once
 
 #include <stddef.h>

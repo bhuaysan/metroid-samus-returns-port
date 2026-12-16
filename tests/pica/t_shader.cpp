@@ -1,7 +1,8 @@
 // The vertex shader on the CPU (runtime/pica/vsh.h): the configuration vsh_config()
 // decodes and every register it stops at; the reference interpreter vsh_run() on a program we
-// wrote, each result worked out by hand from 3dbrew GPU/Shader Instruction Set; and the
-// instructions that stop, with the same line from vsh_run() and vsh_glsl().
+// wrote, each result worked out by hand from 3dbrew GPU/Shader Instruction Set
+// (https://www.3dbrew.org/wiki/GPU/Shader_Instruction_Set); and the instructions that stop,
+// with the same line from vsh_run() and vsh_glsl().
 #include <math.h>
 #include <stdlib.h>
 

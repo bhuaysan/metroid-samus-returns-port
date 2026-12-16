@@ -1,4 +1,6 @@
 // The vertex shader: configuration, GLSL ES translation and the reference interpreter (vsh.h).
+// Pages: https://www.3dbrew.org/wiki/GPU/Shader_Instruction_Set and
+// https://www.3dbrew.org/wiki/GPU/Internal_Registers.
 #include "vsh.h"
 
 #include <math.h>

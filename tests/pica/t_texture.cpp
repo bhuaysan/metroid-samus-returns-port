@@ -1,8 +1,10 @@
 // The texture decoders (runtime/pica/texture.h) on tiles and blocks built by hand from
 // known pixels: the tile order is gbatek's own "Swizzled texture, 1 tile" table (not
-// pica::tiled_index), an ETC1 block is written the way the Khronos text lays it out (big endian,
-// Tables 3.17.1a-c) and stored byte-reversed as gbatek says the 3DS does, and the expected
-// colours are worked out by hand from the Khronos example (base (231,33,24) and (198,49,24)).
+// pica::tiled_index), an ETC1 block is written the way the Khronos text
+// (https://registry.khronos.org/OpenGL/extensions/OES/OES_compressed_ETC1_RGB8_texture.txt)
+// lays it out (big endian, Tables 3.17.1a-c) and stored byte-reversed as gbatek says the 3DS
+// does, and the expected colours are worked out by hand from the Khronos example (base
+// (231,33,24) and (198,49,24)).
 #include <stdint.h>
 
 #include "pica_test.h"

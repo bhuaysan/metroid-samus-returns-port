@@ -3,10 +3,11 @@
 // compare the GLSL with. Also the fragment operations a draw may pass with what is implemented.
 // No GL here.
 //
-// Pages: 3dbrew GPU/Internal Registers (GPUREG_TEXENVi_SOURCE, _OPERAND, _COMBINER, _COLOR,
-// _SCALE, GPUREG_TEXENV_UPDATE_BUFFER, the framebuffer registers), gbatek "3DS GPU" (the same
-// tables), and for the arithmetic of the combine modes, which neither page gives, Khronos
-// "glTexEnv" (OpenGL ES 1.1).
+// Pages: https://www.3dbrew.org/wiki/GPU/Internal_Registers (GPUREG_TEXENVi_SOURCE, _OPERAND,
+// _COMBINER, _COLOR, _SCALE, GPUREG_TEXENV_UPDATE_BUFFER, the framebuffer registers), gbatek
+// "3DS GPU" (the same tables), and for the arithmetic of the combine modes, which neither page
+// gives, Khronos "glTexEnv" (OpenGL ES 1.1),
+// https://registry.khronos.org/OpenGL-Refpages/es1.1/xhtml/glTexEnv.xml.
 #pragma once
 
 #include <stdint.h>

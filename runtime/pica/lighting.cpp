@@ -1,4 +1,6 @@
 // The fragment lighting of a draw (lighting.h).
+// Pages: https://www.3dbrew.org/wiki/GPU/Internal_Registers,
+// https://www.3dbrew.org/wiki/GPU/Fragment_Lighting and gbatek "3DS GPU".
 #include "lighting.h"
 
 #include <math.h>

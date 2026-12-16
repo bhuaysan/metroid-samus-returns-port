@@ -4,6 +4,8 @@
 //
 // Command format: https://www.3dbrew.org/wiki/GPU/Internal_Registers, "Overview", "Command
 // Header" and "Parameter masking".
+// Other pages: https://www.3dbrew.org/wiki/GPU/Shader_Instruction_Set (shader instruction
+// limits and float24), https://www.3dbrew.org/wiki/Memory_layout (VRAM).
 #pragma once
 
 #include <stddef.h>

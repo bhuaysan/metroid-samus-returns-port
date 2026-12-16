@@ -1,4 +1,7 @@
 // The texture combiner of a draw (combiner.h).
+// Pages: https://www.3dbrew.org/wiki/GPU/Internal_Registers, gbatek "3DS GPU" and Khronos
+// "glTexEnv" (OpenGL ES 1.1), saved at
+// https://registry.khronos.org/OpenGL-Refpages/es1.1/xhtml/glTexEnv.xml.
 #include "combiner.h"
 
 #include <stdarg.h>

@@ -3,10 +3,10 @@
 // compare the GLSL with. Both take only the instructions runtime/pica implements; any other stops
 // by name. No GL here.
 //
-// Pages: 3dbrew GPU/Shader Instruction Set (instruction formats, opcodes, operand descriptors,
-// relative addressing, comparison, conditions, control flow, registers) and 3dbrew
-// GPU/Internal Registers (GPUREG_SH_ENTRYPOINT, _BOOLUNIFORM, _OUTMAP_TOTAL, _OUTMAP_Oi,
-// _OUTMAP_MASK).
+// Pages: https://www.3dbrew.org/wiki/GPU/Shader_Instruction_Set (instruction formats, opcodes,
+// operand descriptors, relative addressing, comparison, conditions, control flow, registers) and
+// https://www.3dbrew.org/wiki/GPU/Internal_Registers (GPUREG_SH_ENTRYPOINT, _BOOLUNIFORM,
+// _OUTMAP_TOTAL, _OUTMAP_Oi, _OUTMAP_MASK).
 #pragma once
 
 #include <stddef.h>

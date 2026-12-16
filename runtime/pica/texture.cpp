@@ -1,3 +1,6 @@
+// ETC1 texture blocks and the texture formats (texture.h). Khronos
+// "OES_compressed_ETC1_RGB8_texture" is saved at
+// https://registry.khronos.org/OpenGL/extensions/OES/OES_compressed_ETC1_RGB8_texture.txt.
 #include "texture.h"
 
 #include <string.h>
