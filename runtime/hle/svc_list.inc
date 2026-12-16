@@ -3,7 +3,8 @@
 //   SVC(number, Name, handler)   implemented: `void handler(GuestCpu* cpu)` exists
 //   SVC_TODO(number, Name)       known name, no handler yet: the process stops and says so
 //
-// The names below are the public 3dbrew SVC table.
+// The names below are the 3dbrew SVC table: https://www.3dbrew.org/wiki/SVC (checked
+// 2026-12-16 against the saved page listed in docs/reference/SOURCES.md).
 SVC_TODO(0x01, ControlMemory)
 SVC_TODO(0x02, QueryMemory)
 SVC(0x03, ExitProcess, svc_exit_process)  // done

@@ -1,6 +1,6 @@
-@ Proves that apply_patches never touches instruction-shaped words inside the game's two
-@ Thumb-code ranges (docs/titles/msr.md section 7), nor counts them in PatchStats, while the
-@ normal ARM rewrite kinds outside the ranges are still rewritten and counted.
+@ Proves that apply_patches never touches instruction-shaped words inside the two Thumb-code
+@ ranges the test supplies through GUEST_TEST_THUMB_RANGES, nor counts them in PatchStats,
+@ while the normal ARM rewrite kinds outside the ranges are still rewritten and counted.
 @
 @ .text spans from 0x00100000 to 0x00308ce0, one executable segment:
 @   - four blocks of the rewritten word shapes sit inside the two Thumb ranges (each at the
@@ -8,6 +8,8 @@
 @   - the ARM code and its data sit at 0x00110000, between the two ranges.
 @ Expected normal patch counts, asserted by tests/guest/run.sh:
 @   svc 2 (OutputDebugString and ExitProcess), tls 1, barrier 1, cond_svc_like 1.
+@ The second run without ranges rewrites and counts all four blocks too:
+@   svc 10, tls 5, barrier 9, cond_svc_like 9.
     .syntax unified
     .arch armv6k
     .arm

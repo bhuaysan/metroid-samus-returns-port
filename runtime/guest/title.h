@@ -10,6 +10,12 @@ struct TitleLanguage {
   uint8_t value;     // cfg block 0x000A0002's byte for it
 };
 
+// An inclusive address range in the executable segment that holds Thumb code.
+struct ThumbRange {
+  uint32_t first;
+  uint32_t last;
+};
+
 struct Title {
   const char* name;           // in messages, e.g. "USA Rev 1"
   const char* option;         // --title's name for the row
@@ -22,6 +28,10 @@ struct Title {
   // The language block's byte for each language the game offers; unused entries have an
   // empty code. The default is English when offered, otherwise 0.
   TitleLanguage languages[5];
+  // Ranges of the executable segment that hold Thumb code: the patcher rewrites no word
+  // overlapping one of them. Empty by default: without a title row nothing is skipped.
+  const ThumbRange* thumb_ranges = nullptr;
+  uint8_t thumb_range_count = 0;
 };
 
 // The row whose image_hash is `hash`, or nullptr.

@@ -99,7 +99,10 @@ struct PatchStats {
   unsigned cond_svc_like = 0;  // conditional `svc 0` bit patterns: float constants, NOT patched
   unsigned stub_bytes = 0;
 };
-bool apply_patches(const Image& image, PatchStats* out, const char** why);
+struct Title;
+// `title` may be null (no title row): then no code range is skipped and every word is
+// scanned. The ranges to skip come from title.h.
+bool apply_patches(const Image& image, const Title* title, PatchStats* out, const char** why);
 
 // --- trap.cpp -----------------------------------------------------------------------------
 // The safety net for a guest svc that was not rewritten. Returns false when the kernel

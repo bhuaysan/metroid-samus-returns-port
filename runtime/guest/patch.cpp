@@ -22,15 +22,15 @@
 //                                                 the float 0.5; 0xBF000000 is `svclt 0` and
 //                                                 -0.5, and the 3DS has no call 0.
 //
-// Two ranges of the game's .text hold Thumb code (docs/titles/msr.md section 7):
-// 0x00100048-0x00108d42 and 0x002fcee8-0x00308cde. Thumb uses 16-bit opcodes, so a word
-// inside those ranges is not an A32 instruction; the patcher skips every word overlapping
-// either range and counts none of them.
+// A title row may name ranges of the executable segment that hold Thumb code. Thumb uses
+// 16-bit opcodes, so a word overlapping such a range is not an A32 instruction: the patcher
+// skips it and counts none of it. Without a title row nothing is skipped.
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
 
 #include "guest.h"
+#include "title.h"
 
 extern "C" void guest_return_trap();   // entry.s
 
@@ -42,15 +42,9 @@ namespace {
 constexpr uint32_t kReturnTrap = kStubBase;
 static_assert(kReturnTrap == 0x01000000, "entry.s's RETURN_TRAP");
 
-// The two Thumb code ranges of the game image (docs/titles/msr.md section 7), inclusive.
-constexpr uint32_t kThumbRanges[][2] = {
-    {0x00100048u, 0x00108d42u},
-    {0x002fcee8u, 0x00308cdeu},
-};
-
-bool in_thumb_range(uint32_t at) {
-  for (const auto& r : kThumbRanges)
-    if (at + 4 > r[0] && at <= r[1]) return true;
+bool overlaps_thumb_range(uint32_t at, const ThumbRange* ranges, unsigned count) {
+  for (unsigned i = 0; i < count; ++i)
+    if (at + 4 > ranges[i].first && at <= ranges[i].last) return true;
   return false;
 }
 
@@ -69,7 +63,13 @@ int32_t guest_tls_offset() {
 }
 }  // namespace
 
-bool apply_patches(const Image& image, PatchStats* out, const char** why) {
+bool apply_patches(const Image& image, const Title* title, PatchStats* out, const char** why) {
+  const ThumbRange* const thumb_ranges = title != nullptr ? title->thumb_ranges : nullptr;
+  const unsigned thumb_range_count = title != nullptr ? title->thumb_range_count : 0;
+  if (thumb_range_count != 0 && thumb_ranges == nullptr) {
+    *why = "a title row lists Thumb ranges without a list";
+    return false;
+  }
   void* base = mmap(reinterpret_cast<void*>(kStubBase), kStubSize, PROT_READ | PROT_WRITE,
                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
   if (base != reinterpret_cast<void*>(kStubBase)) { *why = "cannot map the stub area"; return false; }
@@ -89,7 +89,7 @@ bool apply_patches(const Image& image, PatchStats* out, const char** why) {
   const uint32_t words = image.exec_size / 4;
   for (uint32_t i = 0; i < words; ++i) {
     const uint32_t at = image.exec_addr + 4 * i;
-    if (in_thumb_range(at)) continue;   // Thumb code, not an A32 instruction word
+    if (overlaps_thumb_range(at, thumb_ranges, thumb_range_count)) continue;   // Thumb code
     const uint32_t w = text[i];
     const uint32_t cond = w >> 28;
     if (g_stub_end - g_stub_next < 8) { *why = "the stub area is full"; return false; }

@@ -9,8 +9,57 @@
 #include <stdlib.h>
 
 #include "guest.h"
+#include "title.h"
 
 __thread GuestCpu g_cpu __attribute__((tls_model("local-exec")));
+
+namespace {
+// Test-only path: tests/guest/thumb_ranges supplies its synthetic inclusive ranges as
+// "START-END,START-END" in hex through GUEST_TEST_THUMB_RANGES. The real ranges belong to
+// the title-row ticket; no other caller sets this variable.
+constexpr unsigned kMaxTestRanges = 8;
+ThumbRange g_test_ranges[kMaxTestRanges];
+
+bool parse_hex(const char*& p, uint32_t* out) {
+  if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) p += 2;
+  uint32_t value = 0;
+  unsigned digits = 0;
+  for (;;) {
+    const char c = *p;
+    unsigned d;
+    if (c >= '0' && c <= '9') d = unsigned(c - '0');
+    else if (c >= 'a' && c <= 'f') d = unsigned(c - 'a' + 10);
+    else if (c >= 'A' && c <= 'F') d = unsigned(c - 'A' + 10);
+    else break;
+    if (value > 0x0FFFFFFFu) return false;
+    value = (value << 4) | d;
+    ++digits;
+    ++p;
+  }
+  if (digits == 0) return false;
+  *out = value;
+  return true;
+}
+
+bool parse_test_ranges(const char* p, ThumbRange* ranges, uint8_t* count) {
+  *count = 0;
+  while (*p != '\0') {
+    uint32_t first, last;
+    if (!parse_hex(p, &first) || *p != '-') return false;
+    ++p;
+    if (!parse_hex(p, &last) || last < first) return false;
+    if (*count == kMaxTestRanges) return false;
+    ranges[(*count)++] = {first, last};
+    if (*p == ',') {
+      ++p;
+      if (*p == '\0') return false;
+    } else if (*p != '\0') {
+      return false;
+    }
+  }
+  return true;
+}
+}  // namespace
 
 int main(int argc, char** argv) {
   setvbuf(stderr, nullptr, _IOLBF, 0);
@@ -27,8 +76,19 @@ int main(int argc, char** argv) {
   fprintf(stderr, "guest: image exec 0x%08x+0x%x end 0x%08x entry 0x%08x stack 0x%x\n",
           unsigned(image.exec_addr), unsigned(image.exec_size), unsigned(image.image_end),
           unsigned(image.entry), unsigned(image.stack_size));
+  Title test_title{};
+  const char* const test_ranges = getenv("GUEST_TEST_THUMB_RANGES");
+  const Title* title = nullptr;
+  if (test_ranges != nullptr) {
+    if (!parse_test_ranges(test_ranges, g_test_ranges, &test_title.thumb_range_count)) {
+      fprintf(stderr, "guest: FAIL option: invalid GUEST_TEST_THUMB_RANGES\n");
+      return 2;
+    }
+    if (test_title.thumb_range_count != 0) test_title.thumb_ranges = g_test_ranges;
+    title = &test_title;
+  }
   PatchStats st;
-  if (!apply_patches(image, &st, &why)) {
+  if (!apply_patches(image, title, &st, &why)) {
     fprintf(stderr, "guest: FAIL patch: %s\n", why);
     return 2;
   }

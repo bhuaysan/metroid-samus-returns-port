@@ -9,8 +9,8 @@ cd "$(dirname "$0")"
 NDK=${ANDROID_NDK:-$HOME/Tools/android-sdk/ndk/27.2.12479018}
 CC=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang
 TARGET="--target=armv6k-none-eabi -mfpu=vfp -mfloat-abi=softfp -marm"
-# The synthetic A32 programs stay clear of the game's two Thumb-code ranges
-# (runtime/guest/patch.cpp); thumb_ranges.s deliberately spans both.
+# The synthetic A32 programs stay clear of the two ranges the thumb_ranges test supplies
+# through its test-only hook; thumb_ranges.s deliberately spans both.
 TEXT_BASE=0x110000
 LINK="-nostdlib -static -fuse-ld=lld -Wl,-Ttext=$TEXT_BASE,-n,--build-id=none"
 asm() {  # <source.s> <out-name> <stack-size>

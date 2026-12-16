@@ -13,7 +13,9 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" >"$FIX/guest-smoke.txt" 2>&1; g1=$?
     sh tools/run-guest.sh "$FIX/guest/stop.elf" 30 "$FIX/guest/guest" >"$FIX/guest-stop.txt" 2>&1; g2=$?
     sh tools/run-guest.sh "$FIX/guest/smoke-nostack.elf" 30 "$FIX/guest/guest" >"$FIX/guest-nostack.txt" 2>&1; g3=$?
-    sh tools/run-guest.sh "$FIX/guest/thumb_ranges.elf" 30 "$FIX/guest/guest" >"$FIX/guest-thumb-ranges.txt" 2>&1; g4=$?
+    GUEST_TEST_THUMB_RANGES='0x00100048-0x00108d42,0x002fcee8-0x00308cde' \
+      sh tools/run-guest.sh "$FIX/guest/thumb_ranges.elf" 30 "$FIX/guest/guest" >"$FIX/guest-thumb-ranges.txt" 2>&1; g4=$?
+    sh tools/run-guest.sh "$FIX/guest/thumb_ranges.elf" 30 "$FIX/guest/guest" >"$FIX/guest-thumb-ranges-no-ranges.txt" 2>&1; g5=$?
     set -e
     # Every rewritten kind is counted, and the 0.5f literal is counted as left alone.
     if [ "$g1" -eq 0 ] &&
@@ -39,16 +41,27 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     else
       echo "FAIL: guest accepted an image with no stack size (exit $g3):"; cat "$FIX/guest-nostack.txt"; fail=1
     fi
-    # Both Thumb-code ranges keep every instruction-shaped word untouched and uncounted;
-    # the normal ARM rewrite kinds outside them are still rewritten and counted.
+    # Both Thumb-code ranges passed by the test keep every instruction-shaped word untouched
+    # and uncounted; the normal ARM rewrite kinds outside them are still rewritten and counted.
     if [ "$g4" -eq 0 ] &&
        grep -q '^guest: patch svc=2 tls=1 barrier=1 cond_svc_like=1 ' "$FIX/guest-thumb-ranges.txt" &&
        grep -q '^debug: PASS thumb_ranges$' "$FIX/guest-thumb-ranges.txt" &&
        grep -q '^guest: EXIT ExitProcess$' "$FIX/guest-thumb-ranges.txt" &&
        ! grep -q 'FAIL\|STOP' "$FIX/guest-thumb-ranges.txt"; then
-      echo "ok:   the two Thumb-code ranges are left untouched and uncounted; normal ARM rewrites still work"
+      echo "ok:   the supplied Thumb-code ranges are left untouched and uncounted; normal ARM rewrites still work"
     else
       echo "FAIL: guest Thumb-range patch check (exit $g4):"; cat "$FIX/guest-thumb-ranges.txt"; fail=1
+    fi
+    # The same program without ranges: every word in both former ranges is scanned and the
+    # instruction-shaped ones are rewritten and counted (the program's range check now fails).
+    if [ "$g5" -eq 0 ] &&
+       grep -q '^guest: patch svc=10 tls=5 barrier=9 cond_svc_like=9 ' "$FIX/guest-thumb-ranges-no-ranges.txt" &&
+       grep -q '^debug: FAIL thumb_ranges$' "$FIX/guest-thumb-ranges-no-ranges.txt" &&
+       grep -q '^guest: EXIT ExitProcess$' "$FIX/guest-thumb-ranges-no-ranges.txt" &&
+       ! grep -q 'PASS\|STOP' "$FIX/guest-thumb-ranges-no-ranges.txt"; then
+      echo "ok:   without a title row the range words are rewritten and counted"
+    else
+      echo "FAIL: guest patch without title ranges (exit $g5):"; cat "$FIX/guest-thumb-ranges-no-ranges.txt"; fail=1
     fi
     # The C tests (tests/guest/guest_test.h). Each must end with PASS("<name>"), print no
     # FAIL and reach no STOP.
