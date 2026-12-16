@@ -8,7 +8,8 @@ questions during this session.
    printed it in this session.
 5. End in exactly one of three ways:
    - the work is done and checked: push the branch and open a pull request
-     with `gh pr create`; its body has three parts: Change, Evidence, Risk;
+     with `gh pr create`; its body starts with `Closes #<ticket number>` for
+     the ticket below, then has three parts: Change, Evidence, Risk;
    - you tried three times and it does not work: label the ticket `blocked`
      and comment what you tried and what you measured;
    - a decision or a fact is missing: label the ticket `needs-human` and
