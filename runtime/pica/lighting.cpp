@@ -263,9 +263,9 @@ uint32_t lighting_setup(const Gpu& g, bool primary, bool secondary, float ambien
     }
     d[3] = 1.0f;
     if (secondary) {
-      // LIGHTi_CONFIG bits 2, 3: "Use geometric factor 0", "... 1" (saved 3dbrew
-      // GPUREG_LIGHTi_CONFIG), selecting whether the geometric factor multiplies specular0 and
-      // specular1.
+      // LIGHTi_CONFIG bits 2, 3: "Use geometric factor 0", "... 1" (3dbrew GPUREG_LIGHTi_CONFIG).
+      // The page does not say what they scale; specular0 and specular1 are part of the
+      // ASSUMPTION on the specular terms at lighting_colours().
       spec[2 * used][3] = (cfg & 4u) != 0 ? 1.0f : 0.0f;
       spec[2 * used + 1][3] = (cfg & 8u) != 0 ? 1.0f : 0.0f;
       if ((cfg & 0xCu) != 0) shape |= kLitGeometric;
