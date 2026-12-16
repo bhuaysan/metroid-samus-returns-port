@@ -112,8 +112,8 @@ int main() {
   CHECK(bytes(c) == before);
 
   // The other checks of load_state (pica.h): each byte found as the one byte that differs from
-  // `from` to `to` in the way named, then set to what no list leaves; each is refused, nothing
-  // changed. ('s falsification: dropping any one of these checks left t_state passing.)
+  // `from` to `to` in the way named, then set to what no list leaves; each corrupt input is
+  // refused and changes nothing.
   const auto one = [](const std::vector<uint8_t>& from, const std::vector<uint8_t>& to, uint8_t was,
                       uint8_t now) {
     size_t where = 0, n = 0;

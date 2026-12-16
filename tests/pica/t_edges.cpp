@@ -63,9 +63,9 @@ int main() {
     }
   }
 
-  // / : the mode is read when 0x125 is written. A write made before gas
-  // mode is selected goes through; selecting the mode afterwards is not a stop; the next write
-  // to 0x125 is.
+  // The mode is read as it stands when 0x125 is written (runtime/pica/pica.cpp): a write made
+  // before gas mode is selected goes through; selecting the mode afterwards is not a stop; the
+  // next write to 0x125 is.
   pica::Gpu c;
   c.begin_frame(4);
   const uint32_t before[] = {0x6, hdr(0x125, 0xF, 0, false), 0x1, hdr(0x100, 0xF, 0, false)};

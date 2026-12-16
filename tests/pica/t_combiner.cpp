@@ -246,9 +246,9 @@ int main() {
     set(g, 0x080, 0x400);
     pica::Combiner c;
     CHECK(pica::combiner_config(g, &c) == 0x0C0);
-    // Falsify : only type 5 is "Disabled". Unit 0 on with type 6 or 7 (on no page) is
-    // read, not (0, 0, 0, 0), so that its unit is sampled and texunit_config() stops at
-    // TEXUNIT0_PARAM (0x083), as before.
+    // Only type 5 is "Disabled" (saved 3dbrew GPUREG_TEXUNITi_PARAM). Unit 0 on with type 6 or 7
+    // (on no page) is read, not (0, 0, 0, 0), so that its unit is sampled and
+    // texunit_config() stops at TEXUNIT0_PARAM (0x083).
     for (uint32_t type = 6; type <= 7; ++type) {
       pica::Gpu h;
       stage(h, 0, 0x0EE30EE3, 0, 0x00020002, kConst, 0);

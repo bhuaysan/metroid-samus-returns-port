@@ -41,10 +41,10 @@ uint32_t texunit_config(const Gpu& g, uint32_t n, TexUnit* t) {
     return texunit_reg(n, 1);
   // PARAM: only the filters, the ETC1 field, the wraps and the mipmap filter may be set.
   // The wraps are 3-bit fields; 6 and 7 are repeat on both sides of both axes, S and T each by
-  // its own field (the pages list 0-3 only). 1 (clamp to border) stops, and so do 4 and 5, whose
-  // low side repeats and high side clamps (to the edge, to the border colour), with their
-  // filtering at that edge unknown. ASSUMPTION: 6 and 7 are repeat; flips if a 3DS frame shows
-  // otherwise.
+  // its own field (the pages list 0-3 only). 1 (clamp to border) stops. ASSUMPTION: 4 and 5 have
+  // a repeating low side and a clamping high side (to the edge, to the border colour), with
+  // filtering at that edge unknown, and 6 and 7 are repeat; flips if a saved page or a 3DS frame
+  // shows otherwise.
   const auto wrap = [](uint32_t w) { return uint8_t(w >= 6 ? uint32_t(kWrapRepeat) : w); };
   t->wrap_t = wrap(param >> 8 & 7);
   t->wrap_s = wrap(param >> 12 & 7);

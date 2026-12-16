@@ -161,7 +161,7 @@ int main() {
         {0x092, 2048u << 16 | 256, 0x092},  // bit 27, beyond the width
         {0x092, 128u << 16 | 0x0900, 0x092},  // bit 11
         {0x093, 0x01002126, 0x093},  // wrap T clamp to border
-        {0x093, 0x01004226, 0x093},  // wrap S 4: low side repeat, high side edge (the note)
+        {0x093, 0x01004226, 0x093},  // wrap S 4: low side repeats, high side clamps to edge; stops
         {0x093, 0x01002526, 0x093},  // wrap T 5: low side repeat, high side border
         {0x093, 0x01005226, 0x093},  // wrap S 5
         {0x093, 0x01002426, 0x093},  // wrap T 4
