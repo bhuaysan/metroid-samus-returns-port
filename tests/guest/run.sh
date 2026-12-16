@@ -80,6 +80,30 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
         echo "FAIL: guest test $short (exit $grc):"; grep -v '^svc ' "$FIX/guest-$tname.txt" | tail -8; fail=1
       fi
     done
+    # s_<name>.c: a program that must be STOPPED - it asks for something that has no
+    # implementation, and the only correct answer is exit 3 with a STOP line, before any PASS.
+    rm -f "$FIX"/guest-s_*.rc
+    for src in tests/guest/s_*.c; do
+      [ -e "$src" ] || continue
+      tname=$(basename "$src" .c)
+      sh tests/guest/run-one.sh "$tname" || { echo "FAIL: tests/guest/run-one.sh failed for $tname"; fail=1; }
+      # The first line, "// expect-stop: <text>", names the reason: <text> must be on the STOP line.
+      want=$(sed -n '1s|^// expect-stop: ||p' "$src")
+      if [ -z "$want" ]; then
+        echo "FAIL: $src has no first-line '// expect-stop: <text>' comment"; fail=1; continue
+      fi
+      grc=$(cat "$FIX/guest-$tname.rc" 2>/dev/null || echo missing)
+      stopline=$(grep -a '^guest: STOP ' "$FIX/guest-$tname.txt" | head -n 1)
+      if [ "$grc" -eq 3 ] && printf '%s\n' "$stopline" | grep -aqF -- "$want" &&
+         ! grep -q '^debug: PASS\|^debug: FAIL' "$FIX/guest-$tname.txt"; then
+        echo "ok:   guest program $tname is stopped as it must be"
+      else
+        echo "FAIL: $tname was not stopped for the reason it names (exit $grc):"
+        echo "      expected a STOP line containing: $want"
+        echo "      actual STOP line:                ${stopline:-<none>}"
+        grep -v '^svc ' "$FIX/guest-$tname.txt" | tail -5; fail=1
+      fi
+    done
   else
     echo "FAIL: guest loader or its synthetic programs do not build:"; cat "$FIX/guest-build.txt"; fail=1
   fi

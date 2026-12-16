@@ -2,6 +2,7 @@
 # Build the synthetic guest programs in this directory as ARMv6K ELF images.
 #   *.s  (smoke, stop, smoke-nostack, thumb_ranges) hand-written assembly, one program each
 #   t_*.c                C tests on guest_test.h; each must print "PASS <name>"
+#   s_*.c                C programs the loader must STOP (exit 3) before they can pass
 # Usage: sh tests/guest/build.sh <out-dir>
 set -eu
 OUT=$(mkdir -p "${1:?usage: build.sh <out-dir>}" && cd "$1" && pwd)
@@ -26,7 +27,7 @@ $CC $TARGET -nostdlib -static -fuse-ld=lld -Wl,-Ttext=0x100000,-n,--build-id=non
 # -N puts code and data into one segment at 0x110000: a C program has data, and the
 # loader accepts only page-aligned segments.
 export CC TARGET LINK OUT
-for src in t_*.c; do
+for src in t_*.c s_*.c; do
   [ -e "$src" ] || continue
   printf '%s\n' "$src"
 done | xargs -P "$(nproc)" -n 1 sh -c '
