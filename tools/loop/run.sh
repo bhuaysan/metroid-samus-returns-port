@@ -1,19 +1,25 @@
 #!/bin/sh
-# The outer loop: one ticket, one fresh Pi session in a sandbox, one clone, one branch.
+# The outer loop: one ticket, one branch, and fresh Pi sessions in a sandbox: one does the work,
+# one reviews it, and up to MAX_REWORK more repair what the review found.
 # tools/loop/README.md says what is built and what is not.
 #
-# The session has no GitHub access. It commits and leaves its outcome in files; this driver
-# tests the commits on a fresh clone, checks what would become public, pushes, opens the pull
-# request and sets the labels. Whatever the session leaves behind is data, not trusted code:
+# A session has no GitHub access. It commits and leaves its outcome in files; this driver
+# tests the commits on a fresh clone, checks what would become public, has them reviewed, pushes,
+# opens the pull request, sets the labels and, with MERGE=1, merges. Whatever the session leaves behind is data, not trusted code:
 # the driver runs no git command and no script in the session's clone outside the sandbox.
 #
 # Settings (environment):
 #   DRY_RUN=1                 print the plan for the next ticket and stop (default)
 #   MAX_TICKETS=10            tickets per call
-#   MAX_BLOCKED_IN_A_ROW=5    stop after this many tickets in a row without a pull request
-#   SESSION_TIMEOUT=3600      seconds one Pi session may take
+#   MAX_BLOCKED_IN_A_ROW=5    stop after this many tickets in a row without a passed review
+#   MERGE=0                   1: merge what passed the review and touches no protected path
+#   MAX_REWORK=2              repair sessions per ticket
+#   REVIEW_PASSES=2           reviewers that must pass the same commits, each without the other's word
+#   SESSION_TIMEOUT=3600      seconds one working session may take
+#   REVIEW_TIMEOUT=1800       seconds one review may take
 #   CHECK_TIMEOUT=1800        seconds the driver's own preflight may take
 #   PI_ARGS=                  more options for Pi, for example --thinking high
+#   REVIEW_ARGS=$PI_ARGS      the same for the reviewer, for example another --model
 #   BASE=origin/main          the remote branch tickets start from
 #   IMPORT=build/import       the imported game image (build/romtool import <dump> --out build/import)
 #   OKARINA=~/Projekte/Okarina-RGDS   the reference checkout; empty: none
@@ -26,13 +32,18 @@ MAX_TICKETS=${MAX_TICKETS:-10}
 MAX_BLOCKED_IN_A_ROW=${MAX_BLOCKED_IN_A_ROW:-5}
 SESSION_TIMEOUT=${SESSION_TIMEOUT:-3600}
 CHECK_TIMEOUT=${CHECK_TIMEOUT:-1800}
+MERGE=${MERGE:-0}
+MAX_REWORK=${MAX_REWORK:-2}
+REVIEW_PASSES=${REVIEW_PASSES:-2}
+REVIEW_TIMEOUT=${REVIEW_TIMEOUT:-1800}
 PI_ARGS=${PI_ARGS:-}
+REVIEW_ARGS=${REVIEW_ARGS-$PI_ARGS}
 BASE=${BASE:-origin/main}
 
 ROOT=$(git rev-parse --show-toplevel)
 RUNS="$ROOT/runs"
 TREES="$(dirname "$ROOT")/worktrees"
-PROMPT="$ROOT/tools/loop/prompt.md"
+TEXTS="$ROOT/tools/loop"
 IMPORT=${IMPORT:-$ROOT/build/import}
 OKARINA=${OKARINA-$HOME/Projekte/Okarina-RGDS}
 OKARINA_COMMIT=${OKARINA_COMMIT:-6fb560d253cab814765f3bec71058ef5c8ed8950}
@@ -45,7 +56,8 @@ die() { printf 'loop: STOP %s\n' "$*" >&2; exit 1; }
 for tool in git gh timeout jq gzip python3 flock; do
   command -v "$tool" >/dev/null 2>&1 || die "missing program: $tool"
 done
-for file in "$PROMPT" "$SANDBOX" "$ROOT/tools/loop/release.sh" "$ROOT/tools/loop/publish-check.py"; do
+case "$MERGE" in 0|1) ;; *) die "MERGE is 0 or 1, not '$MERGE'" ;; esac
+for file in "$TEXTS/prompt.md" "$TEXTS/review.md" "$TEXTS/rework.md" "$TEXTS/review-hints.sh" "$SANDBOX" "$ROOT/tools/loop/release.sh" "$ROOT/tools/loop/publish-check.py"; do
   [ -f "$file" ] || die "missing file: $file"
 done
 
@@ -95,12 +107,15 @@ copy_pages() {
   done
 }
 
-# take <file name> <most bytes>: a file the session left in /out, if it is a plain file. A link
-# would point at a file of this machine, and its text would be published.
+# take <file name> <most bytes>: a file the last session left in /out, if it is a plain file. A
+# link would point at a file of this machine, and its text would be published.
 take() {
-  [ -f "$run/out/$1" ] && [ ! -L "$run/out/$1" ] || return 0
-  head -c "$2" "$run/out/$1"
+  [ -f "$out/$1" ] && [ ! -L "$out/$1" ] || return 0
+  head -c "$2" "$out/$1"
 }
+
+# word <file name>: the first line of such a file, without blanks.
+word() { take "$1" 100 | head -n 1 | tr -d ' \r\t'; }
 
 # sandboxed <seconds> <tree> [sandbox options...] -- <command...>
 # The lock (9) stays here. --foreground: ^C at the terminal reaches the sandbox too.
@@ -121,58 +136,232 @@ with_sources() {
 publishable() {
   last=$1; shift
   { git log -p -m --no-ext-diff --no-textconv --format='%H%n%an%n%B' "$base..$last"; cat "$@"; } |
-    python3 -I "$ROOT/tools/loop/publish-check.py" "$IMPORT/code.elf" >"$run/publish.log" 2>&1
+    python3 -I "$TEXTS/publish-check.py" "$IMPORT/code.elf" >"$here/publish.log" 2>&1
 }
 
-# publish: from the session's files to an open pull request. Sets `pr`, or `why` (and `label`).
-publish() {
+# new_tree <name> <ref>: the ticket's next clone, $tree, with every page a session saved so far.
+new_tree() {
+  tree="$TREES/$id/$1"
+  fresh_clone "$tree" "$2" "$branch" >"$run/clone-$1.log" 2>&1 ||
+    die "the clone failed, see $run/clone-$1.log"
+  copy_pages "$ROOT" "$tree"
+  for other in "$TREES/$id"/*/; do
+    [ "$other" = "$tree/" ] || copy_pages "${other%/}" "$tree"
+  done
+}
+
+# session <kind> <seconds> <Pi options>: one Pi session in $tree with the prompt in
+# $run/prompt.txt. Its files are in $here = runs/<run>/<n>-<kind>, what it wrote to /out in $out. Sets
+# `status` and `seconds` and adds its usage to the ticket's.
+session() {
+  sessions=$((sessions + 1))
+  here="$run/$sessions-$1" out="$run/$sessions-$1/out"
+  mkdir -p "$out"
+  mv "$run/prompt.txt" "$here/prompt.txt"
+  start=$(date +%s)
+  status=0
+  # The options are split into words on purpose.
+  # shellcheck disable=SC2086
+  with_sources "$2" "$tree" --net --out "$out" -- \
+    pi --no-extensions --no-mcp --no-skills --no-prompt-templates --no-approve --no-session \
+    $3 --mode json -p "$(cat "$here/prompt.txt")" \
+    >"$here/events.jsonl" 2>"$here/stderr.log" || status=$?
+  seconds=$(( $(date +%s) - start ))
+
+  # Only the authoritative message_end events count; turn_end and agent_end repeat them.
+  usage=$(jq -Rnr '
+    [inputs | fromjson? | objects
+      | select(.type == "message_end" and .message.role == "assistant")]
+    | [
+        length,
+        (map(.message.usage.input // 0) | add // 0),
+        (map(.message.usage.output // 0) | add // 0),
+        (map(.message.usage.cacheRead // .message.usage.cache_read // 0) | add // 0),
+        (map((.message.usage.cost? // 0)
+          | if type == "object" then (.total // 0) else . end) | add // 0)
+      ]
+    | "\(.[0]) \(.[1]) \(.[2]) \(.[3]) \(.[4])"
+  ' "$here/events.jsonl")
+  printf '%s %s %s %s\n' "$sessions-$1" "$seconds" "$status" "$usage" >>"$run/sessions.txt"
+  gzip -f "$here/events.jsonl"
+  say "ticket #$number: $sessions-$1 took $seconds s"
+}
+
+# accept: take over the commits the last session left in $tree, if they may become public and are
+# green. Then $tested points at them, and title and text of the pull request are the session's.
+# Otherwise it returns 1, `why` says what is wrong and `label` whose turn it is.
+accept() {
   label=blocked
   # The commits leave the sandbox as a bundle: no git of this driver reads the session's clone.
-  if ! sandboxed "$CHECK_TIMEOUT" "$tree" --out "$run/out" -- \
-      git bundle create -q /out/branch.bundle "refs/heads/$branch" "^$base" >"$run/bundle.log" 2>&1 ||
-     [ ! -f "$run/out/branch.bundle" ] || [ -L "$run/out/branch.bundle" ]; then
-    why="The session reported a pull request but left no commits on its branch."; return 0
+  if ! sandboxed "$CHECK_TIMEOUT" "$tree" --out "$out" -- \
+      git bundle create -q /out/branch.bundle "refs/heads/$branch" "^$base" >"$here/bundle.log" 2>&1 ||
+     [ ! -f "$out/branch.bundle" ] || [ -L "$out/branch.bundle" ]; then
+    why="The session reported a pull request but left no commits on its branch."; return 1
   fi
-  if ! git -c fetch.fsckObjects=true fetch -q --no-tags "$run/out/branch.bundle" \
-      "+refs/heads/$branch:$ref" >>"$run/bundle.log" 2>&1; then
-    why="The session's commits could not be read."; return 0
+  if ! git -c fetch.fsckObjects=true fetch -q --no-tags "$out/branch.bundle" \
+      "+refs/heads/$branch:$new" >>"$here/bundle.log" 2>&1; then
+    why="The session's commits could not be read."; return 1
   fi
 
-  title_line=$(take title 200 | head -n 1 | tr -d '\r\t')
-  [ -n "$title_line" ] || title_line=$title
-  { printf 'Closes #%s\n\n' "$number"; take body.md 60000
-    printf '\n\n**Driver**\n- `sh tools/preflight.sh` passed on a fresh clone of `%s`, in the sandbox without a network.\n' \
-      "$(git rev-parse --short "$ref")"; } >"$run/pr-body.md"
-  printf '%s\n' "$title_line" >"$run/pr-title.txt"
-
-  if ! publishable "$ref" "$run/pr-title.txt" "$run/pr-body.md"; then
+  { take title 200 | head -n 1 | tr -d '\r\t' | grep . || printf '%s\n' "$title"; } >"$here/title.txt"
+  take body.md 60000 >"$here/body.md"
+  if ! publishable "$new" "$here/title.txt" "$here/body.md"; then
     label=needs-human
     why="The driver did not push: its check of what would become public stopped. The maintainer finds the reason in the run's publish.log."
-    return 0
+    return 1
   fi
 
-  fresh_clone "$TREES/$id/check" "$ref" "$branch" >"$run/check-clone.log" 2>&1 ||
-    die "the clone for the check failed, see $run/check-clone.log"
-  copy_pages "$ROOT" "$TREES/$id/check"
-  copy_pages "$tree" "$TREES/$id/check"
+  new_tree "check-$sessions" "$new"
   check_status=0
-  with_sources "$CHECK_TIMEOUT" "$TREES/$id/check" -- sh tools/preflight.sh >"$run/preflight.log" 2>&1 ||
+  with_sources "$CHECK_TIMEOUT" "$tree" -- sh tools/preflight.sh >"$here/preflight.log" 2>&1 ||
     check_status=$?
   # The whole line: "PREFLIGHT: PASS (skipped: ...)" is not green.
-  if [ "$check_status" -ne 0 ] || [ "$(tail -n 1 "$run/preflight.log")" != "PREFLIGHT: PASS" ]; then
-    why="The session reported a pull request, but \`sh tools/preflight.sh\` is not green on a fresh clone of its commits (exit $check_status). Nothing was pushed."
-    return 0
+  if [ "$check_status" -ne 0 ] || [ "$(tail -n 1 "$here/preflight.log")" != "PREFLIGHT: PASS" ]; then
+    why="The session reported a pull request, but \`sh tools/preflight.sh\` is not green on a fresh clone of its commits (exit $check_status). Nothing of it was pushed."
+    return 1
+  fi
+  # Called where `set -e` does not act, so each step says so itself.
+  git update-ref "$tested" "$new" && cp "$here/title.txt" "$run/pr-title.txt" &&
+    cp "$here/body.md" "$run/pr-text.md" || die "cannot keep the tested commits of $here"
+}
+
+# ticket_and_text: what a reviewer and a repairing session are told besides their instructions.
+ticket_and_text() {
+  cat "$run/ticket.md"
+  printf '\n# The pull request\n\n%s\n\n' "$(cat "$run/pr-title.txt")"
+  cat "$run/pr-text.md"
+}
+
+# review: review $tested, and have it repaired while the verdict is `fix` and rounds are left.
+# Sets `verdict` to pass or human. Anything that is not a clear verdict counts as human, and a
+# pass counts only when REVIEW_PASSES reviewers in a row give it: of two sessions on the same
+# commits (#35, before its rework) one found the fault and one passed it.
+# $run/review.md collects what becomes the comment on the pull request, $run/faults.md the points
+# of earlier rounds. A reviewer is not told that another one passed the commits.
+review() {
+  verdict="" rounds=0 reviews=0 passes=0
+  : >"$run/review.md"
+  : >"$run/faults.md"
+  while :; do
+    reviews=$((reviews + 1))
+    new_tree "review-$reviews" "$tested"
+    { cat "$TEXTS/review.md"; ticket_and_text
+      if [ -s "$run/faults.md" ]; then
+        printf '\n# The faults found before\n\nCheck that each point is repaired, or that the text of the pull request refutes it.\n\n'
+        cat "$run/faults.md"
+      fi
+      printf '\n# Lines to settle\n'
+      sh "$TEXTS/review-hints.sh" "$base" "$tested"; } >"$run/prompt.txt"
+    session review "$REVIEW_TIMEOUT" "$REVIEW_ARGS"
+    verdict=$(word verdict)
+    take review.md 30000 >"$here/review.md"
+    case "$verdict" in
+      pass|fix|human)
+        [ -s "$here/review.md" ] || { verdict=human; echo "The reviewer gave no reason." >"$here/review.md"; } ;;
+      *) verdict=human; echo "The reviewer ended without a verdict (exit $status, $seconds s)." >"$here/review.md" ;;
+    esac
+    verdicts="$verdicts${verdicts:+,}$verdict"
+    { printf '### Review %s: %s\n\n' "$reviews" "$verdict"; cat "$here/review.md"; echo; } >"$here/entry.md"
+    cat "$here/entry.md" >>"$run/review.md"
+    if [ "$verdict" = pass ]; then
+      passes=$((passes + 1))
+      [ "$passes" -lt "$REVIEW_PASSES" ] || return 0
+      continue
+    fi
+    [ "$verdict" = fix ] || return 0
+    cat "$here/entry.md" >>"$run/faults.md"
+    passes=0
+
+    if [ "$rounds" -ge "$MAX_REWORK" ]; then
+      verdict=human
+      printf 'Faults are left after %s repair sessions; the maintainer decides.\n' "$rounds" >>"$run/review.md"
+      return 0
+    fi
+    rounds=$((rounds + 1))
+    new_tree "rework-$rounds" "$tested"
+    { cat "$TEXTS/rework.md"; ticket_and_text
+      printf '\n# The last review\n\n'; cat "$here/review.md"; } >"$run/prompt.txt"
+    session rework "$SESSION_TIMEOUT" "$PI_ARGS"
+    case "$(word outcome)" in
+      pr) why=""; accept || true ;;
+      blocked|needs-human) why="$(take body.md 30000)"; [ -n "$why" ] || why="It gave no reason." ;;
+      *) why="It ended without an outcome (exit $status, $seconds s)." ;;
+    esac
+    if [ -n "$why" ]; then
+      # What was tested before stays; the maintainer gets it with the open points.
+      verdict=human
+      printf '### Repair %s did not succeed\n\n%s\n' "$rounds" "$why" >>"$run/review.md"
+      return 0
+    fi
+  done
+}
+
+# protected: the changed files that always need the maintainer, one per line: the rules, the
+# allow-list, the loop, the gate and its tests, and every test file that disappears.
+protected() {
+  git diff --no-renames --name-only "$base" "$tested" | while IFS= read -r file; do
+    case "$file" in
+      *AGENTS.md|*AGENTS.override.md|*CLAUDE.md|.pi/*|.agents/*|.github/*|.gitignore|.gitattributes|\
+      docs/reference/ALLOWED-HOSTS|tools/loop/*|tools/preflight.sh|tools/guard-repo.sh|\
+      tools/install-hooks.sh|tools/test-areas.sh|tools/fetch-reference.sh|\
+      tests/run.sh|tests/lib.sh|tests/tools/*) printf '%s\n' "$file" ;;
+    esac
+  done
+  git diff --no-renames --diff-filter=D --name-only "$base" "$tested" -- tests |
+    sed 's/$/ (deleted)/'
+}
+
+# publish: push $tested, open the pull request, post the review and, when everything allows it,
+# merge. Sets `pr`, `merged` and, when it is the maintainer's turn, label=needs-human.
+publish() {
+  sha=$(git rev-parse "$tested")
+  guarded=$(protected)
+  { printf 'Closes #%s\n\n' "$number"; cat "$run/pr-text.md"
+    printf '\n\n**Driver**\n- `sh tools/preflight.sh` passed on a fresh clone of `%s`, in the sandbox without a network.\n' \
+      "$(git rev-parse --short "$sha")"; } >"$run/pr-body.md"
+  if ! publishable "$base" "$run/review.md"; then
+    mv "$run/review.md" "$run/review-unpublished.md"
+    verdict=human
+    echo "The review stays unpublished: the check of what would become public stopped. The maintainer finds it in the run's review-unpublished.md." >"$run/review.md"
   fi
 
   # --no-verify: the pre-push hook would test the files of this checkout, outside the sandbox.
-  # The commits that go out were tested above.
-  git push -q --no-verify origin "$ref:refs/heads/$branch" >"$run/push.log" 2>&1 ||
+  # The commits that go out were tested in accept().
+  git push -q --no-verify origin "$tested:refs/heads/$branch" >"$run/push.log" 2>&1 ||
     die "git push failed, see $run/push.log"
-  gh pr create --head "$branch" --base "${BASE#origin/}" --title "$title_line" \
+  gh pr create --head "$branch" --base "${BASE#origin/}" --title "$(cat "$run/pr-title.txt")" \
     --body-file "$run/pr-body.md" >"$run/pr.log" 2>&1 || die "gh pr create failed, see $run/pr.log"
   pr=$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // empty')
   [ -n "$pr" ] || die "no open pull request for $branch after gh pr create"
-  copy_pages "$tree" "$ROOT"
+
+  # Who merges. Every way that is not a clear yes leaves the merge to the maintainer.
+  git fetch origin >>"$run/fetch.log" 2>&1 || die "git fetch origin failed, see $run/fetch.log"
+  label=""
+  if [ "$verdict" != pass ]; then label=needs-human note="The maintainer decides."
+  elif [ -n "$guarded" ]; then label=needs-human note="The maintainer merges: protected files changed."
+  elif [ "$MERGE" != 1 ]; then note="The maintainer merges: the loop's merge switch is off."
+  elif [ "$(git rev-parse "refs/remotes/$BASE")" != "$base" ]; then
+    label=needs-human note="The maintainer merges: $BASE moved since the tests ran."
+  else note="The driver merges."
+  fi
+  { printf '## Review by the loop: %s\n\n' "$verdict"; cat "$run/review.md"
+    [ -z "$guarded" ] || { printf '\nProtected files:\n'; printf '%s\n' "$guarded" | sed 's/.*/- `&`/'; }
+    printf '\n**%s**\n' "$note"; } >"$run/review-comment.md"
+  gh pr comment "$pr" --body-file "$run/review-comment.md" >/dev/null || die "gh pr comment failed"
+  [ "$note" = "The driver merges." ] || return 0
+
+  # GitHub may still be working out whether a new pull request can be merged.
+  try=1
+  until gh pr merge "$pr" --squash --match-head-commit "$sha" >>"$run/merge.log" 2>&1; do
+    if [ "$try" -ge 4 ]; then
+      label=needs-human
+      echo "The merge failed; the maintainer merges." >"$run/merge-comment.md"
+      gh pr comment "$pr" --body-file "$run/merge-comment.md" >/dev/null
+      return 0
+    fi
+    try=$((try + 1)); sleep "${MERGE_WAIT:-10}"
+  done
+  merged=yes
 }
 
 # A driver that stops in the middle of a ticket gives it back.
@@ -217,69 +406,41 @@ while [ "$done_count" -lt "$MAX_TICKETS" ]; do
     sleep 1; id="$(date +%Y%m%d-%H%M%S)-$number"
   done
   run="$RUNS/$id"
-  tree="$TREES/$id/work"
-  ref="refs/loop/$id"
+  new="refs/loop/$id/new" tested="refs/loop/$id/tested"
 
   if [ "$DRY_RUN" != 0 ]; then
     say "ticket #$number: $title"
-    say "branch $(branch_name "$number" "$title"), clone $tree, log $run"
+    say "branch $(branch_name "$number" "$title"), clones $TREES/$id, log $run"
     say "dry run: nothing started (DRY_RUN=0 starts it)"
     break
   fi
 
-  mkdir -p "$run/out" "$TREES/$id"
+  mkdir -p "$run" "$TREES/$id"
   git fetch --prune origin >"$run/fetch.log" 2>&1 ||
     die "git fetch origin failed, see $run/fetch.log"
   branch=$(branch_name "$number" "$title")
   base=$(git rev-parse "refs/remotes/$BASE")
   say "ticket #$number: $title"
-  say "branch $branch, clone $tree, log $run"
+  say "branch $branch, clones $TREES/$id, log $run"
 
   active=$number
   gh issue edit "$number" --add-label in-progress --remove-label ready >/dev/null
-  fresh_clone "$tree" "refs/remotes/$BASE" "$branch" >"$run/clone.log" 2>&1 ||
-    die "the clone failed, see $run/clone.log"
-  copy_pages "$ROOT" "$tree"
 
   # The ticket's text and the owner's comments; a comment by anyone else is left out.
-  { cat "$PROMPT"; printf '# Ticket #%s: %s\n\n' "$number" "$title"
+  { printf '# Ticket #%s: %s\n\n' "$number" "$title"
     gh issue view "$number" --json body,comments |
       jq -r --arg owner "$OWNER" '.body, (.comments[]? | select(.author.login == $owner) | "\n## Comment\n\n" + .body)'
-  } >"$run/prompt.txt"
+  } >"$run/ticket.md"
 
-  start=$(date +%s)
-  status=0
-  # PI_ARGS is split into words on purpose.
-  # shellcheck disable=SC2086
-  with_sources "$SESSION_TIMEOUT" "$tree" --net --out "$run/out" -- \
-    pi --no-extensions --no-mcp --no-skills --no-prompt-templates --no-approve --no-session \
-    $PI_ARGS --mode json -p "$(cat "$run/prompt.txt")" \
-    >"$run/events.jsonl" 2>"$run/stderr.log" || status=$?
-  seconds=$(( $(date +%s) - start ))
-
-  # Only the authoritative message_end events count; turn_end and agent_end repeat them.
-  usage=$(jq -Rnr '
-    [inputs | fromjson? | objects
-      | select(.type == "message_end" and .message.role == "assistant")]
-    | [
-        length,
-        (map(.message.usage.input // 0) | add // 0),
-        (map(.message.usage.output // 0) | add // 0),
-        (map(.message.usage.cacheRead // .message.usage.cache_read // 0) | add // 0),
-        (map((.message.usage.cost? // 0)
-          | if type == "object" then (.total // 0) else . end) | add // 0)
-      ]
-    | "\(.[0]) \(.[1]) \(.[2]) \(.[3]) \(.[4])"
-  ' "$run/events.jsonl")
-  read -r turns input_tokens output_tokens cache_read_tokens cost <<EOF
-$usage
-EOF
-
-  pr="" why="" label=""
-  case "$(take outcome 100 | head -n 1 | tr -d ' \r\t')" in
-    pr) publish ;;
+  sessions=0 verdicts="" verdict=none rounds=0 pr="" merged=no why="" label="" guarded=""
+  : >"$run/sessions.txt"
+  new_tree work "refs/remotes/$BASE"
+  cat "$TEXTS/prompt.md" "$run/ticket.md" >"$run/prompt.txt"
+  session work "$SESSION_TIMEOUT" "$PI_ARGS"
+  case "$(word outcome)" in
+    pr) if accept; then review; publish; fi ;;
     needs-human|blocked)
-      label=$(take outcome 100 | head -n 1 | tr -d ' \r\t')
+      label=$(word outcome)
       take body.md 60000 >"$run/comment.md"
       if [ ! -s "$run/comment.md" ]; then why="The session ended as $label without a reason."
       elif ! publishable "$base" "$run/comment.md"; then
@@ -292,28 +453,37 @@ EOF
 
   if [ -n "$pr" ]; then
     outcome="pr #$pr"
-    blocked_row=0
     # The clones hold a build each; the commits are pushed.
+    for other in "$TREES/$id"/*/; do copy_pages "${other%/}" "$ROOT"; done
     rm -rf "${TREES:?}/$id"
-    git update-ref -d "$ref"
+    if [ "$merged" = yes ]; then gh issue edit "$number" --remove-label in-progress >/dev/null
+    elif [ -n "$label" ]; then
+      gh issue edit "$number" --add-label "$label" --remove-label in-progress >/dev/null
+    fi
+    git for-each-ref --format='delete %(refname)' "refs/loop/$id/" | git update-ref --stdin
   else
     outcome=$label
     [ -z "$why" ] || printf '%s\n' "$why" >"$run/comment.md"
     gh issue comment "$number" --body-file "$run/comment.md" >/dev/null
     gh issue edit "$number" --add-label "$label" --remove-label in-progress >/dev/null
-    blocked_row=$((blocked_row + 1))
   fi
   active=""
+  if [ "$verdict" = pass ]; then blocked_row=0; else blocked_row=$((blocked_row + 1)); fi
 
-  printf 'ticket %s\nbranch %s\nseconds %s\nexit %s\noutcome %s\nturns %s\ninput_tokens %s\noutput_tokens %s\ncache_read_tokens %s\ncost %s\n' \
-    "$number" "$branch" "$seconds" "$status" "$outcome" \
-    "$turns" "$input_tokens" "$output_tokens" "$cache_read_tokens" "$cost" >"$run/summary.txt"
-  gzip -f "$run/events.jsonl"
-  say "ticket #$number: $outcome after $seconds s"
+  # sessions.txt: <n>-<kind> <seconds> <exit> <turns> <input> <output> <cache read> <cost>
+  { printf 'ticket %s\nbranch %s\noutcome %s\nverdict %s\nverdicts %s\nrework %s\nprotected %s\nmerged %s\n' \
+      "$number" "$branch" "$outcome" "$verdict" "${verdicts:-none}" "$rounds" \
+      "$([ -n "$guarded" ] && echo yes || echo no)" "$merged"
+    awk '{ s += $2; t += $4; i += $5; o += $6; c += $7; d += $8
+           line = line sprintf("session %s seconds %s exit %s turns %s cost %s\n", $1, $2, $3, $4, $8) }
+         END { printf "seconds %d\nturns %d\ninput_tokens %d\noutput_tokens %d\ncache_read_tokens %d\ncost %.6g\n%s", s, t, i, o, c, d, line }' \
+      "$run/sessions.txt"
+  } >"$run/summary.txt"
+  say "ticket #$number: $outcome, verdict $verdict, merged $merged"
 
   done_count=$((done_count + 1))
   if [ "$blocked_row" -ge "$MAX_BLOCKED_IN_A_ROW" ]; then
-    die "$blocked_row tickets in a row without a pull request"
+    die "$blocked_row tickets in a row without a passed review"
   fi
 done
 

@@ -1,0 +1,26 @@
+You are working alone on one ticket of this repository. Nobody answers
+questions during this session. Another session did the work on this branch; a
+reviewer found faults. You repair them.
+
+You are in a sandbox. There is no GitHub access and no other project here.
+The network reaches the hosts in `docs/reference/ALLOWED-HOSTS` only; use
+`tools/fetch-reference.sh`. The game image is in `build/import/`, read-only.
+Do not push, and do not change git hooks.
+
+1. Read `AGENTS.md`. Its rules bind you. Where it says to label a ticket or
+   to write on it, write the outcome files below instead.
+2. Read the ticket, the text of the pull request and the last review below,
+   and the change itself: `git diff origin/main...HEAD`.
+3. Repair every point of the last review, in small commits on the current
+   branch, and nothing else. When a point is wrong, do not change the code
+   for it: show in the text of the pull request why, with a command or a
+   source.
+4. Run the checks the ticket names, then `sh tools/preflight.sh`.
+5. End with files in `/out`:
+   - repaired and committed: `/out/outcome` holds `pr`, `/out/title` the
+     title and `/out/body.md` the complete new text of the pull request, in
+     three parts: Change, Evidence, Risk;
+   - not possible: `/out/outcome` holds `blocked` or `needs-human`, and
+     `/out/body.md` what you tried or what you need.
+   The files are in English and become public: no bytes from the game.
+
