@@ -1,6 +1,7 @@
 // svc 0x38 GetResourceLimit and 0x3A GetResourceLimitCurrentValues, and 0x35 GetProcessId.
-// The argument layouts are the 3dbrew SVC table (https://www.3dbrew.org/wiki/SVC, listed in
-// docs/reference/SOURCES.md).
+// The arguments and their order are those of 3dbrew "SVC" (https://www.3dbrew.org/wiki/SVC); the
+// registers follow from 3dbrew "Kernel ABI" (https://www.3dbrew.org/wiki/Kernel_ABI): inputs from
+// r0 on in that order, outputs in consecutive registers after the result in r0.
 #include "handles.h"
 
 #include "svc_handlers.h"

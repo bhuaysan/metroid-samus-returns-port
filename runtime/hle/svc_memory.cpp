@@ -93,7 +93,7 @@ const char* memory_state_made_check(const StateRange* r, uint32_t n, const State
 }
 
 // svc 0x01 ControlMemory. In: r0 operation, r1 addr0, r2 addr1, r3 size, r4 permissions.
-// Out: r0 result, r1 address.
+// Out: r0 result, r1 address (3dbrew "Kernel ABI", https://www.3dbrew.org/wiki/Kernel_ABI).
 void svc_control_memory(GuestCpu* cpu) {
   const uint32_t op = cpu->r[0];
   uint32_t addr = cpu->r[1];
@@ -168,7 +168,8 @@ void svc_control_memory(GuestCpu* cpu) {
 }
 
 // svc 0x1F MapMemoryBlock. In: r0 block handle, r1 address, r2 this process's permissions,
-// r3 the other process's permissions (3dbrew "SVC", https://www.3dbrew.org/wiki/SVC).
+// r3 the other process's permissions (3dbrew "SVC" and, for the registers, "Kernel ABI",
+// https://www.3dbrew.org/wiki/Kernel_ABI).
 // Out: r0 result. Each block says which permission it is mapped with (KObject::c); the memory is
 // anonymous, starts as zeros, and is mapped at the address the game names. The block keeps that
 // address so that its owner reaches the same memory. Every other shape of request stops.

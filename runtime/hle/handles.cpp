@@ -90,8 +90,8 @@ uint32_t handle_count(const KObject* object) {
   return n;
 }
 
-// svc 0x23 CloseHandle. In: r0 handle. Out: r0 result (3dbrew "SVC",
-// https://www.3dbrew.org/wiki/SVC). Thread objects need thread state, which this module does not
+// svc 0x23 CloseHandle. In: r0 handle. Out: r0 result (3dbrew "SVC" and, for the registers,
+// "Kernel ABI", https://www.3dbrew.org/wiki/Kernel_ABI). Thread objects need thread state, which this module does not
 // own yet: closing one stops by name rather than ending a thread by accident.
 void svc_close_handle(GuestCpu* cpu) {
   const uint32_t handle = cpu->r[0];
