@@ -33,9 +33,9 @@ foreach(src ${BOUNDARY_TESTS})
                         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/boundary")
 endforeach()
 
-# Optional guest target hook for the guest import ticket. Once tools/build-guest.sh and the
-# guest sources are present and an NDK compiler is found, build/guest/guest is part of ALL.
-# Without either one the target is simply absent, so the host-only build stays green.
+# Optional guest target. With tools/build-guest.sh and an NDK compiler present,
+# build/guest/guest is part of ALL; without either one the target is simply absent, so the
+# host-only build stays green.
 set(GUEST_NDK "$ENV{ANDROID_NDK}")
 if(NOT GUEST_NDK)
   set(GUEST_NDK "$ENV{HOME}/Tools/android-sdk/ndk/27.2.12479018")

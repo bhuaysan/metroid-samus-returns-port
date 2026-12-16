@@ -1,0 +1,91 @@
+#!/bin/sh
+# tests/guest: the guest process (runtime/guest, runtime/hle) on synthetic programs under
+# qemu-arm. Run by tests/run.sh, or alone: sh tests/guest/run.sh
+. "$(dirname "$0")/../lib.sh"
+
+GUEST_NDK=${ANDROID_NDK:-$HOME/Tools/android-sdk/ndk/27.2.12479018}
+if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
+   command -v qemu-arm >/dev/null 2>&1 && unshare -Urpf true 2>/dev/null; then
+  if sh tools/build-guest.sh "$FIX/guest" >"$FIX/guest-build.txt" 2>&1 &&
+     sh tests/guest/build.sh "$FIX/guest" >>"$FIX/guest-build.txt" 2>&1; then
+    echo "ok:   guest loader and its synthetic programs build"
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" >"$FIX/guest-smoke.txt" 2>&1; g1=$?
+    sh tools/run-guest.sh "$FIX/guest/stop.elf" 30 "$FIX/guest/guest" >"$FIX/guest-stop.txt" 2>&1; g2=$?
+    sh tools/run-guest.sh "$FIX/guest/smoke-nostack.elf" 30 "$FIX/guest/guest" >"$FIX/guest-nostack.txt" 2>&1; g3=$?
+    GUEST_TEST_THUMB_RANGES='0x00100048-0x00108d42,0x002fcee8-0x00308cde' \
+      sh tools/run-guest.sh "$FIX/guest/thumb_ranges.elf" 30 "$FIX/guest/guest" >"$FIX/guest-thumb-ranges.txt" 2>&1; g4=$?
+    sh tools/run-guest.sh "$FIX/guest/thumb_ranges.elf" 30 "$FIX/guest/guest" >"$FIX/guest-thumb-ranges-no-ranges.txt" 2>&1; g5=$?
+    set -e
+    # Every rewritten kind is counted, and the 0.5f literal is counted as left alone.
+    if [ "$g1" -eq 0 ] &&
+       grep -q '^guest: patch svc=7 tls=3 barrier=2 cond_svc_like=1 ' "$FIX/guest-smoke.txt" &&
+       [ "$(grep -c '^debug: smoke: cond$' "$FIX/guest-smoke.txt")" -eq 1 ] &&
+       grep -q '^debug: smoke: ok$' "$FIX/guest-smoke.txt" &&
+       grep -q '^guest: EXIT ExitProcess$' "$FIX/guest-smoke.txt" &&
+       ! grep -q 'FAIL' "$FIX/guest-smoke.txt"; then
+      echo "ok:   guest runs the synthetic program: every rewritten kind behaves like the original"
+    else
+      echo "FAIL: guest smoke run (exit $g1):"; cat "$FIX/guest-smoke.txt"; fail=1
+    fi
+    if [ "$g2" -eq 3 ] &&
+       grep -q '^guest: STOP unimplemented svc 0x02 QueryMemory at site 0x00110000$' "$FIX/guest-stop.txt" &&
+       ! grep -q 'EXIT' "$FIX/guest-stop.txt"; then
+      echo "ok:   guest stops at a service call with no handler and names it"
+    else
+      echo "FAIL: guest did not stop at the unimplemented call (exit $g2):"; cat "$FIX/guest-stop.txt"; fail=1
+    fi
+    if [ "$g3" -eq 2 ] && grep -q '^guest: FAIL load: no usable PT_GNU_STACK' "$FIX/guest-nostack.txt" &&
+       ! grep -q 'enter' "$FIX/guest-nostack.txt"; then
+      echo "ok:   guest refuses an image that does not state its stack size"
+    else
+      echo "FAIL: guest accepted an image with no stack size (exit $g3):"; cat "$FIX/guest-nostack.txt"; fail=1
+    fi
+    # Both Thumb-code ranges passed by the test keep every instruction-shaped word untouched
+    # and uncounted; the normal ARM rewrite kinds outside them are still rewritten and counted.
+    if [ "$g4" -eq 0 ] &&
+       grep -q '^guest: patch svc=2 tls=1 barrier=1 cond_svc_like=1 ' "$FIX/guest-thumb-ranges.txt" &&
+       grep -q '^debug: PASS thumb_ranges$' "$FIX/guest-thumb-ranges.txt" &&
+       grep -q '^guest: EXIT ExitProcess$' "$FIX/guest-thumb-ranges.txt" &&
+       ! grep -q 'FAIL\|STOP' "$FIX/guest-thumb-ranges.txt"; then
+      echo "ok:   the supplied Thumb-code ranges are left untouched and uncounted; normal ARM rewrites still work"
+    else
+      echo "FAIL: guest Thumb-range patch check (exit $g4):"; cat "$FIX/guest-thumb-ranges.txt"; fail=1
+    fi
+    # The same program without ranges: every word in both former ranges is scanned and the
+    # instruction-shaped ones are rewritten and counted (the program's range check now fails).
+    if [ "$g5" -eq 0 ] &&
+       grep -q '^guest: patch svc=10 tls=5 barrier=9 cond_svc_like=9 ' "$FIX/guest-thumb-ranges-no-ranges.txt" &&
+       grep -q '^debug: FAIL thumb_ranges$' "$FIX/guest-thumb-ranges-no-ranges.txt" &&
+       grep -q '^guest: EXIT ExitProcess$' "$FIX/guest-thumb-ranges-no-ranges.txt" &&
+       ! grep -q 'PASS\|STOP' "$FIX/guest-thumb-ranges-no-ranges.txt"; then
+      echo "ok:   without a title row the range words are rewritten and counted"
+    else
+      echo "FAIL: guest patch without title ranges (exit $g5):"; cat "$FIX/guest-thumb-ranges-no-ranges.txt"; fail=1
+    fi
+    # The C tests (tests/guest/guest_test.h). Each must end with PASS("<name>"), print no
+    # FAIL and reach no STOP.
+    rm -f "$FIX"/guest-t_*.rc
+    export FIX
+    for src in tests/guest/t_*.c; do
+      [ -e "$src" ] || continue
+      tname=$(basename "$src" .c)
+      sh tests/guest/run-one.sh "$tname" || { echo "FAIL: tests/guest/run-one.sh failed for $tname"; fail=1; }
+      short=${tname#t_}
+      grc=$(cat "$FIX/guest-$tname.rc" 2>/dev/null || echo missing)
+      if [ "$grc" -eq 0 ] && grep -q "^debug: PASS $short\$" "$FIX/guest-$tname.txt" &&
+         ! grep -q 'FAIL\|STOP' "$FIX/guest-$tname.txt"; then
+        echo "ok:   guest test $short"
+      else
+        echo "FAIL: guest test $short (exit $grc):"; grep -v '^svc ' "$FIX/guest-$tname.txt" | tail -8; fail=1
+      fi
+    done
+  else
+    echo "FAIL: guest loader or its synthetic programs do not build:"; cat "$FIX/guest-build.txt"; fail=1
+  fi
+else
+  echo "FAIL: guest loader checks need the NDK, qemu-arm and unshare"
+  fail=1
+fi
+
+area_done guest

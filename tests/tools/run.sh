@@ -149,15 +149,15 @@ ta_case "romtool tools" "tests/romtool/run.sh"
 ta_case "romtool tools" "romtool/src/romtool.cpp"
 ta_case "$ALLA" "CMakeLists.txt"
 ta_case "$ALLA" "README.md"
-# The boundary area exists now; the other runtime rules still fall back to all present areas.
+# The boundary and guest areas exist now; the pica rule still falls back to all present areas.
 ta_case "boundary tools" "runtime/shared/boundary.h"
 ta_case "boundary tools" "tests/boundary/run.sh"
 ta_case "boundary tools" "app/jni/input.h"
-ta_case "$ALLA" "runtime/guest/loader.cpp"
-ta_case "$ALLA" "runtime/hle/svc.cpp"
-ta_case "$ALLA" "tests/guest/run.sh"
-ta_case "$ALLA" "tools/build-guest.sh"
-ta_case "$ALLA" "tools/run-guest.sh"
+ta_case "guest tools" "runtime/guest/loader.cpp"
+ta_case "guest tools" "runtime/hle/svc.cpp"
+ta_case "guest tools" "tests/guest/run.sh"
+ta_case "guest tools" "tools/build-guest.sh"
+ta_case "guest tools" "tools/run-guest.sh"
 ta_case "$ALLA" "runtime/pica/draw.cpp"
 ta_case "$ALLA" "tests/pica/run.sh"
 ta_case "$ALLA" "tools/gen-pica-names.py"
@@ -169,7 +169,7 @@ fi
 # The same mapping with the remaining runtime areas in ALL (as their import tickets will add
 # them).
 FU=$FIX/test-areas-future; rm -rf "$FU"; mkdir -p "$FU/tools"
-sed 's/^ALL="romtool boundary tools"/ALL="romtool pica boundary guest tools"/' tools/test-areas.sh >"$FU/tools/test-areas.sh"
+sed 's/^ALL="romtool boundary guest tools"/ALL="romtool pica boundary guest tools"/' tools/test-areas.sh >"$FU/tools/test-areas.sh"
 taf() { printf '%s\n' "$@" | sh "$FU/tools/test-areas.sh"; }
 TAFA="romtool pica boundary guest tools"
 taf_ok=1
