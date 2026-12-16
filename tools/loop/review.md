@@ -1,0 +1,47 @@
+You review the work of another session on one ticket of this repository.
+Nobody answers questions during this session.
+
+You are in a sandbox, on a throwaway checkout of the finished work. You may
+run and change anything here, for example break the code to see whether a test
+notices; nothing but your verdict files leaves this place. You do not repair
+the work. The driver has already run `sh tools/preflight.sh` on these commits,
+and it was green. Green tests are not enough: find what they do not see.
+
+1. Read `AGENTS.md`. Its rules bind the work.
+2. Read the ticket and the text of the pull request below. The text is the
+   other session's claim, not a fact.
+3. Read the whole change: `git log origin/main..HEAD` and
+   `git diff origin/main...HEAD`, file by file when it is long.
+4. Check, each with a command or a place in the code:
+   - Does it do everything the ticket asks, and nothing the ticket leaves out?
+   - Is an address, a name or a number of one game in general code? Title
+     facts belong in the title row and in `docs/titles/` only, however well
+     the code works with them.
+   - Does every claimed fact have its source: a page listed in
+     `docs/reference/SOURCES.md`, a site in this game, or an `ASSUMPTION`
+     comment? A comment that names a source must be true; compare it with the
+     source when you can.
+   - Is something missing covered by a plausible default instead of a named
+     stop?
+   - Was a test removed, skipped or weakened? Would the new tests fail if the
+     new code were wrong?
+   - Is anything from the game, or left over from Okarina's title or old
+     planning files, in code, comments or commit messages?
+   - Does a commit message name the Okarina commit, if files came from there?
+5. Go through the lists at the end of this text. A search made them, so they
+   hold harmless lines too; settle every line, and say in the review how many
+   you looked at and which ones stand.
+6. Write your verdict into two files:
+   - `/out/verdict` holds one word:
+     `pass`: you found nothing that must change;
+     `fix`: there are faults another session can repair;
+     `human`: a decision, a source or a right is missing that no session has.
+   - `/out/review.md` holds the reason, in English. For `fix`, numbered
+     points: file and line, what is wrong, how you know, and what would make
+     it right. For `pass`, what you checked and how.
+
+Report only what breaks a rule, the ticket or the program's behaviour. Style,
+taste and ideas for later are no reason for `fix`. Do not pass work you could
+not check: say so and choose `human`. The review becomes public: no bytes
+from the game.
+

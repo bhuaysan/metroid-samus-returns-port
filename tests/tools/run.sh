@@ -441,19 +441,26 @@ fi
 # A commit hook exports a relative GIT_INDEX_FILE; the scratch clones must not inherit it.
 unset GIT_INDEX_FILE GIT_DIR GIT_WORK_TREE GIT_PREFIX
 LP=$FIX/loop; rm -rf "$LP"; mkdir -p "$LP/stub" "$LP/states" "$LP/repo/tools/loop" "$LP/import"
-cp tools/loop/run.sh tools/loop/release.sh tools/loop/prompt.md tools/loop/publish-check.py \
-  "$LP/repo/tools/loop/"
+cp tools/loop/run.sh tools/loop/release.sh tools/loop/prompt.md tools/loop/review.md \
+  tools/loop/rework.md tools/loop/review-hints.sh tools/loop/publish-check.py "$LP/repo/tools/loop/"
 REAL_GIT=$(command -v git)
 # The driver's own traffic with GitHub is `git fetch` and `git push`; its local fetches start
 # with an option (-C, -c) and run for real.
 cat >"$LP/stub/git" <<STUB
 #!/bin/sh
 case "\${1:-}" in
-  fetch|push) printf '%s\n' "\$*" >>"\${FAKE_LOG:?}/git"; exit 0 ;;
+  fetch) printf '%s\n' "\$*" >>"\${FAKE_LOG:?}/git"; exit 0 ;;
+  push) printf '%s\n' "\$*" >>"\${FAKE_LOG:?}/git"
+    for a in "\$@"; do :; done
+    "$REAL_GIT" log -1 --format=%s "\${a%%:*}" >"\$FAKE_LOG/pushed"
+    # FAKE_MOVE_MAIN: somebody else's merge arrives with the fetch after the push.
+    [ -z "\${FAKE_MOVE_MAIN:-}" ] || "$REAL_GIT" update-ref refs/remotes/origin/main HEAD
+    exit 0 ;;
 esac
 exec "$REAL_GIT" "\$@"
 STUB
-# The sandbox: a session is the script \$FAKE_SESSION, run in the clone with \$OUT for /out.
+# The sandbox: a session is a script, run in the clone with $OUT for /out. $FAKE_SESSION does
+# the work, $FAKE_REWORK repairs; review n gives word n of $FAKE_VERDICTS (default: pass).
 cat >"$LP/stub/sandbox.sh" <<'STUB'
 #!/bin/sh
 set -eu
@@ -466,10 +473,21 @@ shift
 export OUT
 cd "$tree"
 case "$1" in
-  pi) if [ -n "${FAKE_SESSION:-}" ]; then sh "$FAKE_SESSION"; fi
+  pi) case "$OUT" in
+        *-review/out)
+          echo x >>"$FAKE_LOG/reviews"
+          n=$(wc -l <"$FAKE_LOG/reviews")
+          v=$(echo "${FAKE_VERDICTS:-pass}" | cut -d ' ' -f "$n")
+          if [ -n "$v" ] && [ "$v" != silent ]; then echo "$v" >"$OUT/verdict"; echo "Reason $n" >"$OUT/review.md"; fi ;;
+        *-rework/out) sh "$FAKE_REWORK" ;;
+        *) if [ -n "${FAKE_SESSION:-}" ]; then sh "$FAKE_SESSION"; fi ;;
+      esac
       if [ -n "${FAKE_EVENTS:-}" ]; then cat "$FAKE_EVENTS"; fi ;;
   git) shift 5; exec git bundle create -q "$OUT/branch.bundle" "$@" ;;
-  sh) git log -1 --format=%s >>"$FAKE_LOG/preflight"; printf '%s\n' "${FAKE_PREFLIGHT:-PREFLIGHT: PASS}" ;;
+  sh) git log -1 --format=%s >>"$FAKE_LOG/preflight"
+      # FAKE_RED: the subject of the one commit that is not green.
+      [ "$(git log -1 --format=%s)" != "${FAKE_RED:-}" ] || { echo "PREFLIGHT: FAIL"; exit 1; }
+      printf '%s\n' "${FAKE_PREFLIGHT:-PREFLIGHT: PASS}" ;;
 esac
 STUB
 cat >"$LP/stub/gh" <<'STUB'
@@ -504,7 +522,8 @@ case "${1:-} ${2:-}" in
         fi ;;
       *) echo "fake gh: unexpected issue view: $*" >&2; exit 1 ;;
     esac ;;
-  "issue edit"|"issue comment"|"pr create") : ;;
+  "issue edit"|"issue comment"|"pr create"|"pr comment") : ;;
+  "pr merge") exit "${FAKE_MERGE_EXIT:-0}" ;;
   "pr list") echo 41 ;;
   *)
     echo "fake gh: unexpected: $*" >&2; exit 1 ;;
@@ -521,9 +540,12 @@ git -C "$LP/repo" add .
 git -C "$LP/repo" commit -q -m base
 LP_MAIN=$(git -C "$LP/repo" rev-parse HEAD)
 echo remote-base >"$LP/repo/remote-base.txt"
-git -C "$LP/repo" add remote-base.txt
+echo rules >"$LP/repo/AGENTS.md"
+mkdir -p "$LP/repo/tests/area"; echo old >"$LP/repo/tests/area/t_old.c"
+git -C "$LP/repo" add remote-base.txt AGENTS.md tests
 git -C "$LP/repo" commit -q -m remote-base
 git -C "$LP/repo" update-ref refs/remotes/origin/main HEAD
+LP_REMOTE=$(git -C "$LP/repo" rev-parse HEAD)
 git -C "$LP/repo" reset -q --hard "$LP_MAIN"
 # A stand-in for the game image: 4 KiB that no program holds.
 python3 -c 'import hashlib,sys
@@ -546,9 +568,9 @@ ready() { printf '[{"number":%s,"title":"%s","author":{"login":"%s"}}]' "$1" "$2
 # loop_run <case> <VAR=value...>: one call of the driver; its logs are $LP/<case>/{gh,git,...}.
 loop_run() {
   LOG=$LP/$1; shift
-  mkdir -p "$LOG"; : >"$LOG/gh"; : >"$LOG/git"; : >"$LOG/sandbox"; : >"$LOG/preflight"; : >"$LOG/public"
+  mkdir -p "$LOG"; : >"$LOG/reviews"; : >"$LOG/gh"; : >"$LOG/git"; : >"$LOG/sandbox"; : >"$LOG/preflight"; : >"$LOG/public"
   (cd "$LP/repo" && env PATH="$LP/stub:$PATH" FAKE_LOG="$LOG" SANDBOX="$LP/stub/sandbox.sh" \
-    IMPORT="$LP/import" OKARINA= FAKE_STATE_DIR="$LP/states" DRY_RUN=0 MAX_TICKETS=1 "$@" \
+    IMPORT="$LP/import" OKARINA= FAKE_STATE_DIR="$LP/states" MERGE_WAIT=0 DRY_RUN=0 MAX_TICKETS=1 "$@" \
     sh tools/loop/run.sh)
 }
 # last_run <ticket>: the directory of its latest run.
@@ -586,12 +608,14 @@ S
 expect 0 "the loop runs one session with stand-ins" \
   loop_run pr FAKE_READY="$(ready 8 'Session with PR')" FAKE_SESSION="$LP/session-pr" FAKE_EVENTS="$EV"
 R=$(last_run 8)
-check "a session with a pull request is recorded with its usage sums" \
-  sh -c 'printf "%s\n" "ticket 8" "branch agent/8-session-with-pr" "outcome pr #41" "turns 2" \
-    "input_tokens 300" "output_tokens 30" "cache_read_tokens 50" "cost 0.003" |
+check "a session with a pull request is recorded with the usage of every session and their sum" \
+  sh -c 'printf "%s\n" "ticket 8" "branch agent/8-session-with-pr" "outcome pr #41" "verdict pass" \
+    "rework 0" "protected no" "merged no" "verdicts pass,pass" "turns 6" "input_tokens 900" \
+    "output_tokens 90" "cache_read_tokens 150" "cost 0.009" "session 1-work seconds [0-9]* exit 0 turns 2 cost 0.003" \
+    "session 2-review seconds [0-9]* exit 0 turns 2 cost 0.003" |
     while IFS= read -r l; do grep -qx "$l" "$1" || exit 1; done' _ "$R/summary.txt"
 check "the session's events are kept compressed" \
-  sh -c '[ ! -e "$1/events.jsonl" ] && gzip -dc "$1/events.jsonl.gz" | cmp -s - "$2"' _ "$R" "$EV"
+  sh -c '[ ! -e "$1/events.jsonl" ] && gzip -dc "$1/events.jsonl.gz" | cmp -s - "$2"' _ "$R/1-work" "$EV"
 check "the driver fetches, tests the session's commit and pushes its branch" \
   sh -c 'grep -qx "fetch --prune origin" "$1/git" && grep -qx "Add the work" "$1/preflight" &&
     grep -q "^push .*refs/loop/.*:refs/heads/agent/8-session-with-pr$" "$1/git"' _ "$LP/pr"
@@ -599,7 +623,7 @@ check "the pull request carries the session's title and text and closes the tick
   sh -c 'grep -q "pr create --head agent/8-session-with-pr --base main --title The title" "$1/gh" &&
     grep -qx "Closes #8" "$1/public" && grep -q "Change, evidence, risk" "$1/public"' _ "$LP/pr"
 check "the prompt holds the ticket and the owner's comment, not a stranger's" \
-  sh -c 'grep -q "Ticket body" "$1" && grep -q "Owner comment" "$1" && ! grep -q "Stranger" "$1"' _ "$R/prompt.txt"
+  sh -c 'grep -q "Ticket body" "$1" && grep -q "Owner comment" "$1" && ! grep -q "Stranger" "$1"' _ "$R/1-work/prompt.txt"
 check "the clones and the loop's ref are gone after the pull request" \
   sh -c '[ -z "$(ls "$1")" ] && [ -z "$(git -C "$2" for-each-ref refs/loop)" ]' _ "$LP/worktrees" "$LP/repo"
 check "a page the session saved is kept, a link in its place is not" \
@@ -607,6 +631,122 @@ check "a page the session saved is kept, a link in its place is not" \
 check "release.sh runs before the loop picks a ticket" \
   sh -c '[ "$(grep -n "limit 1000" "$1" | cut -d: -f1)" -lt "$(grep -n "label ready" "$1" | head -n 1 | cut -d: -f1)" ]' \
   _ "$LP/pr/gh"
+
+check "the reviewer gets the rules, the ticket and the pull request's text" \
+  sh -c 'grep -q "/out/verdict" "$1" && grep -q "Ticket body" "$1" && grep -q "Change, evidence, risk" "$1"' \
+  _ "$R/2-review/prompt.txt"
+check "the verdict is posted and the maintainer merges: the switch is off" \
+  sh -c 'grep -q "Review by the loop: pass" "$1/public" && grep -q "merge switch is off" "$1/public" &&
+    ! grep -q "pr merge" "$1/gh" && ! grep -q "needs-human" "$1/gh"' _ "$LP/pr"
+
+# The lists of lines a reviewer must settle, on a change with one line of each kind.
+cat >"$LP/session-hints" <<'S'
+mkdir -p runtime docs/titles
+cat >runtime/x.cpp <<'C'
+constexpr unsigned kSite = 0x00123458u;
+// The names are the 3dbrew table.
+// As round 214 decided.
+constexpr unsigned kSize = 0x00400000;
+C
+echo "site 0x00123458" >docs/titles/t.md
+git add -A
+S
+cat "$LP/session-pr" >>"$LP/session-hints"
+expect 0 "the loop runs a change with suspicious lines" \
+  loop_run hints FAKE_READY="$(ready 37 'Hints')" FAKE_SESSION="$LP/session-hints"
+check "the reviewer gets the address, the source and the leftover, with file and line" \
+  sh -c 'grep -q "runtime/x.cpp:1: constexpr" "$1" && grep -q "runtime/x.cpp:2: // The names" "$1" &&
+    grep -q "runtime/x.cpp:3: // As round" "$1" && grep -q "addresses of a game (1)" "$1"' _ "$(last_run 37)/2-review/prompt.txt"
+
+# The reviewer's verdicts, the repairs and the merge.
+cat >"$LP/rework" <<'S'
+git log -1 --format=%s >>"$FAKE_LOG/rework"; echo more >>work.txt; git commit -qam "Repair"
+echo pr >"$OUT/outcome"; echo "New title" >"$OUT/title"; echo "New text" >"$OUT/body.md"
+S
+# reviewed <case> <ticket> <VAR=value...>: one ticket whose work session ends as a pull request.
+reviewed() {
+  c=$1 t=$2; shift 2
+  expect 0 "the loop runs the case '$c'" loop_run "$c" FAKE_READY="$(ready "$t" "Case $t")" \
+    FAKE_SESSION="$LP/session-pr" FAKE_REWORK="$LP/rework" "$@"
+  R=$(last_run "$t")
+}
+merged() { grep -q "pr merge 41 --squash --match-head-commit" "$LP/$1/gh"; }
+not_merged() { ! grep -q "pr merge" "$LP/$1/gh"; }
+to_maintainer() { grep -q "issue edit $2 --add-label needs-human --remove-label in-progress" "$LP/$1/gh"; }
+
+reviewed on 20 MERGE=1
+check "with the switch on, a passed pull request is merged at the tested commit" merged on
+check "and its ticket is not handed to the maintainer" lacks "$LP/on/gh" needs-human
+check "and the merge is recorded" grep -qx "merged yes" "$R/summary.txt"
+
+reviewed fixed 21 MERGE=1 FAKE_VERDICTS="fix pass pass"
+check "a fix starts a repair on the same commits, then two reviews pass it" \
+  sh -c 'grep -qx "Add the work" "$1/rework" && grep -qx "verdicts fix,pass,pass" "$2/summary.txt" &&
+    grep -qx "rework 1" "$2/summary.txt"' _ "$LP/fixed" "$R"
+check "the repaired commits are tested before they are merged" grep -qx Repair "$LP/fixed/preflight"
+check "the repair sees the review, and the next reviewer sees it too" \
+  sh -c 'grep -q "Reason 1" "$1/3-rework/prompt.txt" && grep -q "Reason 1" "$1/4-review/prompt.txt"' _ "$R"
+check "the pull request has the repaired text, and is merged" \
+  sh -c 'grep -q "pr create .*--title New title" "$1/gh" && grep -q "New text" "$1/public" && grep -q "pr merge" "$1/gh"' _ "$LP/fixed"
+
+reviewed second 35 MERGE=1 FAKE_VERDICTS="pass human"
+check "one pass alone merges nothing" not_merged second
+check "and the second reviewer is not told of the first one's pass" lacks "$R/3-review/prompt.txt" "Reason 1"
+reviewed reset 36 MERGE=1 FAKE_VERDICTS="pass fix pass fix pass human"
+check "a pass from before a repair does not count after it" \
+  sh -c 'grep -qx "verdicts pass,fix,pass,fix,pass,human" "$1/summary.txt" && ! grep -q "pr merge" "$2/gh"' _ "$R" "$LP/reset"
+
+reviewed limit 22 MERGE=1 FAKE_VERDICTS="fix fix fix pass"
+check "after two repairs the ticket goes to the maintainer, unmerged" \
+  sh -c 'grep -qx "verdicts fix,fix,fix" "$1/summary.txt" && grep -qx "rework 2" "$1/summary.txt" &&
+    grep -q "Faults are left after 2 repair" "$2/public"' _ "$R" "$LP/limit"
+check "and is not merged" not_merged limit
+check "and is labelled" to_maintainer limit 22
+
+for v in human silent PASS; do
+  reviewed "v-$v" 23 MERGE=1 FAKE_VERDICTS="$v"
+  check "the verdict '$v' is not merged" not_merged "v-$v"
+  check "the verdict '$v' goes to the maintainer, with a pull request" \
+    sh -c 'grep -q "issue edit 23 --add-label needs-human" "$1/gh" && grep -q "pr create" "$1/gh"' _ "$LP/v-$v"
+done
+
+echo 'echo blocked >"$OUT/outcome"; echo "Point 1 cannot be done" >"$OUT/body.md"' >"$LP/rework-blocked"
+reviewed giveup 24 MERGE=1 FAKE_VERDICTS="fix pass" FAKE_REWORK="$LP/rework-blocked"
+check "a repair that gives up goes to the maintainer with its reason" \
+  sh -c 'grep -q "Point 1 cannot be done" "$1/public" && ! grep -q "pr merge" "$1/gh" && [ "$(wc -l <"$1/reviews")" -eq 1 ]' _ "$LP/giveup"
+check "and is labelled" to_maintainer giveup 24
+
+echo 'echo red >red.txt; git add red.txt; git commit -qm Red; echo pr >"$OUT/outcome"; echo t >"$OUT/body.md"' >"$LP/rework-red"
+reviewed redfix 25 MERGE=1 FAKE_VERDICTS="fix pass" FAKE_REWORK="$LP/rework-red" FAKE_RED=Red
+check "a repair that is not green is not pushed; the tested commits before it are" \
+  sh -c '[ "$(cat "$1/pushed")" = "Add the work" ] && ! grep -q "pr merge" "$1/gh"' _ "$LP/redfix"
+
+# protect <case> <ticket> <shell text>: a session that also does <shell text> before its commit.
+protect() {
+  { echo "$3"; cat "$LP/session-pr"; } | sed 's/git add work.txt/git add -A/' >"$LP/session-$1"
+  reviewed "$1" "$2" MERGE=1 FAKE_SESSION="$LP/session-$1"
+  check "$4" sh -c 'grep -q "protected files changed" "$1/public" && ! grep -q "pr merge" "$1/gh" &&
+    grep -q "add-label needs-human" "$1/gh"' _ "$LP/$1"
+}
+protect prules 26 'echo x >>AGENTS.md' "a change to AGENTS.md is never merged by the driver"
+protect phosts 27 'mkdir -p docs/reference; echo x >docs/reference/ALLOWED-HOSTS' "nor one to the allow-list"
+protect ploop 28 'echo x >>tools/loop/release.sh' "nor one to the loop"
+protect pgate 29 'echo x >tools/preflight.sh' "nor one to a gate script"
+protect pmove 30 'git mv tools/loop/release.sh other.sh' "nor one that moves a protected file away"
+protect ptest 31 'git rm -q tests/area/t_old.c' "nor one that deletes a test"
+
+reviewed noreview 32 MERGE=1 FAKE_MERGE_EXIT=1
+check "a merge GitHub refuses goes to the maintainer" \
+  sh -c 'grep -q "The merge failed" "$1/public" && grep -qx "merged no" "$2/summary.txt"' _ "$LP/noreview" "$R"
+check "and is labelled" to_maintainer noreview 32
+
+reviewed moved 33 MERGE=1 FAKE_MOVE_MAIN=1
+check "nothing is merged when main moved since the tests" \
+  sh -c 'grep -q "origin/main moved" "$1/public" && ! grep -q "pr merge" "$1/gh"' _ "$LP/moved"
+git -C "$LP/repo" update-ref refs/remotes/origin/main "$LP_REMOTE"
+
+expect 1 "a merge switch that is neither 0 nor 1 stops the loop" \
+  loop_run badswitch MERGE=yes FAKE_READY="$(ready 34 'Bad switch')"
 
 git -C "$LP/repo" update-ref refs/remotes/origin/agent/8-session-with-pr "$LP_MAIN"
 expect 0 "the loop runs a ticket again" \
