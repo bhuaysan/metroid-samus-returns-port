@@ -1,0 +1,60 @@
+// The transfer engine's DisplayTransfer: the copy that turns the GPU's tiled colour buffer into
+// the linear framebuffer the screens show. Memory to memory, no GL.
+// Pages: https://www.3dbrew.org/wiki/GPU/External_Registers ("Transfer Engine", "Tiled to
+// linear"), https://www.3dbrew.org/wiki/GSP_Shared_Memory ("DisplayTransfer", "TextureCopy"),
+// gbatek "3DS GPU" (GPU_MEMCOPY_*).
+#pragma once
+
+#include <stdint.h>
+
+namespace pica {
+
+// The GX command's words 3-5: the input and output dimensions, each "width (bits 0-15) and
+// height (bits 16-31)", and the transfer flags. "Width" is the buffer's first axis: the one
+// FRAMEBUFFER_DIM's bits 0-10 give and along which a row of tiles runs; gbatek names the same
+// fields the other way round, so below they are the first and second axis.
+struct Transfer {
+  uint32_t in_w, in_h, out_w, out_h, flags;
+};
+
+// What is implemented: tiled RGBA8 in, linear RGB8 out
+// (flags bits 8-10 input format 0, 12-14 output format 1), with no other flag but bit 2 (crop:
+// the output keeps the first out_w of each in_w pixels along the first axis, out_h == in_h) or
+// bits 24-25 = 1 (the 2x1 box-filter downscale: out == in, the first axis halved), not both;
+// otherwise out == in. Sizes: the first axis a multiple of 16 and >= 64, also when halved, the
+// second a multiple of 8 and >= 16 ("Width dimensions must be >= 64", "Height dimensions must be
+// >= 16", "aligned to 16 bytes when doing RGB8 transfers", read as pixels), neither above 2048.
+// Returns true with the bytes it reads and writes, else false.
+bool transfer_sizes(const Transfer& t, uint32_t* in_bytes, uint32_t* out_bytes);
+
+// Performs a transfer that transfer_sizes() accepted: `in` and `out` hold its byte counts and do
+// not overlap. Output row y (the second axis) is at out + y * 3 * its width; a pixel is the
+// bytes B, G, R ("Color components are laid out in reverse byte order", 3dbrew GPU/External
+// Registers).
+void display_transfer(const Transfer& t, const uint8_t* in, uint8_t* out);
+
+// TextureCopy, GX command 4 (3dbrew "GSP Shared Memory", "TextureCopy"): word 3 the size in
+// bytes, words 4 and 5 the input and output "Line width | (gap << 16)", word 6 the flags. Widths
+// and gaps are "in 16 byte units" (3dbrew "GPU/External Registers", Transfer Engine; gbatek
+// "3DS GPU", GPU_MEMCOPY_TEX_*). "No format conversions are done, instead a raw data copy
+// is performed from the source to the destination, with a configurable gap between lines": the
+// engine reads lines of the input width, skipping the input gap after each, and writes lines of
+// the output width, skipping the output gap, "until this amount is copied"; "Gaps do not count
+// towards the total size". So byte k of the copy is read at in + (k / iw) (iw + ig) + k % iw and
+// written at out + (k / ow) (ow + og) + k % ow, widths and gaps in bytes.
+struct TextureCopy {
+  uint32_t size, in_dim, out_dim, flags;  // the GX words 3, 4, 5, 6
+};
+
+// Accepted: flags bit 3 set and no other bit but bit 2 ("which must be set when gaps are used");
+// with bit 2 clear both gaps 0 and a size of at least 16; with it set both widths not 0 and a
+// size of at least 192 (smaller ones can hang the GPU, 3dbrew GPU/External Registers); the size a
+// multiple of 16 (the register's unit) and at most 64 MiB. Returns true with the bytes the copy
+// spans on each side (no gap after its last line), else false.
+bool texture_copy_sizes(const TextureCopy& c, uint32_t* in_bytes, uint32_t* out_bytes);
+
+// Performs a copy that texture_copy_sizes() accepted: `in` and `out` hold its spans and do not
+// overlap. The output's gaps are not written.
+void texture_copy(const TextureCopy& c, const uint8_t* in, uint8_t* out);
+
+}  // namespace pica

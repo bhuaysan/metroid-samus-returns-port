@@ -33,6 +33,26 @@ foreach(src ${BOUNDARY_TESTS})
                         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/boundary")
 endforeach()
 
+# runtime/pica: the PICA200 command processor, no GL. Host code, 64-bit here and later Android
+# arm64: no exceptions, no RTTI.
+add_library(pica STATIC runtime/pica/pica.cpp runtime/pica/draw.cpp runtime/pica/transfer.cpp
+            runtime/pica/vsh.cpp runtime/pica/combiner.cpp runtime/pica/texture.cpp
+            runtime/pica/texunit.cpp runtime/pica/fog.cpp runtime/pica/lighting.cpp)
+target_include_directories(pica PUBLIC runtime/pica)
+target_compile_options(pica PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+
+# Its tests: one host program per tests/pica/t_<name>.cpp, built as build/pica/t_<name> and run
+# by tests/run.sh.
+file(GLOB PICA_TESTS CONFIGURE_DEPENDS tests/pica/t_*.cpp)
+foreach(src ${PICA_TESTS})
+  get_filename_component(name ${src} NAME_WE)
+  add_executable(pica_${name} ${src})
+  target_link_libraries(pica_${name} PRIVATE pica)
+  target_compile_options(pica_${name} PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+  set_target_properties(pica_${name} PROPERTIES OUTPUT_NAME ${name}
+                        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/pica")
+endforeach()
+
 # Optional guest target. With tools/build-guest.sh and an NDK compiler present,
 # build/guest/guest is part of ALL; without either one the target is simply absent, so the
 # host-only build stays green.

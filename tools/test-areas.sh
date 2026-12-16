@@ -13,7 +13,7 @@
 # (the driver, the prelude, preflight, the hooks, this file, the guard, CMakeLists.txt), runs
 # every area. A rule lists every area that reads the path.
 set -eu
-ALL="romtool boundary guest tools"  # tests/run.sh's order (tests/tools checks)
+ALL="romtool pica boundary guest tools"  # tests/run.sh's order (tests/tools checks)
 case "${1:-}" in
   --all) echo "$ALL"; exit 0 ;;
   "") ;;
