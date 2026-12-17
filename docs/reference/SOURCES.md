@@ -34,3 +34,13 @@
 - <https://registry.khronos.org/OpenGL/extensions/OES/OES_draw_buffers_indexed.txt> — 2026-12-17 — sha256 318c79a8a5f60736c3e9c176c31d565e16c258b93397d424728c0bad7f3ad086
 - <https://man7.org/linux/man-pages/man5/proc_vmstat.5.html> — 2026-12-17 — sha256 eefdcb225863e329f616834efbe14c871b47ffc4cc59a1640921438260d9ee10
 - <https://www.kernel.org/doc/html/latest/accounting/psi.html> — 2026-12-17 — sha256 fa850db27975d0d6a5c7d138939afc098803d4d5c2a204d9f8562681bf45e9b3
+- <https://registry.khronos.org/OpenGL-Refpages/es3.0/html/gl_InstanceID.xhtml> — 2026-12-17 — sha256 1087a8d94e12bcb88e9c224e7a69d9388851827608df800242cbb1b961a58b8d
+- <https://registry.khronos.org/OpenGL-Refpages/es3.0/html/glBindBufferRange.xhtml> — 2026-12-17 — sha256 e4fff278f37b0bb63b72a4358066062cc5332dffe2985c8b62c354fe6e828ba9
+- <https://registry.khronos.org/OpenGL-Refpages/es3.0/html/glUseProgram.xhtml> — 2026-12-17 — sha256 b9ee4bea16d86e8a1f4bb4df47e97e7ebeb596b0bfa8e76e77b5c13a0c885050
+- <https://registry.khronos.org/OpenGL-Refpages/es3.0/html/glUniform.xhtml> — 2026-12-17 — sha256 bd207b4d8dee3d04ce224f7d36fabe4715f56e66d5e38e6c86528ba798758d02
+- <https://registry.khronos.org/OpenGL-Refpages/es3.0/html/glProgramBinary.xhtml> — 2026-12-17 — sha256 0634392c33d41c1c1b012ab6360bf4f720bc06803f671d508350a9abe9f78dba
+- <https://man7.org/linux/man-pages/man2/rename.2.html> — 2026-12-17 — sha256 25ba7e2df88033d1865eb5b0310ba626f900b3c86b342c74b930ac7d36dfd444
+- <https://registry.khronos.org/OpenGL-Refpages/es3.1/html/glBindProgramPipeline.xhtml> — 2026-12-17 — sha256 3253b66ea118b776b05748b2b7c0c1605e50c78b15beb2002e7cee1368dfbc3d
+- <https://registry.khronos.org/OpenGL-Refpages/es3.1/html/glProgramUniform.xhtml> — 2026-12-17 — sha256 e390c13d5e662d7c211006247f0f788e86641569f6a17f046e7d66d61ecd4116
+- <https://registry.khronos.org/OpenGL-Refpages/es3.1/html/glValidateProgramPipeline.xhtml> — 2026-12-17 — sha256 cae4e942fc63c70ebea7d97a5224624c45f7b82b709abb19903ae0ffb03a8100
+- <https://registry.khronos.org/OpenGL-Refpages/es3.1/html/glProgramParameteri.xhtml> — 2026-12-17 — sha256 9c2eb7633ac449f8f7f62b7b17b1dcd1247680d01dc6ba659c115cb37a308621
