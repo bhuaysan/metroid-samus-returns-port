@@ -258,8 +258,9 @@ void dsp_request(uint32_t* cmd) {
       // This title's kernel release is 0x0234, so its LINEAR memory is 0x30000000-0x38000000
       // (docs/titles/msr.md sections 4 and 8; 3dbrew "Memory Management",
       // https://www.3dbrew.org/wiki/Memory_Management).
-      // ASSUMPTION: every caller discards the result of either call, so it is answered 0 for
-      // any range of guest memory; flips if a caller that reads the result is found.
+      // ASSUMPTION: every caller discards the result of either call, so any accepted range of
+      // guest memory is answered 0 (Flush only in the linear heap, Invalidate anywhere in guest
+      // memory); flips if a caller that reads the result is found.
       const bool flush = cmd[0] == 0x00130082;
       const uint32_t addr = cmd[1], size = cmd[2];
       constexpr uint32_t kLinearBase = 0x30000000, kLinearEnd = 0x38000000;
@@ -312,7 +313,7 @@ void dsp_request(uint32_t* cmd) {
                       // https://www.3dbrew.org/wiki/DSP:GetHeadphoneStatus)
       // Reply word 2, u8: 0 = not inserted, non-zero = inserted (the page).
       // ASSUMPTION: headphones are not modelled, so the DSP answers 0 (not inserted) for every
-      // request; flips if a played run or a saved page shows the game needs another answer.
+      // request; flips if a replay or a saved page shows the game needs another answer.
       cmd[0] = ipc_header(0x1F, 2, 0);
       cmd[1] = 0;               // result
       cmd[2] = 0;               // not inserted

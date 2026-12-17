@@ -2,9 +2,10 @@
 
 // dsp::DSP FlushDataCache and InvalidateDCache are answered with result 0 and change no byte: no
 // data cache is modelled. Flush takes a buffer in this title's linear heap ("within the
-// application GSP heap", 3dbrew "DSP:FlushDataCache"); Invalidate also one in the program's own
-// image and one in DSP memory (3dbrew "DSP:InvalidateDCache",
-// https://www.3dbrew.org/wiki/DSP:InvalidateDCache).
+// application GSP heap", 3dbrew "DSP:FlushDataCache",
+// https://www.3dbrew.org/wiki/DSP:FlushDataCache, and "DSP:InvalidateDCache",
+// https://www.3dbrew.org/wiki/DSP:InvalidateDCache); the reference also checks Invalidate in
+// the program's own image and in DSP memory, as ipc_dsp.cpp accepts.
 static uint8_t image_buffer[0x40] __attribute__((aligned(8)));
 
 void test_main(void) {
