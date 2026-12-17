@@ -127,45 +127,29 @@ int archive_open(uint64_t handle) {
 void archive_mark_changed() { g_archive_changed = true; }
 void archive_clear_changed() { g_archive_changed = false; }
 
-// Decode a UTF-16 file path: type UTF16, an even byte size from 6 to 0x200 including the NUL,
-// descriptor (size << 14) | 2, and a guest buffer. It starts with '/', then one or more of
-// letters, digits, '_', '-', '.'; '.' is not the first name character and '/' never repeats.
-// ASSUMPTION: the reference's UTF-16 path bounds and character rules hold for this title; no
-// saved page lists them; flips if a saved page or the game shows another.
-void save_path_name(uint32_t type, uint32_t size, uint32_t desc, uint32_t addr, char* out) {
-  if (type != 4) hle_stop("save path type %u", unsigned(type));
-  if (size < 6 || size > 0x200 || (size & 1) != 0)
-    hle_stop("save path size 0x%x", unsigned(size));
-  if (desc != ((size << 14) | 2))
-    hle_stop("save path descriptor 0x%08x for 0x%x bytes", unsigned(desc), unsigned(size));
-  if (!guest_range_ok(addr, size))
-    hle_stop("save path at 0x%08x, 0x%x bytes: not guest memory", unsigned(addr), unsigned(size));
-  const uint8_t* bytes = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(addr));
-  auto unit = [bytes](uint32_t i) -> uint16_t {
-    return uint16_t(bytes[i * 2]) | (uint16_t(bytes[i * 2 + 1]) << 8);
-  };
-  const uint32_t units = size / 2;
-  if (unit(0) != '/') hle_stop("save path at 0x%08x: no leading '/'", unsigned(addr));
-  out[0] = '/';
-  uint32_t n = 1;
-  bool terminated = false;
-  for (uint32_t i = 1; i < units; ++i) {
-    const uint16_t c = unit(i);
-    if (c == 0) {
-      terminated = true;
-      break;
-    }
-    if (c == '/') hle_stop("save path contains '/'");
-    if (i == 1 && c == '.') hle_stop("save path starts with '.'");
-    const bool letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
-    const bool digit = c >= '0' && c <= '9';
-    if (!letter && !digit && c != '_' && c != '-' && c != '.')
-      hle_stop("save path has character U+%04x", unsigned(c));
-    out[n++] = char(c);
+// Decode a UTF-16 file path for OpenFile and DeleteFile: type UTF16, an even byte size from 6
+// to 0x200 including the NUL, descriptor (size << 14) | 2, and a guest buffer. The first unit is
+// '/', the ones before the final NUL are letters, digits, '_', '-', or '.' (not the first name
+// character), and the final unit is NUL; any other unit stops with `what` in the message.
+// ASSUMPTION: these UTF-16 path bounds and character rules hold for this title; no saved page
+// lists them; flips if a saved page or the game shows another.
+void save_path_name(const char* what, uint32_t type, uint32_t size, uint32_t desc, uint32_t addr,
+                    char* out) {
+  if (type != 4 || size < 6 || size > 0x200 || size % 2 != 0 || desc != ((size << 14) | 2) ||
+      !guest_range_ok(addr, size))
+    hle_stop("%s path type %u size %u", what, unsigned(type), unsigned(size));
+  const uint32_t chars = size / 2 - 1;
+  for (uint32_t i = 0; i <= chars; ++i) {
+    uint16_t c;
+    memcpy(&c, reinterpret_cast<const char*>(static_cast<uintptr_t>(addr)) + 2 * i, 2);
+    const bool letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                        (c >= '0' && c <= '9') || c == '_' || c == '-';
+    const bool ok = i == chars ? c == 0 : i == 0 ? c == '/' : letter || (c == '.' && i > 1);
+    if (!ok)
+      hle_stop("%s path character %u of %u: 0x%04x", what, unsigned(i), unsigned(chars),
+               unsigned(c));
+    out[i] = char(c);
   }
-  if (!terminated) hle_stop("save path is not NUL-terminated");
-  if (n == 1) hle_stop("save path has no name");
-  out[n] = 0;
 }
 
 }  // namespace
@@ -316,17 +300,17 @@ void fs_request(uint32_t* cmd) {
       // archive 4 SaveData with the EMPTY archive path is answered.
       if (cmd[1] != 4) hle_stop("OpenArchive archive 0x%08x", unsigned(cmd[1]));
       if (cmd[2] != 1 || cmd[3] != 1 || cmd[4] != ((1u << 14) | 2))
-        hle_stop("OpenArchive archive path type %u size %u", unsigned(cmd[2]), unsigned(cmd[3]));
+        hle_stop("OpenArchive SaveData path type %u size %u", unsigned(cmd[2]), unsigned(cmd[3]));
       char dir[kHostPathSize];
       savedata_dir(dir, sizeof dir);
-      if (!make_dirs(dir)) hle_stop("OpenArchive: cannot create %s", dir);
+      if (!make_dirs(dir)) hle_stop("OpenArchive SaveData: cannot create %s", dir);
       uint32_t slot = kSaveArchives;
       for (uint32_t i = 0; i < kSaveArchives; ++i)
         if (g_archives[i] == 0) {
           slot = i;
           break;
         }
-      if (slot == kSaveArchives) hle_stop("OpenArchive: no free archive slot");
+      if (slot == kSaveArchives) hle_stop("OpenArchive: 16 archives open");
       uint64_t handle = g_archive_next++;
       if (handle == 0) handle = g_archive_next++;
       g_archives[slot] = handle;
@@ -359,66 +343,41 @@ void fs_request(uint32_t* cmd) {
       // answered.
       const uint64_t archive = uint64_t(cmd[2]) | (uint64_t(cmd[3]) << 32);
       if (archive_open(archive) < 0)
-        hle_stop("OpenFile 0x%llx: not open", (unsigned long long)archive);
-      if ((cmd[6] != 1 && cmd[6] != 6) || cmd[7] != 0)
-        hle_stop("OpenFile open flags 0x%08x attributes 0x%08x", unsigned(cmd[6]),
+        hle_stop("OpenFile archive 0x%llx: not open", (unsigned long long)archive);
+      const uint32_t flags = cmd[6];
+      if ((flags != 1 && flags != 6) || cmd[7] != 0)
+        hle_stop("OpenFile open flags 0x%x attributes 0x%x", unsigned(flags),
                  unsigned(cmd[7]));
-      char name[256];
-      save_path_name(cmd[4], cmd[5], cmd[8], cmd[9], name);
+      char name[0x100];
+      save_path_name("OpenFile", cmd[4], cmd[5], cmd[8], cmd[9], name);
       char path[kHostPathSize];
       save_host_path(path, sizeof path, name);
+      const int mode = flags == 1 ? O_RDONLY : O_WRONLY | O_CREAT;
       struct stat64 st;
-      bool exists = lstat64(path, &st) == 0;
-      if (exists) {
-        if (S_ISLNK(st.st_mode)) hle_stop("OpenFile %s: symlink", name);
-        if (S_ISFIFO(st.st_mode)) hle_stop("OpenFile %s: FIFO", name);
-        if (!S_ISREG(st.st_mode)) hle_stop("OpenFile %s: not a regular file", name);
-      } else if (errno != ENOENT) {
-        hle_stop("OpenFile %s: cannot check the file (errno %d)", name, errno);
-      }
-      int oflags = O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK;
-      if (cmd[6] == 1)
-        oflags |= O_RDONLY;
-      else
-        oflags |= O_WRONLY | O_CREAT;
-      const int fd = open(path, oflags, 0666);
+      const bool exists = lstat64(path, &st) == 0;
+      const int fd = open(path, mode | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0644);
       if (fd < 0) {
-        if (cmd[6] == 1 && !exists && errno == ENOENT) {
-          // ASSUMPTION: 0xC8804478 is the result of opening a missing file for Read; no saved
-          // page gives the code and the reference test uses it; flips if a saved page or the
-          // game shows another code.
-          cmd[0] = ipc_header(0x802, 1, 0);
-          cmd[1] = 0xC8804478u;
-          return;
-        }
-        if (errno == ELOOP) hle_stop("OpenFile %s: symlink", name);
-        hle_stop("OpenFile %s: cannot open (errno %d)", name, errno);
+        if (errno != ENOENT) hle_stop("OpenFile: cannot open %s", path);
+        // ASSUMPTION: 0xC8804478 is the result of opening a missing save file; no saved page
+        // gives the code and the imported test uses it; flips if a saved page or the game
+        // shows another code.
+        cmd[0] = ipc_header(0x802, 1, 0);
+        cmd[1] = 0xC8804478u;
+        return;
       }
-      if (fstat64(fd, &st) != 0) {
+      if (fstat64(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
         close(fd);
-        hle_stop("OpenFile %s: cannot measure the file (errno %d)", name, errno);
+        hle_stop("OpenFile: %s is not a file", path);
       }
-      if (S_ISLNK(st.st_mode)) {
-        close(fd);
-        hle_stop("OpenFile %s: symlink", name);
-      }
-      if (S_ISFIFO(st.st_mode)) {
-        close(fd);
-        hle_stop("OpenFile %s: FIFO", name);
-      }
-      if (!S_ISREG(st.st_mode)) {
-        close(fd);
-        hle_stop("OpenFile %s: not a regular file", name);
-      }
-      if (cmd[6] == 6 && !exists) archive_mark_changed();
+      if (flags == 6 && !exists) archive_mark_changed();
       KObject* file = object_new(ObjKind::session);
       file->a = kServiceFsFile;
-      file->b = cmd[6] << 1;
+      file->b = flags << 1;
       file->c = uint32_t(fd) + 1;
       file->p = strdup(name);
       if (file->p == nullptr) {
         close(fd);
-        hle_stop("OpenFile %s: out of memory", name);
+        hle_stop("OpenFile: out of memory");
       }
       cmd[0] = ipc_header(0x802, 1, 2);
       cmd[1] = 0;
@@ -429,21 +388,23 @@ void fs_request(uint32_t* cmd) {
     case 0x08040142: {  // DeleteFile (3dbrew "FS:DeleteFile")
       const uint64_t archive = uint64_t(cmd[2]) | (uint64_t(cmd[3]) << 32);
       if (archive_open(archive) < 0)
-        hle_stop("DeleteFile 0x%llx: not open", (unsigned long long)archive);
-      char name[256];
-      save_path_name(cmd[4], cmd[5], cmd[6], cmd[7], name);
+        hle_stop("DeleteFile archive 0x%llx: not open", (unsigned long long)archive);
+      char name[0x100];
+      save_path_name("DeleteFile", cmd[4], cmd[5], cmd[6], cmd[7], name);
+      for (const KObject* o = objects_first(); o != nullptr; o = o->live_next)
+        if (o->kind == ObjKind::session && o->a == kServiceFsFile && o->c != 0 &&
+            (o->b & 1) == 0 && o->p != nullptr &&
+            strcmp(static_cast<const char*>(o->p), name) == 0)
+          hle_stop("DeleteFile %s: still open as a file", name);
       char path[kHostPathSize];
       save_host_path(path, sizeof path, name);
       struct stat64 st;
       if (lstat64(path, &st) != 0) {
         if (errno == ENOENT) hle_stop("DeleteFile %s: no such file", name);
-        hle_stop("DeleteFile %s: cannot check the file (errno %d)", name, errno);
+        hle_stop("DeleteFile: cannot stat %s", path);
       }
-      if (S_ISLNK(st.st_mode)) hle_stop("DeleteFile %s: symlink", name);
-      if (S_ISFIFO(st.st_mode)) hle_stop("DeleteFile %s: FIFO", name);
-      if (!S_ISREG(st.st_mode)) hle_stop("DeleteFile %s: not a regular file", name);
-      if (unlink(path) != 0)
-        hle_stop("DeleteFile %s: cannot remove (errno %d)", name, errno);
+      if (!S_ISREG(st.st_mode)) hle_stop("DeleteFile: %s is not a file", path);
+      if (unlink(path) != 0) hle_stop("DeleteFile: cannot unlink %s", path);
       archive_mark_changed();
       cmd[0] = ipc_header(0x804, 1, 0);
       cmd[1] = 0;
@@ -455,10 +416,9 @@ void fs_request(uint32_t* cmd) {
       const uint64_t handle = uint64_t(cmd[1]) | (uint64_t(cmd[2]) << 32);
       if (archive_open(handle) < 0)
         hle_stop("ControlArchive 0x%llx: not open", (unsigned long long)handle);
-      if (cmd[3] != 0) hle_stop("ControlArchive action 0x%08x", unsigned(cmd[3]));
-      if (cmd[4] != 1 || cmd[5] != 1 || cmd[6] != 0x1Au || cmd[8] != 0x1Cu)
-        hle_stop("ControlArchive sizes %u/%u descriptors 0x%08x/0x%08x", unsigned(cmd[4]),
-                 unsigned(cmd[5]), unsigned(cmd[6]), unsigned(cmd[8]));
+      if (cmd[3] != 0 || cmd[4] != 1 || cmd[5] != 1 || cmd[6] != 0x1Au || cmd[8] != 0x1Cu)
+        hle_stop("ControlArchive action %u input 0x%x output 0x%x", unsigned(cmd[3]),
+                 unsigned(cmd[4]), unsigned(cmd[5]));
       archive_clear_changed();
       cmd[0] = ipc_header(0x80D, 1, 0);
       cmd[1] = 0;
@@ -496,8 +456,8 @@ void fs_file_request(KObject* file, uint32_t* cmd) {
         fd = int(file->c) - 1;
         base = 0;
         struct stat64 st;
-        if (fstat64(fd, &st) != 0 || st.st_size < 0)
-          hle_stop("FSFile Read: cannot measure the save file");
+        if (fstat64(fd, &st) != 0)
+          hle_stop("FSFile Read: the save file cannot be read");
         total = uint64_t(st.st_size);
       }
       if (offset > total || size > total - offset)
@@ -532,7 +492,7 @@ void fs_file_request(KObject* file, uint32_t* cmd) {
                  (unsigned long long)kSaveFileMax);
       const int fd = int(file->c) - 1;
       if (ftruncate64(fd, off64_t(size)) != 0)
-        hle_stop("FSFile SetSize 0x%llx: cannot resize the save file", (unsigned long long)size);
+        hle_stop("FSFile SetSize: the save file cannot be resized");
       archive_mark_changed();
       cmd[0] = ipc_header(0x805, 1, 0);
       cmd[1] = 0;
@@ -544,15 +504,14 @@ void fs_file_request(KObject* file, uint32_t* cmd) {
       // WriteOption); the reference accepts only that word.
       const uint64_t offset = uint64_t(cmd[1]) | (uint64_t(cmd[2]) << 32);
       const uint32_t size = cmd[3];
-      if (cmd[4] != 0x101u)
-        hle_stop("FSFile Write option 0x%08x", unsigned(cmd[4]));
+      const int fd = int(file->c) - 1;
       if (size > 0x0FFFFFFF || cmd[5] != ((size << 4) | 0xA))
         hle_stop("FSFile Write descriptor 0x%08x for 0x%x bytes", unsigned(cmd[5]),
                  unsigned(size));
-      const int fd = int(file->c) - 1;
+      if (cmd[4] != 0x101u) hle_stop("FSFile Write option 0x%x", unsigned(cmd[4]));
       struct stat64 st;
-      if (fstat64(fd, &st) != 0 || st.st_size < 0)
-        hle_stop("FSFile Write: cannot measure the save file");
+      if (fstat64(fd, &st) != 0)
+        hle_stop("FSFile Write: the save file cannot be read");
       const uint64_t total = uint64_t(st.st_size);
       if (offset > total || size > total - offset)
         hle_stop("FSFile Write 0x%x bytes at 0x%llx beyond the save file (0x%llx bytes)",
@@ -575,13 +534,13 @@ void fs_file_request(KObject* file, uint32_t* cmd) {
       return;
     }
     case 0x08080000:  // Close (3dbrew "FSFile:Close"): header and result
+      file->b |= 1;
       if (save) {
         close(int(file->c) - 1);
         file->c = 0;
-        free(file->p);
-        file->p = nullptr;
       }
-      file->b |= 1;
+      free(file->p);
+      file->p = nullptr;
       cmd[0] = ipc_header(0x808, 1, 0);
       cmd[1] = 0;  // result
       return;
