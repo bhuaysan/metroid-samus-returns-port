@@ -57,14 +57,15 @@ endforeach()
 # only, 64-bit. Its one outside dependency is the system's Mesa EGL and GLES 3.2, found through
 # pkg-config: a host without them fails here, by name, not in a test.
 find_package(PkgConfig REQUIRED)
+find_package(Threads REQUIRED)
 pkg_check_modules(MESA_GLES REQUIRED IMPORTED_TARGET egl glesv2)
 add_library(pica_gl STATIC runtime/pica/replay/png.cpp runtime/pica/replay/egl.cpp
             runtime/pica/replay/profile.cpp runtime/pica/replay/calls.cpp
             runtime/pica/replay/glcompat.cpp runtime/pica/replay/targets.cpp
             runtime/pica/replay/textures.cpp runtime/pica/replay/vshader.cpp
-            runtime/pica/replay/fshader.cpp)
+            runtime/pica/replay/fshader.cpp runtime/pica/replay/pairlink.cpp)
 target_include_directories(pica_gl PUBLIC runtime/pica/replay)
-target_link_libraries(pica_gl PUBLIC pica PkgConfig::MESA_GLES)
+target_link_libraries(pica_gl PUBLIC pica PkgConfig::MESA_GLES Threads::Threads)
 target_compile_options(pica_gl PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
 # pica-replay: the host tool for the GL image path (clear, compare); the remaining subcommands
 # stop by name until their tickets add them.
