@@ -1,7 +1,7 @@
 // expect-stop: ReceiveParameter size 0x00000010 descriptor 0x00000002
 #include "guest_test.h"
-// ReceiveParameter whose static buffer descriptor (size 0) does not match the size word (16);
-// AppID and the size bound are fine, so only the descriptor check can stop it.
+// ReceiveParameter whose static buffer descriptor (zero bytes) does not match the size word
+// 16; AppID and the size bound are fine, so only the descriptor check can stop it.
 static uint8_t param[16];
 void test_main(void) {
   static const char port[] = "srv:";

@@ -195,7 +195,10 @@ void apt_request(uint32_t* cmd) {
     case 0x004F0080:  // SetApplicationCpuTimeLimit
                       // (3dbrew "APT:SetApplicationCpuTimeLimit")
       // Request word 1 must be 1 (even with 9.0.0-20), word 2 a percentage from 5 to 89;
-      // the response is the result only.
+      // the response is the result only. The page says the maximum also depends on the
+      // ExHeader; docs/titles/msr.md does not record this title's resource-limit maximum.
+      // ASSUMPTION: the title's ExHeader allows any percentage from 5 to 89; flips if its
+      // resource-limit descriptor gives a lower maximum.
       if (cmd[1] != 1)
         hle_stop("APT:A SetApplicationCpuTimeLimit index 0x%08x", unsigned(cmd[1]));
       if (cmd[2] < 5 || cmd[2] > 89)
