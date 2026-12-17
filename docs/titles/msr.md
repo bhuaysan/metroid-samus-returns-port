@@ -192,6 +192,7 @@ Read this before importing or reviewing such code.
 | main stack | `0x20000` bytes | ExHeader `0x1C`, and `code.elf` |
 | processor ids of threads | -2, 0, 1 | section 6 |
 | FPSCR | `0x03000000` | section 3 |
+| VRAM permission | not measured; assumed read-only in `runtime/hle/ipc_gsp.cpp` | no ExHeader dump in this tree; 3dbrew "Memory layout" gives only `0x1F000000`, `0x600000` and "access to this is specified by the exheader" |
 | kernel calls the reference leaves out and this title has | `QueryMemory`, `CreateMutex`, `CreateMemoryBlock`, `UnmapMemoryBlock`, `WaitSynchronization1`, `GetProcessInfo`, `GetThreadId`, `Break` | section 1, against `svc_list.inc` at Okarina-RGDS `6fb560d253cab814765f3bec71058ef5c8ed8950` |
 
 A value that is missing here is not known to be the same. Find it in the

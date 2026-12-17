@@ -12,9 +12,9 @@ SVC_TODO(0x04, GetProcessAffinityMask)
 SVC_TODO(0x05, SetProcessAffinityMask)
 SVC_TODO(0x06, GetProcessIdealProcessor)
 SVC_TODO(0x07, SetProcessIdealProcessor)
-SVC_TODO(0x08, CreateThread)
-SVC_TODO(0x09, ExitThread)
-SVC_TODO(0x0A, SleepThread)
+SVC(0x08, CreateThread, svc_create_thread)  // partial: processor -2, 0 and 1, priorities 0x18-0x3F, at most 16 threads; other shapes stop
+SVC(0x09, ExitThread, svc_exit_thread)  // partial: a thread that holds a mutex stops; its object goes with the last handle
+SVC(0x0A, SleepThread, svc_sleep_thread)  // partial: on the virtual clock; a time of 0 or less yields (ASSUMPTION in threads.cpp)
 SVC_TODO(0x0B, GetThreadPriority)
 SVC_TODO(0x0C, SetThreadPriority)
 SVC_TODO(0x0D, GetThreadAffinityMask)
@@ -24,12 +24,12 @@ SVC_TODO(0x10, SetThreadIdealProcessor)
 SVC_TODO(0x11, GetCurrentProcessorNumber)
 SVC_TODO(0x12, Run)
 SVC_TODO(0x13, CreateMutex)
-SVC_TODO(0x14, ReleaseMutex)
+SVC(0x14, ReleaseMutex, svc_release_mutex)  // partial: one lock of the caller's (ASSUMPTION in svc_sync.cpp); the last wakes a waiter; a mutex not held stops
 SVC_TODO(0x15, CreateSemaphore)
 SVC_TODO(0x16, ReleaseSemaphore)
-SVC_TODO(0x17, CreateEvent)
-SVC_TODO(0x18, SignalEvent)
-SVC_TODO(0x19, ClearEvent)
+SVC(0x17, CreateEvent, svc_create_event)  // partial: ONESHOT and STICKY; PULSE stops (3dbrew "SVC" leaves it unknown for events)
+SVC(0x18, SignalEvent, svc_signal_event)  // done
+SVC(0x19, ClearEvent, svc_clear_event)  // done
 SVC_TODO(0x1A, CreateTimer)
 SVC_TODO(0x1B, SetTimer)
 SVC_TODO(0x1C, CancelTimer)
@@ -37,14 +37,14 @@ SVC_TODO(0x1D, ClearTimer)
 SVC_TODO(0x1E, CreateMemoryBlock)
 SVC(0x1F, MapMemoryBlock, svc_map_memory_block)  // partial: mapped once, page-aligned in the shared-block area; other shapes stop
 SVC_TODO(0x20, UnmapMemoryBlock)
-SVC_TODO(0x21, CreateAddressArbiter)
-SVC_TODO(0x22, ArbitrateAddress)
-SVC(0x23, CloseHandle, svc_close_handle)  // partial: thread handles stop until threads are implemented
+SVC(0x21, CreateAddressArbiter, svc_create_address_arbiter)  // done
+SVC(0x22, ArbitrateAddress, svc_arbitrate_address)  // partial: types 0, 1 and 2; the timeout types and an address outside guest memory stop
+SVC(0x23, CloseHandle, svc_close_handle)  // partial: closing the last handle of a thread that has not exited stops
 SVC_TODO(0x24, WaitSynchronization1)
-SVC_TODO(0x25, WaitSynchronizationN)
+SVC(0x25, WaitSynchronizationN, svc_wait_synchronization_n)  // partial: events, threads, semaphores, mutexes, the current-thread alias, any-of, timeouts on the virtual clock; the current-process alias stops
 SVC_TODO(0x26, SignalAndWait)
-SVC_TODO(0x27, DuplicateHandle)
-SVC_TODO(0x28, GetSystemTick)
+SVC(0x27, DuplicateHandle, svc_duplicate_handle)  // partial: any open handle and the current thread; the current process stops
+SVC(0x28, GetSystemTick, svc_get_system_tick)  // done: the virtual clock, never host time
 SVC_TODO(0x29, GetHandleInfo)
 SVC_TODO(0x2A, GetSystemInfo)
 SVC_TODO(0x2B, GetProcessInfo)
