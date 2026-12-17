@@ -6,6 +6,7 @@
 #include <sys/mman.h>
 
 #include "../guest/guest.h"
+#include "../guest/ranges.h"
 #include "ipc.h"
 #include "svc_handlers.h"
 
@@ -17,5 +18,5 @@ void gsp_vram_map() {
   void* mapped = mmap(reinterpret_cast<void*>(kVram), kVramSize, PROT_READ,
                       MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
   if (reinterpret_cast<uint32_t>(mapped) != kVram) hle_stop("VRAM mmap failed");
-  guest_range_add(kVram, kVramSize, false);
+  guest_range_add(kVram, kVramSize, false, kMemoryPermissionR, kMemoryStatePrivate);
 }

@@ -1,4 +1,4 @@
-// svc 0x01 ControlMemory and 0x1F MapMemoryBlock.
+// svc 0x01 ControlMemory, 0x02 QueryMemory and 0x1F MapMemoryBlock.
 // Operation word, regions and permissions: 3dbrew "Memory Management"
 // (https://www.3dbrew.org/wiki/Memory_Management) and "Memory layout"
 // (https://www.3dbrew.org/wiki/Memory_layout), both listed in docs/reference/SOURCES.md.
@@ -138,7 +138,7 @@ void svc_control_memory(GuestCpu* cpu) {
     if (reinterpret_cast<uint32_t>(mapped) != addr) {
       hle_stop("ControlMemory mmap failed");
     }
-    guest_range_add(addr, size, perm == 3);
+    guest_range_add(addr, size, perm == 3, perm, kMemoryStatePrivate);
     guest_commit_add(int32_t(size));
     cpu->r[0] = kResultSuccess;
     cpu->r[1] = addr;
@@ -167,6 +167,40 @@ void svc_control_memory(GuestCpu* cpu) {
   }
 }
 
+// svc 0x02 QueryMemory. In: r2 address. Out: r0 result, r1 base, r2 size, r3 permission,
+// r4 state, r5 page flags (3dbrew "SVC", https://www.3dbrew.org/wiki/SVC; the registers are
+// 3dbrew "Kernel ABI", https://www.3dbrew.org/wiki/Kernel_ABI). It reads r2 only and writes no
+// guest memory: the game's wrapper stores r1..r5 into MemoryInfo and PageInfo itself.
+void svc_query_memory(GuestCpu* cpu) {
+  const uint32_t addr = cpu->r[2];
+  for (uint32_t i = 0; i < guest_range_count(); ++i) {
+    uint32_t base = 0, len = 0, permission = 0, state = 0;
+    guest_range_get_info(i, &base, &len, &permission, &state);
+    if (addr >= base && addr - base < len) {
+      cpu->r[0] = kResultSuccess;
+      cpu->r[1] = base;
+      cpu->r[2] = len;
+      cpu->r[3] = permission;
+      cpu->r[4] = state;
+      // ASSUMPTION: every mapped range reports PageFlags 0 (neither LOCKED nor CHANGED);
+      // 3dbrew "Memory Management" defines bits 0 and 1 only and no saved page says which
+      // flags a process range has; flips if a saved page or the game expects LOCKED or CHANGED.
+      cpu->r[5] = 0;
+      return;
+    }
+  }
+  // ASSUMPTION: an address in no mapped range reports base 0, size 0, permission NONE (0),
+  // state FREE (0) and page flags 0; 3dbrew "Memory Management" gives the FREE value only and
+  // not the other fields of an unmapped answer; flips if a saved page or the game reads them
+  // when the state is FREE.
+  cpu->r[0] = kResultSuccess;
+  cpu->r[1] = 0;
+  cpu->r[2] = 0;
+  cpu->r[3] = kMemoryPermissionNone;
+  cpu->r[4] = kMemoryStateFree;
+  cpu->r[5] = 0;
+}
+
 // svc 0x1F MapMemoryBlock. In: r0 block handle, r1 address, r2 this process's permissions,
 // r3 the other process's permissions (3dbrew "SVC" and, for the registers, "Kernel ABI",
 // https://www.3dbrew.org/wiki/Kernel_ABI).
@@ -190,7 +224,7 @@ void svc_map_memory_block(GuestCpu* cpu) {
   void* mapped = mmap(reinterpret_cast<void*>(addr), size, prot,
                       MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
   if (reinterpret_cast<uint32_t>(mapped) != addr) hle_stop("MapMemoryBlock mmap failed");
-  guest_range_add(addr, size, block->c == 3);
+  guest_range_add(addr, size, block->c == 3, block->c, kMemoryStateShared);
   block->b = addr;
   cpu->r[0] = kResultSuccess;
 }

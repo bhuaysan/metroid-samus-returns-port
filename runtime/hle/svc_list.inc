@@ -6,7 +6,7 @@
 // The names below are the 3dbrew SVC table: https://www.3dbrew.org/wiki/SVC (checked
 // 2026-12-16 against the saved page listed in docs/reference/SOURCES.md).
 SVC(0x01, ControlMemory, svc_control_memory)  // partial: commit and free, heap and linear; other actions stop
-SVC_TODO(0x02, QueryMemory)
+SVC(0x02, QueryMemory, svc_query_memory)  // done: mapped ranges, FREE elsewhere
 SVC(0x03, ExitProcess, svc_exit_process)  // done
 SVC_TODO(0x04, GetProcessAffinityMask)
 SVC_TODO(0x05, SetProcessAffinityMask)
