@@ -9,18 +9,26 @@
 #include "ipc.h"
 #include "svc_handlers.h"
 
+// ConnectToPort results from 3dbrew "SVC" (https://www.3dbrew.org/wiki/SVC, kernel error-codes;
+// listed in docs/reference/SOURCES.md): 0xD88007FA when no KObjectName matches the port name,
+// 0xE0E01BF5 when an invalid address is used.
+constexpr uint32_t kResultPortNotFound = 0xD88007FA;
+constexpr uint32_t kResultInvalidAddress = 0xE0E01BF5;
+
 // svc 0x2D ConnectToPort. In: r1 pointer to the port name. Out: r0 result, r1 session handle.
 // Only the global port srv: is answered; every other name stops by name.
 // ASSUMPTION: a port name is at most 11 characters (12 bytes with the zero terminator), so a
-// buffer with no zero in its first 12 bytes is refused; no saved page states the limit; flips if
-// a saved page or the game shows a longer name.
-// ASSUMPTION: the result code for a bad or unreadable port name is not on a saved page; any
-// value with bit 31 set is a failure; flips if a saved page or the game shows another result.
+// buffer with no zero in its first 12 bytes names no port; flips if a saved page or the game
+// shows a longer name.
 void svc_connect_to_port(GuestCpu* cpu) {
   char name[12];
   uint32_t len = 0;
   bool terminated = false;
-  while (len < 12 && guest_range_ok(cpu->r[1] + len, 1)) {
+  while (len < 12) {
+    if (!guest_range_ok(cpu->r[1] + len, 1)) {  // a byte of the name is unreadable
+      cpu->r[0] = kResultInvalidAddress;
+      return;
+    }
     const char c = *reinterpret_cast<const char*>(cpu->r[1] + len);
     if (c == 0) {
       terminated = true;
@@ -28,8 +36,8 @@ void svc_connect_to_port(GuestCpu* cpu) {
     }
     name[len++] = c;
   }
-  if (!terminated) {  // no zero within 12 bytes, or a byte outside guest memory
-    cpu->r[0] = kResultInvalidHandle;
+  if (!terminated) {  // no zero within 12 bytes: no port has this name
+    cpu->r[0] = kResultPortNotFound;
     return;
   }
   if (len == 4 && __builtin_memcmp(name, "srv:", 4) == 0) {
