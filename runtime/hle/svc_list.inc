@@ -49,12 +49,12 @@ SVC_TODO(0x29, GetHandleInfo)
 SVC_TODO(0x2A, GetSystemInfo)
 SVC(0x2B, GetProcessInfo, svc_get_process_info)  // partial: current process, type 20 only; other handles and types stop
 SVC_TODO(0x2C, GetThreadInfo)
-SVC_TODO(0x2D, ConnectToPort)
+SVC(0x2D, ConnectToPort, svc_connect_to_port)  // partial: only the global port srv:; every other name stops
 SVC_TODO(0x2E, SendSyncRequest1)
 SVC_TODO(0x2F, SendSyncRequest2)
 SVC_TODO(0x30, SendSyncRequest3)
 SVC_TODO(0x31, SendSyncRequest4)
-SVC_TODO(0x32, SendSyncRequest)
+SVC(0x32, SendSyncRequest, svc_send_sync_request)  // partial: only sessions of srv:
 SVC_TODO(0x33, OpenProcess)
 SVC_TODO(0x34, OpenThread)
 SVC(0x35, GetProcessId, svc_get_process_id)  // partial: the current process only; its ID a constant

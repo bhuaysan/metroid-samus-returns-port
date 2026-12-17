@@ -18,3 +18,9 @@
 - <https://www.3dbrew.org/wiki/Kernel_ABI> — 2026-12-16 — sha256 1c844ab1613b352614e6a0f6fd0d68c0a3cb43fa796e0e57a8eaa062c3e342f3
 - <https://www.3dbrew.org/wiki/Multi-threading> — 2026-12-17 — sha256 e79bd06b6da677d43a8a9669e913378e2fe70d05439c517c9ed970eddfc0688b
 - <https://www.3dbrew.org/wiki/Hardware> — 2026-12-17 — sha256 5cb01e251f1caab5ba6b8897ac2ef4684f97f37e1997785c52a8e5205fbd96a4
+- <https://www.3dbrew.org/wiki/Thread_Local_Storage> — 2026-12-17 — sha256 1479e9e049baf1dd741bbb6f35b173e9a291572de6db123f9b6df870c4a4f1d9
+- <https://www.3dbrew.org/wiki/Services> — 2026-12-17 — sha256 ba077580764abd4d4145f2f3c8350aa346004d8f8caffae58f366c55f32ba1f7
+- <https://www.3dbrew.org/wiki/IPC> — 2026-12-17 — sha256 0744ef2dd5def487a7aa6390733f7753e117062c8756ab4643200fe13bb86fee
+- <https://www.3dbrew.org/wiki/Services_API> — 2026-12-17 — sha256 aa0a25f19d0abd8d673b2a588882c77a7c44f0e8e379647840c13a78dbd3d7b2
+- <https://www.3dbrew.org/wiki/SRV:GetServiceHandle> — 2026-12-17 — sha256 a1e4283d4e4f61dc9f65afa86773a28029202cd5a7aac96d68125c5275fd27bd
+- <https://www.3dbrew.org/wiki/SRV:EnableNotification> — 2026-12-17 — sha256 7895d8bff89456a0bf36e9bd36296df005f571a603e3f714f416cc4a9fbd6471
