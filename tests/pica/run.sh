@@ -37,7 +37,7 @@ for src in tests/pica/t_*.cpp tests/pica/g_*.cpp; do
     echo "FAIL: pica test $short (exit $prc):"; printf '%s\n' "$out" | tail -5 | sed 's/^/      /'; fail=1
   fi
 done
-[ "$npica" -gt 0 ] || { echo "FAIL: no pica test ran (tests/pica/t_*.cpp)"; fail=1; }
+[ "$npica" -gt 0 ] || { echo "FAIL: no pica test ran (tests/pica/t_*.cpp tests/pica/g_*.cpp)"; fail=1; }
 
 # Every test with a GL context again on an OpenGL ES 3.1 context (PICA_GL_ES31=1,
 # runtime/pica/replay/glcompat.h), where glCopyImageSubData, glEnablei, glDisablei and
@@ -56,6 +56,7 @@ for src in tests/pica/g_*.cpp; do
     echo "FAIL: pica test $short on OpenGL ES 3.1 (exit $prc):"; printf '%s\n' "$out" | tail -5 | sed 's/^/      /'; fail=1
   fi
 done
+[ "$nes31" -gt 0 ] || { echo "FAIL: no GL test ran on OpenGL ES 3.1 (tests/pica/g_*.cpp)"; fail=1; }
 
 # pica-replay's image path: the headless GLES context clears a 4x4 image, its top row in a second
 # colour, on Mesa's software renderer llvmpipe, and the PNG equals the committed synthetic golden
