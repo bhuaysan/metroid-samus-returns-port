@@ -1,10 +1,10 @@
 #include "guest_test.h"
 
-// APT:A AppletUtility, the utilities the game uses: 7 UnlockTransition with transitions 0x14,
+// APT:A AppletUtility, the accepted utilities: 7 UnlockTransition with transitions 0x14,
 // 1 and 0x10, 6 TryLockTransition with transition 1, and 4 SleepIfShellClosed with a 1-byte
 // input 0. All answer result 0 and Applet Result 0; only TryLockTransition writes its output.
-static uint32_t words[4];          // word-aligned; the input and output start 1 byte in,
-static uint8_t* const in = (uint8_t*)words;          // as the game's input lies on its stack
+static uint32_t words[4];          // word-aligned; the input and output start 1 byte in:
+static uint8_t* const in = (uint8_t*)words;          // the handler takes them
 static uint8_t* const out = (uint8_t*)(words + 2);   // at any alignment
 
 static uint32_t utility(uint32_t apt, uint32_t id, uint32_t in_size, uint32_t value) {

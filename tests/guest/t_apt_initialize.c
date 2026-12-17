@@ -1,10 +1,9 @@
 #include "guest_test.h"
 
 // APT:A Initialize returns two events, the notification event (clear at start) and the resume
-// event (signalled at start). This is what the game does next: a thread waits on both, the
-// resume event wakes it, it clears that event with ClearEvent and signals an address with
-// ArbitrateAddress. Here a second thread waits on both after the clear and blocks, and
-// SignalEvent on the resume event wakes it.
+// event (signalled at start). A wait on the resume event returns at once until ClearEvent clears
+// it. A second thread waits on both after the clear and blocks, and SignalEvent on the resume
+// event wakes it.
 struct Shared {
   volatile uint32_t started, woke;
   uint32_t list[2];

@@ -1,9 +1,9 @@
 #include "guest_test.h"
 
-// APT:A Enable, NotifyToWait and ReceiveParameter, in the game's order. The start parameter
+// APT:A Enable, NotifyToWait and ReceiveParameter. The start parameter
 // Initialize leaves waiting is command 1 COMMAND_WAKEUP from the Home Menu (0x101), without data
 // or handle; ReceiveParameter returns it once.
-static uint8_t param[16];          // the caller's static buffer; the game's is unaligned too
+static uint8_t param[16];          // the caller's static buffer
 
 static uint32_t send(uint32_t session) {              // svc 0x32 SendSyncRequest
   struct Regs r = {{session, 0, 0, 0, 0, 0}};
@@ -45,7 +45,7 @@ void test_main(void) {
   cmd[1] = 0x300;                                     // AppID
   cmd[2] = 16;                                        // parameter size the caller takes
   cmd[0x40] = (16u << 14) | 2;                        // +0x100: static buffer descriptor
-  cmd[0x41] = (uint32_t)(param + 1);                  // unaligned, as the game's
+  cmd[0x41] = (uint32_t)(param + 1);                  // unaligned
   CHECK(send(apt) == 0);
   CHECK(cmd[0] == 0x000E0104u && cmd[1] == 0);
   CHECK(cmd[2] == 0x101 && cmd[3] == 1);
@@ -57,7 +57,7 @@ void test_main(void) {
   cmd[1] = 0x300;                                     // AppID
   cmd[2] = 16;                                        // parameter size the caller takes
   cmd[0x40] = (16u << 14) | 2;                        // +0x100: static buffer descriptor
-  cmd[0x41] = (uint32_t)(param + 1);                  // unaligned, as the game's
+  cmd[0x41] = (uint32_t)(param + 1);                  // unaligned
   CHECK(send(apt) == 0);
   CHECK(cmd[0] == 0x000D0104u && cmd[1] == 0);        // header (the page), result
   CHECK(cmd[2] == 0x101 && cmd[3] == 1);              // sender Home Menu, COMMAND_WAKEUP

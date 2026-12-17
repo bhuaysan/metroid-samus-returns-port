@@ -77,7 +77,9 @@ The value is a constant loaded before the write.
 ## 4. ExHeader (`read`)
 
 The ACI begins at `0x200`; its ARM11 local system capabilities hold Flag1 at
-`+0xC`, Flag2 at `+0xD` and Flag0 at `+0xE` (3dbrew "NCCH/Extended Header").
+`+0xC`, Flag2 at `+0xD`, Flag0 at `+0xE` and the resource limit descriptors at
+`+0x10`, whose first byte controls the maximum CpuTime (3dbrew "NCCH/Extended
+Header").
 
 | field | offset | value |
 | --- | --- | --- |
@@ -87,6 +89,7 @@ The ACI begins at `0x200`; its ARM11 local system capabilities hold Flag1 at
 | ideal processor | `0x20E` bits 0-1 | 0 |
 | affinity mask | `0x20E` bits 2-3 | 1 |
 | Old3DS system mode | `0x20E` bits 4-7 | 0 |
+| maximum CpuTime | `0x210` | `0x9E`: 30 in bits 0-6, and bit 7, which no saved page explains |
 | `.code` compressed | `0x0D` bit 0 | yes |
 | kernel release version | a word of the 28 at `0x370`, bits 0-15 | `0x0234` (2.52) |
 
@@ -210,7 +213,7 @@ Read this before importing or reviewing such code.
 | FPSCR | `0x03000000` | section 3 |
 | VRAM permission | not measured; assumed read-only in `runtime/hle/ipc_gsp.cpp` | no ExHeader dump in this tree; 3dbrew "Memory layout" gives only `0x1F000000`, `0x600000` and "access to this is specified by the exheader" |
 | kernel calls the reference leaves out and this title has | `QueryMemory`, `CreateMutex`, `CreateMemoryBlock`, `UnmapMemoryBlock`, `WaitSynchronization1`, `GetProcessInfo`, `GetThreadId`, `Break` | section 1, against `svc_list.inc` at Okarina-RGDS `6fb560d253cab814765f3bec71058ef5c8ed8950` |
-
+| syscore CPU time | the game asks for 30 %; a higher value is not known to be allowed | section 4, maximum CpuTime |
 | region | EUR, 2 | section 9 |
 | languages | `en` 1, `fr` 2, `de` 3, `it` 4, `es` 5, `nl` 8 | section 9 |
 

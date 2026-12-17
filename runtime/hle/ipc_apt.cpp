@@ -1,7 +1,7 @@
 // The applet manager APT:A. The command headers and request/reply layouts are on 3dbrew
 // "NS and APT Services" (https://www.3dbrew.org/wiki/NS_and_APT_Services) and each command's
-// own page (listed in docs/reference/SOURCES.md). Only the commands the game's own run has
-// asked for are answered. APT:A is the application service added with 7.0.0-X; the game asks
+// own page (listed in docs/reference/SOURCES.md). Every command, size and value without an answer
+// here stops by name. APT:A is the application service added with 7.0.0-X; the game asks
 // for APT:A (NS and APT Services, "APT:A" Service).
 // ASSUMPTION: the APT command pages give each request header, but only ReceiveParameter and
 // GlanceParameter give their reply header; the other pages say "Header code" without a value.
@@ -110,7 +110,7 @@ void apt_request(uint32_t* cmd) {
     case 0x000E0080: {  // GlanceParameter (3dbrew "APT:GlanceParameter")
       // Word 1 is the AppID, word 2 the parameter size the caller takes (max 0x1000), and at
       // +0x100 the static buffer descriptor (size << 14) | 2 and its address. The game sends
-      // 0x300, 0x1000 and an unaligned address.
+      // 0x300 and 0x1000.
       const bool glance = cmd[0] == 0x000E0080;
       const char* name = glance ? "GlanceParameter" : "ReceiveParameter";
       const uint32_t* buffer = cmd + 0x100 / 4;
@@ -138,9 +138,10 @@ void apt_request(uint32_t* cmd) {
       // Word 1 is the utility, 2 the input size, 3 the output size, 4 the descriptor
       // (input size << 14) | 0x402, 5 the input; at +0x100 the output's static buffer
       // descriptor (output size << 14) | 2 and its address. The page lists utility 4
-      // SleepIfShellClosed, 6 TryLockTransition and 7 UnlockTransition. The game sends
-      // utility 7 with transitions 0x14, 1 and 0x10, utility 4 with a 1-byte 0, and
-      // utility 6 with transition 1.
+      // SleepIfShellClosed, 6 TryLockTransition and 7 UnlockTransition. In a run of
+      // this game it sent utility 7 with transition 0x10 and utility 4 with a 1-byte 0. Utility
+      // 7 with 0x14 and 1 and utility 6 with 1 come with the imported handler and its tests;
+      // this game has not been seen to send them.
       const uint32_t* out = cmd + 0x100 / 4;
       const uint32_t utility = cmd[1], in_size = cmd[2], out_size = cmd[3];
       uint32_t value = 0;
@@ -196,12 +197,12 @@ void apt_request(uint32_t* cmd) {
                       // (3dbrew "APT:SetApplicationCpuTimeLimit")
       // Request word 1 must be 1 (even with 9.0.0-20), word 2 a percentage from 5 to 89;
       // the response is the result only. The page says the maximum also depends on the
-      // ExHeader; docs/titles/msr.md does not record this title's resource-limit maximum.
-      // ASSUMPTION: the title's ExHeader allows any percentage from 5 to 89; flips if its
-      // resource-limit descriptor gives a lower maximum.
+      // ExHeader. Its byte for this title is 0x9E (docs/titles/msr.md section 4): 30 and bit 7,
+      // which no saved page explains. The game sends 30. A percentage above 30 stops, since
+      // the system may refuse it.
       if (cmd[1] != 1)
         hle_stop("APT:A SetApplicationCpuTimeLimit index 0x%08x", unsigned(cmd[1]));
-      if (cmd[2] < 5 || cmd[2] > 89)
+      if (cmd[2] < 5 || cmd[2] > 30)
         hle_stop("APT:A SetApplicationCpuTimeLimit percentage %u", unsigned(cmd[2]));
       g_cpu_time_limit = cmd[2];
       g_cpu_time_set = true;

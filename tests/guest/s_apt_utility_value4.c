@@ -1,6 +1,6 @@
 // expect-stop: AppletUtility 4 value 0x00000001
 #include "apt_test.h"
-// SleepIfShellClosed with input 1: the game sends only 0.
+// SleepIfShellClosed with input 1: only 0 is accepted.
 static uint32_t input = 1;
 void test_main(void) {
   const uint32_t apt = apt_session();

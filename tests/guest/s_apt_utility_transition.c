@@ -1,6 +1,6 @@
 // expect-stop: AppletUtility 7 value 0x00000002
 #include "guest_test.h"
-static uint32_t transition = 2;    // the game unlocks 0x14, 1 and 0x10 only
+static uint32_t transition = 2;    // only 0x14, 1 and 0x10 are accepted
 static uint8_t out[1];
 void test_main(void) {
   static const char port[] = "srv:";

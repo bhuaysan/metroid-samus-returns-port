@@ -1,9 +1,8 @@
 #include "guest_test.h"
 
-// The owner of a mutex may lock it again, and must unlock it as often as it locked it. This is
-// what the game does with the APT lock: it takes the lock, and a function it calls takes it
-// again, unlocks it, and returns; then the outer level unlocks it. A second thread waiting on the
-// lock wakes only after the last unlock.
+// The owner of a mutex may lock it again, and must unlock it as often as it locked it. Here
+// main takes the APT lock twice and unlocks it twice. A second thread waiting on the lock wakes
+// only after the last unlock.
 struct Shared {
   volatile uint32_t started, woke, released;
   uint32_t lock;
