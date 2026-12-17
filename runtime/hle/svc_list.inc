@@ -47,7 +47,7 @@ SVC(0x27, DuplicateHandle, svc_duplicate_handle)  // partial: any open handle an
 SVC(0x28, GetSystemTick, svc_get_system_tick)  // done: the virtual clock, never host time
 SVC_TODO(0x29, GetHandleInfo)
 SVC_TODO(0x2A, GetSystemInfo)
-SVC_TODO(0x2B, GetProcessInfo)
+SVC(0x2B, GetProcessInfo, svc_get_process_info)  // partial: current process, type 20 only; other handles and types stop
 SVC_TODO(0x2C, GetThreadInfo)
 SVC_TODO(0x2D, ConnectToPort)
 SVC_TODO(0x2E, SendSyncRequest1)
