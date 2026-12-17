@@ -68,9 +68,8 @@ add_library(pica_gl STATIC runtime/pica/replay/png.cpp runtime/pica/replay/egl.c
 target_include_directories(pica_gl PUBLIC runtime/pica/replay)
 target_link_libraries(pica_gl PUBLIC pica PkgConfig::MESA_GLES Threads::Threads)
 target_compile_options(pica_gl PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
-# pica-replay: the host tool for the GL image path (clear, compare); the remaining subcommands
-# stop by name until their tickets add them.
-add_executable(pica-replay runtime/pica/replay/main.cpp)
+# pica-replay: the host tool for runtime/pica's GL path (replay, clear, frames, digest, compare).
+add_executable(pica-replay runtime/pica/replay/main.cpp runtime/pica/replay/replay.cpp)
 target_link_libraries(pica-replay PRIVATE pica_gl)
 target_compile_options(pica-replay PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
 set_target_properties(pica-replay PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
@@ -79,6 +78,11 @@ file(GLOB PICA_GL_TESTS CONFIGURE_DEPENDS tests/pica/g_*.cpp)
 foreach(src ${PICA_GL_TESTS})
   get_filename_component(name ${src} NAME_WE)
   add_executable(pica_${name} ${src})
+  # g_session drives the replay's session (replay.h) and g_leftout the player's mode; both live
+  # in replay.cpp.
+  if(name STREQUAL "g_session" OR name STREQUAL "g_leftout")
+    target_sources(pica_${name} PRIVATE runtime/pica/replay/replay.cpp)
+  endif()
   target_link_libraries(pica_${name} PRIVATE pica_gl)
   target_compile_options(pica_${name} PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
   set_target_properties(pica_${name} PROPERTIES OUTPUT_NAME ${name}
