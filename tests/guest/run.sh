@@ -80,6 +80,25 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     else
       echo "FAIL: guest accepted a --romfs range past the end of its file (exit $g_bad_romfs)"; tail -3 "$FIX/guest-badromfs.txt"; fail=1
     fi
+    long_dir=$(python3 -c 'print("x" * 5000)')
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --save-dir "" >"$FIX/guest-empty-savedir.txt" 2>&1; g_empty_save=$?
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --save-dir "$long_dir" >"$FIX/guest-long-savedir.txt" 2>&1; g_long_save=$?
+    set -e
+    if [ "$g_empty_save" -eq 2 ] &&
+       grep -q '^guest: FAIL save-dir: the directory name is empty or too long$' "$FIX/guest-empty-savedir.txt" &&
+       ! grep -q '^guest: enter' "$FIX/guest-empty-savedir.txt"; then
+      echo "ok:   guest refuses an empty --save-dir"
+    else
+      echo "FAIL: guest accepted an empty --save-dir (exit $g_empty_save)"; tail -3 "$FIX/guest-empty-savedir.txt"; fail=1
+    fi
+    if [ "$g_long_save" -eq 2 ] &&
+       grep -q '^guest: FAIL save-dir: the directory name is empty or too long$' "$FIX/guest-long-savedir.txt" &&
+       ! grep -q '^guest: enter' "$FIX/guest-long-savedir.txt"; then
+      echo "ok:   guest refuses a --save-dir name that is too long"
+    else
+      echo "FAIL: guest accepted a too-long --save-dir (exit $g_long_save)"; tail -3 "$FIX/guest-long-savedir.txt"; fail=1
+    fi
     # Both Thumb-code ranges passed by the test keep every instruction-shaped word untouched
     # and uncounted; the normal ARM rewrite kinds outside them are still rewritten and counted.
     if [ "$g4" -eq 0 ] &&
@@ -118,6 +137,43 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
         echo "ok:   guest test $short"
       else
         echo "FAIL: guest test $short (exit $grc):"; grep -v '^svc ' "$FIX/guest-$tname.txt" | tail -8; fail=1
+      fi
+      if [ "$tname" = t_fs_save_archive ]; then
+        savedata=$FIX/guest-save-$tname/savedata
+        if [ -d "$savedata" ] && [ -z "$(ls -A "$savedata")" ]; then
+          echo "ok:   guest test fs_save_archive leaves savedata/ empty"
+        else
+          echo "FAIL: t_fs_save_archive did not leave an empty savedata/"
+          ls -la "$FIX/guest-save-$tname" 2>&1 || true; fail=1
+        fi
+      fi
+      if [ "$tname" = t_fs_save_write ]; then
+        if python3 - "$FIX/guest-save-$tname/savedata/new.bin" <<'PY'
+import os, sys
+p = sys.argv[1]
+if not os.path.isfile(p):
+    sys.exit(1)
+data = open(p, "rb").read()
+want = bytearray((i * 7 + 3) & 0xFF for i in range(0x14DC))
+for i in range(4):
+    want[0x14D8 + i] = ((1 + i) * 7 + 3) & 0xFF
+sys.exit(0 if data == bytes(want) else 1)
+PY
+        then
+          echo "ok:   guest test fs_save_write leaves savedata/new.bin with the written bytes"
+        else
+          echo "FAIL: t_fs_save_write left no matching savedata/new.bin"
+          ls -l "$FIX/guest-save-$tname/savedata" 2>&1 || true; fail=1
+        fi
+      fi
+      if [ "$tname" = t_fs_save_delete ]; then
+        savedata=$FIX/guest-save-$tname/savedata
+        if [ -f "$savedata/kept.bin" ] && [ ! -e "$savedata/gone.bin" ]; then
+          echo "ok:   guest test fs_save_delete leaves kept.bin and removes gone.bin"
+        else
+          echo "FAIL: t_fs_save_delete did not remove gone.bin and keep kept.bin"
+          ls -la "$savedata" 2>&1 || true; fail=1
+        fi
       fi
     done
     # s_<name>.c: a program that must be STOPPED - it asks for something that has no
