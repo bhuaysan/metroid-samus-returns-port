@@ -30,6 +30,7 @@ struct ServiceEntry {
 
 constexpr ServiceEntry kServices[] = {
     {"APT:A", 5, kServiceAptU},
+    {"fs:USER", 7, kServiceFsUser},
     {"ndm:u", 5, kServiceNdm},
     {nullptr, 0, kServiceSrv},
 };

@@ -67,6 +67,9 @@ void svc_send_sync_request(GuestCpu* cpu) {
     case kServiceAptU:
       apt_request(cmd);
       break;
+    case kServiceFsUser:
+      fs_request(cmd);
+      break;
     case kServiceNdm:
       ndm_request(cmd);
       break;
