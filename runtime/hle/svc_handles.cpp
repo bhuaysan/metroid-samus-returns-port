@@ -10,15 +10,20 @@ void svc_create_address_arbiter(GuestCpu* cpu) {
   cpu->r[0] = kResultSuccess;
 }
 
-// svc 0x22 ArbitrateAddress. In: r0 arbiter handle, r1 address, r2 type, r3 value (s32), r4/r5
-// timeout. Out: r0 result. 3dbrew "Multi-threading"
+// svc 0x22 ArbitrateAddress. In: r0 arbiter handle, r1 address, r2 type, r3 value (signed
+// 32-bit), r4/r5 timeout. Out: r0 result. 3dbrew "Multi-threading"
 // (https://www.3dbrew.org/wiki/Multi-threading), ArbitrateAddress: SIGNAL (0) "will resume up to
 // value of the threads waiting on addr using an arbiter, starting with the highest-priority
 // threads. If value is negative, all of these threads are released"; WAIT_IF_LESS_THAN (1) puts
 // the thread "to sleep if that word is smaller than value" until a SIGNAL of the address;
 // DECREMENT_AND_WAIT_IF_LESS_THAN (2) "will furthermore decrement the memory value before the
-// comparison". The waiters belong to the arbiter. The types with a timeout (3, 4) stop. A wait
-// answers 0 whether it slept or not, and the word is compared as an s32.
+// comparison". The types with a timeout (3, 4) stop.
+// ASSUMPTION: waiters belong to the arbiter and are keyed by (arbiter, address); no saved page
+// says two arbiters share waiters at one address; flips if a saved page gives a different scope.
+// ASSUMPTION: a wait that does not sleep answers 0 like one that slept; no saved page gives the
+// result of the non-sleeping path; flips if a saved page gives another result.
+// ASSUMPTION: the memory word is compared as signed 32-bit; no saved page spells out the
+// signedness; flips if a saved page says it is unsigned.
 void svc_arbitrate_address(GuestCpu* cpu) {
   KObject* arbiter = handle_get(cpu->r[0], ObjKind::arbiter);
   if (arbiter == nullptr) {
@@ -57,7 +62,10 @@ void svc_arbitrate_address(GuestCpu* cpu) {
 // https://www.3dbrew.org/wiki/Multi-threading, Threads). Ending a thread from outside is not
 // implemented, so closing the last handle of a CreateThread thread that has not exited stops.
 // The main thread is exempt: no handle to it is created here, only duplicates of 0xFFFF8000,
-// and closing those must not end it; no saved page says what else holds it.
+// and closing those must not end it.
+// ASSUMPTION: closing the last handle to the main thread does not end it (no saved page says
+// what else holds it); flips if a saved page or a game run shows the main thread ends when its
+// last duplicate is closed.
 void svc_close_handle(GuestCpu* cpu) {
   KObject* object = handle_get_any(cpu->r[0]);
   if (object != nullptr && object->kind == ObjKind::thread && thread_created_and_running(object) &&

@@ -44,6 +44,8 @@ void threads_preempt();
 // owner has locked it (0 while it is free), KObject::p is the owner's thread object, and a wait
 // that returns for it locks it once more for the waiter. count is 1 to kMaxWaitObjects; the
 // list is copied, the caller's array may go.
+// ASSUMPTION: a mutex is recursive for its owner and KObject::b counts the locks; no saved page
+// says so; flips if a saved page says the wait blocks or fails instead.
 constexpr uint32_t kMaxWaitObjects = 64;   // our limit, not the kernel's: svc_sync.cpp stops above it
 // 3dbrew "SVC" (https://www.3dbrew.org/wiki/SVC), kernel error-codes: "Timeout occurred with
 // svcWaitSynchronization*, when timeout is not ~0".
@@ -53,6 +55,9 @@ void threads_wait_any(KObject* const* objects, uint32_t count, int64_t timeout_n
 // Unlock a mutex the calling thread holds once; the last unlock frees it and hands it to the
 // highest-priority thread that waits for it. False, and nothing changes, if the caller does
 // not hold it.
+// ASSUMPTION: each call removes one lock the caller holds, and the last release wakes its
+// waiters; no saved page says so; flips if a saved page says it releases all locks or wakes
+// differently.
 bool threads_release_mutex(KObject* mutex);
 
 // Mark an event signalled and wake the threads that wait for it (a ONESHOT event wakes

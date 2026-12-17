@@ -12,10 +12,12 @@ namespace {
 constexpr uint32_t kMaxWait = kMaxWaitObjects;   // threads.h: our limit, not the kernel's; more stops
 }
 
-// svc 0x14 ReleaseMutex. In: r0 mutex handle. Out: r0 result. Undoes one lock of the caller's;
-// the last one frees the mutex and wakes a waiter. Signature: Result ReleaseMutex(Handle mutex)
-// (3dbrew "SVC"). What the kernel answers when the caller does not hold the mutex is not on a
-// saved page: that stops.
+// svc 0x14 ReleaseMutex. In: r0 mutex handle. Out: r0 result. Signature: Result ReleaseMutex(Handle
+// mutex) (3dbrew "SVC"). What the kernel answers when the caller does not hold the mutex is not
+// on a saved page: that stops.
+// ASSUMPTION: each call removes one lock the caller holds, and the last one frees the mutex and
+// wakes a waiter; no saved page gives the lock count or the wake on release; flips if a saved
+// page says ReleaseMutex releases all locks or wakes differently.
 void svc_release_mutex(GuestCpu* cpu) {
   KObject* m = handle_get(cpu->r[0], ObjKind::mutex);
   if (m == nullptr) {
@@ -67,7 +69,9 @@ void svc_clear_event(GuestCpu* cpu) {
 // r3 wait-all flag, r4 timeout ns high. Out: r0 result, r1 index of the handle that woke it.
 // Only "any of them" is implemented; wait-all stops.
 // Waitable: events, threads, semaphores and mutexes (3dbrew "Multi-threading", Synchronization).
-// A thread that waits on a mutex it already holds locks it once more.
+// ASSUMPTION: a mutex is recursive for its owner, so a thread that waits on a mutex it already
+// holds locks it once more; no saved page says so; flips if a saved page says the wait blocks or
+// fails instead.
 // The timeout: -1 waits for ever; 0 and above end the wait when the virtual clock reaches now +
 // timeout (threads.cpp), 0 at once when nothing is signalled; either answers 0x09401BFE,
 // "Timeout occurred with svcWaitSynchronization*, when timeout is not ~0" (3dbrew "SVC",

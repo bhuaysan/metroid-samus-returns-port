@@ -259,8 +259,10 @@ void wait_for_turn(GuestThread* t) {
 bool try_acquire(KObject* o, GuestThread* by) {   // a signalled object satisfies one waiter
   // A mutex is free while KObject::b is 0; a wait locks it for the waiter, which becomes its
   // owner (KObject::p, its thread object). 3dbrew "Multi-threading" (Synchronization): "KMutex:
-  // Acquires a lock on the mutex (blocks until this succeeds)". The owner's own wait locks it
-  // once more and returns at once: KObject::b counts the locks.
+  // Acquires a lock on the mutex (blocks until this succeeds)".
+  // ASSUMPTION: a mutex is recursive for its owner and KObject::b counts the locks, so the
+  // owner's own wait locks it once more and returns at once; no saved page says so; flips if a
+  // saved page says the wait blocks or fails instead.
   if (o->kind == ObjKind::mutex) {
     if (o->b != 0 && o->p == by->object) {
       ++o->b;
@@ -418,6 +420,9 @@ void threads_wait_any(KObject* const* objects, uint32_t count, int64_t timeout_n
   pthread_mutex_unlock(&g_lock);
 }
 
+// ASSUMPTION: each call releases one lock of the owner's, and only the last release frees the
+// mutex and wakes its waiters; no saved page gives the lock count; flips if a saved page says
+// ReleaseMutex releases all locks or wakes differently.
 bool threads_release_mutex(KObject* mutex) {
   pthread_mutex_lock(&g_lock);
   GuestThread* me = g_owner;
