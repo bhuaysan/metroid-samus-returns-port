@@ -3,6 +3,15 @@
 # qemu-arm. Run by tests/run.sh, or alone: sh tests/guest/run.sh
 . "$(dirname "$0")/../lib.sh"
 
+# The title table needs no guest: it is built for this host and asked directly.
+if c++ -std=c++20 -Wall -Wextra -Werror tests/guest/title_table.cpp runtime/guest/title.cpp -o "$FIX/title_table" \
+     >"$FIX/title_table.txt" 2>&1 && "$FIX/title_table" >"$FIX/title_table.txt" 2>&1 &&
+   [ "$(cat "$FIX/title_table.txt")" = "PASS title_table" ]; then
+  echo "ok:   the title table has the Samus Returns row, its languages and nothing else"
+else
+  echo "FAIL: tests/guest/title_table.cpp:"; cat "$FIX/title_table.txt"; fail=1
+fi
+
 GUEST_NDK=${ANDROID_NDK:-$HOME/Tools/android-sdk/ndk/27.2.12479018}
 if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
    command -v qemu-arm >/dev/null 2>&1 && unshare -Urpf true 2>/dev/null; then
@@ -27,6 +36,17 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
       echo "ok:   guest runs the synthetic program: every rewritten kind behaves like the original"
     else
       echo "FAIL: guest smoke run (exit $g1):"; cat "$FIX/guest-smoke.txt"; fail=1
+    fi
+    # An image without a row runs without one, and the guest names its hash: the one computed from
+    # the file alone.
+    h1=$(python3 tests/guest/image-hash.py "$FIX/guest/smoke.elf"); h2=$(python3 tests/guest/image-hash.py "$FIX/guest/stop.elf")
+    if [ "$h1" != "$h2" ] &&
+       grep -qxF "guest: title none: image $h1 is not a known title (runtime/guest/title.cpp)" "$FIX/guest-smoke.txt" &&
+       grep -qxF "guest: title none: image $h2 is not a known title (runtime/guest/title.cpp)" "$FIX/guest-stop.txt"; then
+      echo "ok:   the guest names the hash of an image without a title row"
+    else
+      echo "FAIL: the guest's image hash (expected $h1 and $h2):"
+      grep -h '^guest: title' "$FIX/guest-smoke.txt" "$FIX/guest-stop.txt"; fail=1
     fi
     if [ "$g2" -eq 3 ] &&
        grep -q '^guest: STOP unimplemented svc 0x04 GetProcessAffinityMask at site 0x00110000$' "$FIX/guest-stop.txt" &&

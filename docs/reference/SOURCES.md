@@ -54,3 +54,5 @@
 - <https://registry.khronos.org/OpenGL-Refpages/es3.0/html/glGetUniformLocation.xhtml> — 2026-12-17 — sha256 4a46a04b1056e9f392d6a1194c887561cb64b4233f2aad697080154aa3d158f4
 - <https://registry.khronos.org/OpenGL-Refpages/es3.0/html/glBlendFuncSeparate.xhtml> — 2026-12-17 — sha256 bdcfe3f81833435faae5947c17aa28166900748d85b23b0e16edf5e8d1c9538d
 - <https://registry.khronos.org/OpenGL-Refpages/es3.0/html/glBlendColor.xhtml> — 2026-12-17 — sha256 c5e8417663e446723128191d74dbed668f6a49de81bc0e39cf6a0c3666ac2ed4
+- <https://www.3dbrew.org/wiki/Config_Savegame> — 2026-12-17 — sha256 ac67699e8904d3d2be665bc8b175a8db55160dd2b5ba88a6537b2b75f3c34d2c
+- <https://www.3dbrew.org/wiki/Nandrw/sys/SecureInfo_A> — 2026-12-17 — sha256 ff21bef05ff2e0206b8127b9bb085f9f57eacd7680dfefb1c7b3d9790bcec64b

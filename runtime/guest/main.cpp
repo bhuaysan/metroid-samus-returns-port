@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "../hle/state.h"
 #include "guest.h"
 #include "title.h"
 
@@ -15,8 +16,8 @@ __thread GuestCpu g_cpu __attribute__((tls_model("local-exec")));
 
 namespace {
 // Test-only path: tests/guest/thumb_ranges supplies its synthetic inclusive ranges as
-// "START-END,START-END" in hex through GUEST_TEST_THUMB_RANGES. The real ranges belong to
-// the title-row ticket; no other caller sets this variable.
+// "START-END,START-END" in hex through GUEST_TEST_THUMB_RANGES. The real ranges are in the title's
+// row (title.cpp); no other caller sets this variable.
 constexpr unsigned kMaxTestRanges = 8;
 ThumbRange g_test_ranges[kMaxTestRanges];
 
@@ -76,9 +77,14 @@ int main(int argc, char** argv) {
   fprintf(stderr, "guest: image exec 0x%08x+0x%x end 0x%08x entry 0x%08x stack 0x%x\n",
           unsigned(image.exec_addr), unsigned(image.exec_size), unsigned(image.image_end),
           unsigned(image.entry), unsigned(image.stack_size));
+  // The title: the row of the decoded image's hash (title.h), before anything patches it.
+  const uint64_t image_hash = state_image_hash(image);
+  const Title* title = title_by_hash(image_hash);
+  if (title != nullptr) fprintf(stderr, "guest: title %s\n", title->name);
+  else fprintf(stderr, "guest: title none: image 0x%016llx is not a known title (runtime/guest/title.cpp)\n",
+               (unsigned long long)image_hash);
   Title test_title{};
   const char* const test_ranges = getenv("GUEST_TEST_THUMB_RANGES");
-  const Title* title = nullptr;
   if (test_ranges != nullptr) {
     if (!parse_test_ranges(test_ranges, g_test_ranges, &test_title.thumb_range_count)) {
       fprintf(stderr, "guest: FAIL option: invalid GUEST_TEST_THUMB_RANGES\n");

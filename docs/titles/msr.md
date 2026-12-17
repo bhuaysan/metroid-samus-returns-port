@@ -165,6 +165,22 @@ in small groups across `0x001203d8`–`0x006ad148`: prologue-shaped halfword
 seeds outside those ranges (literal pools and data), not a contiguous Thumb
 code region.
 
+The two ranges are not alike for the patcher (`runtime/guest/patch.cpp`),
+which looks at every word of the segment (measured on 2026-12-17 with
+`tools/run-guest.sh`):
+
+| | `0x00100048`–`0x00108d49` | `0x002fcee8`–`0x00308cde` |
+| --- | --- | --- |
+| what it holds | Thumb functions and their data; the last one ends at `0x00108d49` | Thumb and A32 code mixed |
+| unconditional `svc` | 0 | 9, among them SendSyncRequest at `0x002fd750` |
+| thread-register reads, barriers | 0, 0 | 3, 1 |
+| Thumb code that looks like a conditional `svc` | 3: `0x00104278`, `0x00104b9c`, `0x00105498` | 0 |
+
+So the title row names the first range only. With it the patcher rewrites 164
+service calls, the number of section 1. Without a range it rewrites 167 and
+damages three places in Thumb code. With both it rewrites 155, and the game
+ends with an illegal instruction before it asks for `APT:A`.
+
 Ghidra decodes two Thumb `svc` words at `0x0065aa88` (`0x84`) and
 `0x0065aa8c` (`0x44`); both are inside a data block, not in Thumb code, and
 are not call sites. No `svc` exists in Thumb code:
@@ -195,5 +211,28 @@ Read this before importing or reviewing such code.
 | VRAM permission | not measured; assumed read-only in `runtime/hle/ipc_gsp.cpp` | no ExHeader dump in this tree; 3dbrew "Memory layout" gives only `0x1F000000`, `0x600000` and "access to this is specified by the exheader" |
 | kernel calls the reference leaves out and this title has | `QueryMemory`, `CreateMutex`, `CreateMemoryBlock`, `UnmapMemoryBlock`, `WaitSynchronization1`, `GetProcessInfo`, `GetThreadId`, `Break` | section 1, against `svc_list.inc` at Okarina-RGDS `6fb560d253cab814765f3bec71058ef5c8ed8950` |
 
+| region | EUR, 2 | section 9 |
+| languages | `en` 1, `fr` 2, `de` 3, `it` 4, `es` 5, `nl` 8 | section 9 |
+
 A value that is missing here is not known to be the same. Find it in the
 ExHeader or in `code.elf` and add it, or mark it as an `ASSUMPTION`.
+
+## 9. Region and languages (`read`)
+
+The dump's NCCH header holds the program id `0x00040000001bfb00` (`+0x118`) and
+the product code `CTR-P-A9AP` (`+0x150`). This is the European release, so the
+console's region is 2 (3dbrew "Nandrw/sys/SecureInfo A", "SecureInfo Region
+Values"). The language values are those of 3dbrew "Config Savegame",
+"Languages".
+
+| address | what it does |
+| --- | --- |
+| `0x00101076` | reads the one byte of cfg block `0x000A0002`, the language |
+| `0x00100fb6` | gets the region |
+| `0x0010109c` | checks the language against the region: for EUR it accepts 1 to 5, 8, 9 and 10 |
+| `0x00100fca` | the region's default language, for one that is not accepted; EUR: 1 |
+| `0x0011f844` | turns the language into the text file the game loads; the call is at `0x0011f864`, the jump table at `0x0011f874` |
+
+EN 1, FR 2, DE 3, IT 4, ES 5 and NL 8 have a text file of their own. PT 9 has a
+case of its own, but it ends at the English file. RU 10 and every other value
+take the English file too.
