@@ -206,9 +206,9 @@ GLuint compile_fragment(const char* source) {
   return 0;
 }
 
-// The lever's program of vertex shader `vs` and fragment shader `fs` (both compiled), linked
-// into one (not separable); 0 and the info log on stderr when it does not link. Both are
-// detached again, as in link_separate().
+// The program of vertex shader `vs` and fragment shader `fs` (both compiled), linked into one
+// (not separable); 0 and the info log on stderr when it does not link. Both are detached again,
+// as in link_separate().
 GLuint link_pair(GLuint vs, GLuint fs, bool retrievable) {
   const GLuint p = glCreateProgram();
   if (retrievable) glProgramParameteri(p, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
@@ -349,8 +349,8 @@ uint32_t Cache::get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t 
   if (c.sources & 1u << pica::kSrcPrimary) add(v.colour, 4);
   // The buffer inputs when a stage reads the buffer (its colour is a uniform).
   if (c.sources & 1u << pica::kSrcPreviousBuffer) add(c.buffer_input, 2);
-  // Source 1 the lighting's colour (a uniform) rather than A291's stand-in: only where it is, so
-  // that every other draw's key stays as it was.
+  // Source 1 is the lighting's colour, a uniform, present only where c.lit is set: keyed only
+  // then, so that every other draw's key stays as it was.
   if (c.lit) add(&c.lit, 1);
   // The texture sources read as (0, 0, 0, 0) (a unit that is off), only where there are any;
   // sources 1 and 2 with lighting off were already the same text (vec4(0.0)).
@@ -381,10 +381,10 @@ uint32_t Cache::get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t 
     }
   }
   add(&text_hash, 8);
-  if (linked) add(&linked, 1);  // only with the lever: every other key stays as it was
+  if (linked) add(&linked, 1);  // only with the `linked` flag: every other key stays as it was
   for (uint32_t i = 0; i < n_; ++i) {
     if (entries_[i].key != key) continue;
-    // Under the lever an entry without a linked program is a pending pair's (no other is made).
+    // With `linked`, an entry without a linked program is a pending pair's (no other is made).
     if (linked && entries_[i].program.linked == 0) refresh(i);
     *program = entries_[i].program;
     return pica::kNumRegs;
