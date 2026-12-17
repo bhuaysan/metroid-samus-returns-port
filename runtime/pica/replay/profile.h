@@ -86,16 +86,27 @@ void format_changes(char* buf, unsigned long size);
 
 // What a slow texture miss (kTexUpload) spent its time on. While tex_slow_ns is non-zero, a
 // texture cache times each miss's decode (with the rows' reversal) and its GL calls apart and
-// reads the thread's rusage around it (getrusage(2) RUSAGE_THREAD); a miss whose whole took
-// tex_slow_ns or more is kept in tex_slow[] for its caller to print and clear (one thread, the
-// replay's). The kernel's memory counters (MemStat) are read after a slow miss, and before it
-// either at each miss (tex_mem_each) or from the last tex_mem_mark() (the caller's, e.g. once a
-// second). 0 (the default): nothing is timed, read or kept.
+// reads the thread's rusage around it (getrusage(2) RUSAGE_THREAD returns the calling thread's
+// resource usage, https://man7.org/linux/man-pages/man2/getrusage.2.html, listed in
+// docs/reference/SOURCES.md); a miss whose whole took tex_slow_ns or more is kept in tex_slow[]
+// for its caller to print and clear (one thread, the replay's). The kernel's memory counters
+// (MemStat) are read after a slow miss, and before it either at each miss (tex_mem_each) or from
+// the last tex_mem_mark() (the caller's, e.g. once a second). 0 (the default): nothing is timed,
+// read or kept.
 struct MemStat {
   bool ok;                     // both files read
   uint64_t some_us, full_us;   // /proc/pressure/memory: the "some" and "full" lines' total=
+                               // in us (https://www.kernel.org/doc/html/latest/accounting/psi.html)
   // /proc/vmstat: pgscan_direct, pgsteal_direct, pgscan_kswapd, allocstall_* summed,
   // compact_stall, pgmajfault, pgfault, nr_free_pages (a level, not a count)
+  // (https://man7.org/linux/man-pages/man5/proc_vmstat.5.html lists nr_free_pages, pgfault,
+  // pgmajfault, compact_stall, zone-suffixed pgscan_*/pgsteal_* counters and allocstall).
+  // ASSUMPTION: the target /proc/vmstat has the bare pgscan_direct, pgsteal_direct and
+  // pgscan_kswapd totals and allocstall_dma, allocstall_dma32, allocstall_normal,
+  // allocstall_movable and allocstall_device; these were seen in /proc/vmstat on the x86-64
+  // Linux 7.3.8 host, not on either target device. Flips if a target kernel spells the counters
+  // only per zone (no bare totals) or has only bare allocstall or another zone list, so a field
+  // reads as 0.
   uint64_t scan_direct, steal_direct, scan_kswapd, allocstall, compact_stall, majfault, fault,
       free_pages;
 };

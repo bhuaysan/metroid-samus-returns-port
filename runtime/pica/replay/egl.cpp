@@ -1,7 +1,10 @@
 // The headless context (egl.h). EGL_MESA_platform_surfaceless gives an EGLDisplay with no native
 // surfaces, from eglGetPlatformDisplay with EGL_PLATFORM_SURFACELESS_MESA and EGL_DEFAULT_DISPLAY;
-// support is read from the EGL_EXTENSIONS of EGL_NO_DISPLAY. EGL_KHR_surfaceless_context allows
-// eglMakeCurrent with EGL_NO_SURFACE for draw and read.
+// support is read from the EGL_EXTENSIONS of EGL_NO_DISPLAY
+// (https://registry.khronos.org/EGL/extensions/MESA/EGL_MESA_platform_surfaceless.txt).
+// EGL_KHR_surfaceless_context allows eglMakeCurrent with EGL_NO_SURFACE for draw and read
+// (https://registry.khronos.org/EGL/extensions/KHR/EGL_KHR_surfaceless_context.txt). Both pages
+// are listed in docs/reference/SOURCES.md.
 #include "egl.h"
 
 #include <EGL/egl.h>

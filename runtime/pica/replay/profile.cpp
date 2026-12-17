@@ -66,8 +66,14 @@ uint64_t field(const char* text, const char* key) {
 
 void memstat_read(MemStat* m) {
   memset(m, 0, sizeof *m);
-  // The buffer holds /proc/vmstat whole on the device.
+  // ASSUMPTION: /proc/vmstat fits in 16384 bytes on both target devices (the RG DS and the RG
+  // DS Plus); on the RG DS Plus under Linux 7.2 it measured about 190 lines, under 8 KB, and no
+  // measurement exists for the RG DS. read_all() keeps at most 16383 bytes; flips if /proc/vmstat
+  // is longer than that on either device, so later fields would read as 0.
   char buf[16384];
+  // /proc/pressure/memory: the "some" and "full" lines' total= in us
+  // (https://www.kernel.org/doc/html/latest/accounting/psi.html, listed in
+  // docs/reference/SOURCES.md).
   if (read_all("/proc/pressure/memory", buf, sizeof buf) <= 0) return;
   const char* full = strstr(buf, "full ");
   const char* some_total = strstr(buf, "total=");
@@ -75,6 +81,9 @@ void memstat_read(MemStat* m) {
   if (some_total == nullptr || full_total == nullptr) return;
   m->some_us = strtoull(some_total + 6, nullptr, 10);
   m->full_us = strtoull(full_total + 6, nullptr, 10);
+  // /proc/vmstat: field names are the ASSUMPTION at MemStat in profile.h; documented fields are
+  // on https://man7.org/linux/man-pages/man5/proc_vmstat.5.html (listed in
+  // docs/reference/SOURCES.md).
   if (read_all("/proc/vmstat", buf, sizeof buf) <= 0) return;
   m->scan_direct = field(buf, "pgscan_direct ");
   m->steal_direct = field(buf, "pgsteal_direct ");
@@ -97,6 +106,9 @@ void tex_mem_mark() {
 // The mark as the next slow miss's `before`.
 const MemStat& tex_mem_marked() { return g_mark; }
 
+// Thread counters are getrusage(2) RUSAGE_THREAD's ru_minflt, ru_majflt, ru_nvcsw, ru_nivcsw,
+// ru_utime and ru_stime (https://man7.org/linux/man-pages/man2/getrusage.2.html); the memory
+// counters and their /proc sources are the MemStat comment in profile.h.
 void format_tex_miss(char* buf, unsigned long size, const TexMiss& m) {
   int at = snprintf(buf, size,
                     "TEXMISS addr 0x%08x format %u %ux%u levels %u bytes %u: ms total %.3f decode "
