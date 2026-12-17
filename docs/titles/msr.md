@@ -255,3 +255,17 @@ Read from `build/import/code.elf` at the addresses below.
   result, `r1` out = thread ID. The saved 3dbrew "SVC" page lists
   `GetThreadId(u32* threadId, Handle thread)`; its "Kernel ABI" page has no 0x37 register
   row.
+
+## 11. Kernel call site for CreateMutex (`read`)
+
+Read from `build/import/code.elf` at the addresses below.
+
+- CreateMutex (svc 0x13): the wrapper `0x0021f914`-`0x0021f928` saves `r0` on the stack,
+  issues `svc #0x13` at `0x0021f918`, then stores the returned `r1` into the saved `r0` and
+  returns `r0`. Its caller passes `r0` = a stack output word (`0x00425f4c` moves `sp` into
+  `r0`) and `r1 = 0` (`0x00425f2c` sets `r1` to 0); the call is at `0x00425f50`, returning to
+  `0x00425f54`. The register contract is therefore `r1` in = initially locked,
+  `r0` out = result, `r1` out = mutex handle; `r0` is the caller's output pointer, not a
+  handle to write. The saved 3dbrew "SVC" page lists
+  `CreateMutex(Handle* mutex, bool initialLocked)`; its "Kernel ABI" page has no 0x13
+  register row.

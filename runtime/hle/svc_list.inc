@@ -23,7 +23,7 @@ SVC_TODO(0x0F, GetThreadIdealProcessor)
 SVC_TODO(0x10, SetThreadIdealProcessor)
 SVC_TODO(0x11, GetCurrentProcessorNumber)
 SVC_TODO(0x12, Run)
-SVC_TODO(0x13, CreateMutex)
+SVC(0x13, CreateMutex, svc_create_mutex)  // partial: initially unlocked only (r1 == 0); other values stop; r0 result, r1 handle out; game site and 3dbrew "SVC" in docs/titles/msr.md section 11
 SVC(0x14, ReleaseMutex, svc_release_mutex)  // partial: one lock of the caller's (ASSUMPTION in svc_sync.cpp); the last wakes a waiter; a mutex not held stops
 SVC_TODO(0x15, CreateSemaphore)
 SVC_TODO(0x16, ReleaseSemaphore)
