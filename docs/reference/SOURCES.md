@@ -54,8 +54,6 @@
 - <https://registry.khronos.org/OpenGL-Refpages/es3.0/html/glGetUniformLocation.xhtml> — 2026-12-17 — sha256 4a46a04b1056e9f392d6a1194c887561cb64b4233f2aad697080154aa3d158f4
 - <https://registry.khronos.org/OpenGL-Refpages/es3.0/html/glBlendFuncSeparate.xhtml> — 2026-12-17 — sha256 bdcfe3f81833435faae5947c17aa28166900748d85b23b0e16edf5e8d1c9538d
 - <https://registry.khronos.org/OpenGL-Refpages/es3.0/html/glBlendColor.xhtml> — 2026-12-17 — sha256 c5e8417663e446723128191d74dbed668f6a49de81bc0e39cf6a0c3666ac2ed4
-- <https://www.3dbrew.org/wiki/Config_Savegame> — 2026-12-17 — sha256 ac67699e8904d3d2be665bc8b175a8db55160dd2b5ba88a6537b2b75f3c34d2c
-- <https://www.3dbrew.org/wiki/Nandrw/sys/SecureInfo_A> — 2026-12-17 — sha256 ff21bef05ff2e0206b8127b9bb085f9f57eacd7680dfefb1c7b3d9790bcec64b
 - <https://www.3dbrew.org/wiki/NS_and_APT_Services> — 2026-12-17 — sha256 24d67d53eaa2d21ec59d921c6469a8a798b5c359beb50ff2ec933ac9fdb8aefd
 - <https://www.3dbrew.org/wiki/APT:GetTargetPlatform> — 2026-12-17 — sha256 892cf493385e783517c6ff588293bedd26ef27c2d2314148d1c82d1cf3e4bbbd
 - <https://www.3dbrew.org/wiki/APT:SetScreenCapturePostPermission> — 2026-12-17 — sha256 86eb9232e150e35e882cb4899226a1b7205e7228a61b39bb8b27b30308a677f8
@@ -75,3 +73,7 @@
 - <https://www.3dbrew.org/wiki/APT:ReplySleepQuery> — 2026-12-17 — sha256 498df4f73e912847ff47679a4a41dea15cb1e1d1fb1add7d8ddd9bbdd27c9e81
 - <https://www.3dbrew.org/wiki/FS:InitializeWithSdkVersion> — 2026-12-17 — sha256 549f03c31cf69e9d658fed9b3e6ddac60de8cab9cd15cf377bb15118f61e82cb
 - <https://www.3dbrew.org/wiki/FS:SetPriority> — 2026-12-17 — sha256 ba1689f4835f8f0b3ee9d10ae05c2ea3dc5b881c1c0d26f5123444125c9494bc
+- <https://www.3dbrew.org/wiki/CfgS:GetConfigInfoBlk2> — 2026-12-17 — sha256 6cb6e24f826d00bfd010788a7beb4ddf878755a424124f6fe7d7b8ec37cb6717
+- <https://www.3dbrew.org/wiki/Cfg:SecureInfoGetRegion> — 2026-12-17 — sha256 2e41aee7abd57cde20c14e4fb36ac5ce662165ef9518338c0a5fd7bd56cde538
+- <https://www.3dbrew.org/wiki/Config_Savegame> — 2026-12-17 — sha256 5d989e37b22112fb6b0b50321ca914fd1250af7eae0880439b9858ece7ff6160
+- <https://www.3dbrew.org/wiki/Nandrw/sys/SecureInfo_A> — 2026-12-17 — sha256 9c275c6363dda81c5550005b15a4a1ab92bfd3ba8094114e00672435cdf1fdf5
