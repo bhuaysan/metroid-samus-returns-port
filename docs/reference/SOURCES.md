@@ -105,3 +105,14 @@
 - <https://www.3dbrew.org/wiki/DSP:RecvData> — 2026-12-17 — sha256 a24177bdc4e494f0390b8af8e1cbd6535f2ca0a545aa4fedc6d6f212ed59fa45
 - <https://www.3dbrew.org/wiki/DSP:RecvDataIsReady> — 2026-12-17 — sha256 a74161738b6527b31a8313312c1b0ce8865de735d2d5a56ae00008ec2d32c47b
 - <https://www.3dbrew.org/wiki/DSP:GetHeadphoneStatus> — 2026-12-17 — sha256 7d88bec063e18b8af77930a06de5c1069e391c0fed5c9ae51c52205d3ca72b0e
+- <https://www.3dbrew.org/wiki/GSPGPU:AcquireRight> — 2026-12-18 — sha256 0779107d4ef9e95af032af2d0e8b3b93309be51b2b5b14a47f12e6bcb42d74c8
+- <https://www.3dbrew.org/wiki/GSPGPU:ReleaseRight> — 2026-12-18 — sha256 8eac3064aefeef99048c0772ba2613fb0a1d53b882b40540d06f8d894a51a4d1
+- <https://www.3dbrew.org/wiki/GSPGPU:SaveVramSysArea> — 2026-12-18 — sha256 4fc5c584b6dabe3104db14f7bc9311caaa34ec803e4e509c0292e58e90000eb0
+- <https://www.3dbrew.org/wiki/GSPGPU:RestoreVramSysArea> — 2026-12-18 — sha256 ec97b8b368be7a0f5374cb706a9d011e6032f9854062a671af3b27231f6c666e
+- <https://www.3dbrew.org/wiki/GSPGPU:ImportDisplayCaptureInfo> — 2026-12-18 — sha256 c08b83a12e25010b69ac1fcbf162e327806c360857c783bfdc6d90e0b6d60425
+- <https://www.3dbrew.org/wiki/GSPGPU:RegisterInterruptRelayQueue> — 2026-12-18 — sha256 2b6bfd767cc0e31421180ba4ac5bdc610b537d1fc55c80f98838897e8dc11672
+- <https://www.3dbrew.org/wiki/GSPGPU:TriggerCmdReqQueue> — 2026-12-18 — sha256 c6b6e9212e157ad711ed0ae356577fd035756e67cd3036a03e582ab45d0096f1
+- <https://www.3dbrew.org/wiki/GSPGPU:FlushDataCache> — 2026-12-18 — sha256 7c9165d6356c22d651542cacfd9efa10c6a6454acb664b2a750ac456c8df4cc8
+- <https://www.3dbrew.org/wiki/GSPGPU:SetInternalPriorities> — 2026-12-18 — sha256 c53c7224962cc20d8cbd58464cfb0ebf3c6a70ee3a7d1f67b80fe052e5bdded3
+- <https://www.3dbrew.org/wiki/GSPGPU:SetLcdForceBlack> — 2026-12-18 — sha256 120b8ff2423f16e5f74ecdbd6bdc7f9de90849a4effdd588ce532418c5cb551a
+- <https://www.3dbrew.org/wiki/GSP_Services> — 2026-12-18 — sha256 5d5da276237de984bfae6da7324b8b46de1ec8501f375cb935986a00b006ea72

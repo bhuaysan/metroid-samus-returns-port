@@ -70,6 +70,9 @@ void svc_send_sync_request(GuestCpu* cpu) {
     case kServiceFsUser:
       fs_request(cmd);
       break;
+    case kServiceGsp:
+      gsp_request(cmd);
+      break;
     case kServiceDsp:
       dsp_request(cmd);
       break;
