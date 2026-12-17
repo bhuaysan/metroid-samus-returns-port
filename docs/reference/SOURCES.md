@@ -16,3 +16,5 @@
 - <https://www.3dbrew.org/wiki/Configuration_Memory> — 2026-12-16 — sha256 d677d94fe1409de633ecf680983c34664e7434cda8f8921675a0102545942a0e
 - <https://www.3dbrew.org/wiki/NCCH/Extended_Header> — 2026-12-16 — sha256 4baa95a6037edfe5d2ae0b38ed813d51b8ab31c8733da56c677a916f780a3458
 - <https://www.3dbrew.org/wiki/Kernel_ABI> — 2026-12-16 — sha256 1c844ab1613b352614e6a0f6fd0d68c0a3cb43fa796e0e57a8eaa062c3e342f3
+- <https://www.3dbrew.org/wiki/Multi-threading> — 2026-12-17 — sha256 e79bd06b6da677d43a8a9669e913378e2fe70d05439c517c9ed970eddfc0688b
+- <https://www.3dbrew.org/wiki/Hardware> — 2026-12-17 — sha256 5cb01e251f1caab5ba6b8897ac2ef4684f97f37e1997785c52a8e5205fbd96a4

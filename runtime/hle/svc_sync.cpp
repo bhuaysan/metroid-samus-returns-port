@@ -1,0 +1,106 @@
+// svc 0x14 ReleaseMutex, 0x17 CreateEvent, 0x18 SignalEvent, 0x19 ClearEvent and 0x25
+// WaitSynchronizationN. Signatures: 3dbrew "SVC" (https://www.3dbrew.org/wiki/SVC); what waiting
+// on each object kind means: 3dbrew "Multi-threading"
+// (https://www.3dbrew.org/wiki/Multi-threading), Synchronization.
+#include <string.h>
+
+#include "handles.h"
+#include "svc_handlers.h"
+#include "threads.h"
+
+namespace {
+constexpr uint32_t kMaxWait = kMaxWaitObjects;   // threads.h: our limit, not the kernel's; more stops
+}
+
+// svc 0x14 ReleaseMutex. In: r0 mutex handle. Out: r0 result. Undoes one lock of the caller's;
+// the last one frees the mutex and wakes a waiter. Signature: Result ReleaseMutex(Handle mutex)
+// (3dbrew "SVC"). What the kernel answers when the caller does not hold the mutex is not on a
+// saved page: that stops.
+void svc_release_mutex(GuestCpu* cpu) {
+  KObject* m = handle_get(cpu->r[0], ObjKind::mutex);
+  if (m == nullptr) {
+    cpu->r[0] = kResultInvalidHandle;
+    return;
+  }
+  if (!threads_release_mutex(m)) hle_stop("ReleaseMutex on a mutex this thread does not hold");
+  cpu->r[0] = kResultSuccess;
+}
+
+// svc 0x17 CreateEvent. In: r1 reset type. Out: r0 result, r1 event handle.
+// ONESHOT (0) and STICKY (1) only. PULSE (2) stops: 3dbrew "SVC", enum ResetType, says "It's
+// unknown whether PULSE is a valid reset type for events".
+void svc_create_event(GuestCpu* cpu) {
+  const uint32_t type = cpu->r[1];
+  if (type != kResetOneshot && type != kResetSticky) hle_stop("CreateEvent reset type %u", unsigned(type));
+  KObject* e = object_new(ObjKind::event);
+  e->a = type;
+  e->b = 0;
+  cpu->r[1] = handle_open(e);
+  cpu->r[0] = kResultSuccess;
+}
+
+// svc 0x18 SignalEvent. In: r0 event handle. Out: r0 result.
+void svc_signal_event(GuestCpu* cpu) {
+  KObject* e = handle_get(cpu->r[0], ObjKind::event);
+  if (e == nullptr) {
+    cpu->r[0] = kResultInvalidHandle;
+    return;
+  }
+  threads_signal(e);
+  cpu->r[0] = kResultSuccess;
+}
+
+// svc 0x19 ClearEvent. In: r0 event handle. Out: r0 result. Resets the event, so a wait on it
+// blocks until it is signalled again: 3dbrew "SVC", enum ResetType, says STICKY events wake up
+// threads until they are explicitly reset by some thread.
+void svc_clear_event(GuestCpu* cpu) {
+  KObject* e = handle_get(cpu->r[0], ObjKind::event);
+  if (e == nullptr) {
+    cpu->r[0] = kResultInvalidHandle;
+    return;
+  }
+  e->b = 0;
+  cpu->r[0] = kResultSuccess;
+}
+
+// svc 0x25 WaitSynchronizationN. In: r0 timeout ns low, r1 pointer to the handles, r2 count,
+// r3 wait-all flag, r4 timeout ns high. Out: r0 result, r1 index of the handle that woke it.
+// Only "any of them" is implemented; wait-all stops.
+// Waitable: events, threads, semaphores and mutexes (3dbrew "Multi-threading", Synchronization).
+// A thread that waits on a mutex it already holds locks it once more.
+// The timeout: -1 waits for ever; 0 and above end the wait when the virtual clock reaches now +
+// timeout (threads.cpp), 0 at once when nothing is signalled; either answers 0x09401BFE,
+// "Timeout occurred with svcWaitSynchronization*, when timeout is not ~0" (3dbrew "SVC",
+// Kernel error-codes; threads.h). Any other negative timeout stops: no page gives its meaning.
+// ASSUMPTION: a timed-out wait leaves r1 as the caller passed it (no page gives r1 then; flips
+// if a page gives r1 on a timeout or a game site reads the index after one).
+void svc_wait_synchronization_n(GuestCpu* cpu) {
+  const int64_t timeout = int64_t((uint64_t(cpu->r[4]) << 32) | cpu->r[0]);
+  const uint32_t list = cpu->r[1], count = cpu->r[2], wait_all = cpu->r[3];
+  if (timeout < -1) hle_stop("WaitSynchronizationN with a timeout of %lld ns", (long long)timeout);
+  if (wait_all != 0) hle_stop("WaitSynchronizationN for all of %u handles", unsigned(count));
+  if (count == 0 || count > kMaxWait) hle_stop("WaitSynchronizationN on %u handles", unsigned(count));
+  // 3dbrew "SVC" lists 0xE0E01BF5 "an invalid address was used", but no saved page says
+  // WaitSynchronizationN returns it for its handle list: stop, do not guess.
+  if (!guest_range_ok(list, count * 4))
+    hle_stop("WaitSynchronizationN handle list 0x%08x (%u handles) outside guest memory", unsigned(list),
+             unsigned(count));
+  KObject* objects[kMaxWait];
+  for (uint32_t i = 0; i < count; ++i) {
+    uint32_t handle;
+    memcpy(&handle, reinterpret_cast<const void*>(list + i * 4), 4);   // may be unaligned
+    // 0xFFFF8000 names the calling thread (3dbrew "SVC", special-purpose handles; "Multi-threading"
+    // calls it "a handle alias for the currently active thread").
+    objects[i] = handle == kHandleCurrentThread ? thread_current() : handle_get_any(handle);
+    if (objects[i] == nullptr) {
+      cpu->r[0] = kResultInvalidHandle;
+      return;
+    }
+    if (objects[i]->kind != ObjKind::event && objects[i]->kind != ObjKind::thread &&
+        objects[i]->kind != ObjKind::semaphore && objects[i]->kind != ObjKind::mutex)
+      hle_stop("WaitSynchronizationN on a %s", object_kind_name(objects[i]->kind));
+  }
+  // Writes r0 and r1 itself: at once, or, when the thread blocks, by the waker (threads.h).
+  // Nothing may follow: a blocked thread's continuation is only the return to the game.
+  threads_wait_any(objects, count, timeout);
+}
