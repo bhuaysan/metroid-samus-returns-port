@@ -56,3 +56,7 @@
 - <https://registry.khronos.org/OpenGL-Refpages/es3.0/html/glBlendColor.xhtml> — 2026-12-17 — sha256 c5e8417663e446723128191d74dbed668f6a49de81bc0e39cf6a0c3666ac2ed4
 - <https://www.3dbrew.org/wiki/Config_Savegame> — 2026-12-17 — sha256 ac67699e8904d3d2be665bc8b175a8db55160dd2b5ba88a6537b2b75f3c34d2c
 - <https://www.3dbrew.org/wiki/Nandrw/sys/SecureInfo_A> — 2026-12-17 — sha256 ff21bef05ff2e0206b8127b9bb085f9f57eacd7680dfefb1c7b3d9790bcec64b
+- <https://www.3dbrew.org/wiki/NDM_Services> — 2026-12-17 — sha256 5664958e34adadf0e6e6ac58ddf0850e11fb02f2795b50aae64a41c0b227fd47
+- <https://www.3dbrew.org/wiki/NDMU:OverrideDefaultDaemons> — 2026-12-17 — sha256 66a7360e91d952a17ea6e8452347163b2429622f17b3c0e81b777049e2ec90c2
+- <https://www.3dbrew.org/wiki/NDMU:SuspendDaemons> — 2026-12-17 — sha256 a4a77790c2a282bd0a2d3eb75ff4906b71bbd7a16dbf91c0ff32b3d60f834d5c
+- <https://www.3dbrew.org/wiki/NDMU:SuspendScheduler> — 2026-12-17 — sha256 7c9a4a0e0d10540e9a0d8b107a69b0f97ad4d1bb1b349704d524e5413b152749
