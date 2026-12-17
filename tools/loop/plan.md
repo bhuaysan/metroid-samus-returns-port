@@ -11,6 +11,9 @@ What you have:
 - `/in/stop.txt`: the line that ended the last run of the game on `main`;
 - `/in/run.log`: the end of that run's output;
 - `/in/map.md`: the maintainer's import map, with the order of the parts;
+- `/in/milestone.md`, if it exists: the phase the work belongs to, with its
+  goal and its tickets. Write only what this goal needs; a later phase is
+  planned later;
 - `/in/tickets.md`: every open ticket with labels and text, and the titles of
   the closed ones;
 - the reference checkout of Okarina-RGDS, where the runtime comes from.
@@ -27,6 +30,10 @@ What you have:
 4. Write at most three tickets, `/out/tickets/1.md` to `3.md`, the first one
    first. Write fewer when fewer are clear. Write none when every next step
    waits for the maintainer, and say so in `/out/none.md`.
+
+`/skills/to-tickets/SKILL.md` says how to cut work into tickets; its step 3
+holds here. Its steps 4 and 5 do not: you ask nobody, and the driver
+publishes. Its template does not either: yours is below, and it names files.
 
 A ticket is one session's work: one module with its tests, not a whole
 service family. Prefer a row of the map; split it when it is large. Each has

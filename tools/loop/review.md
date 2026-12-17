@@ -7,6 +7,11 @@ notices; nothing but your verdict files leaves this place. You do not repair
 the work. The driver has already run `sh tools/preflight.sh` on these commits,
 and it was green. Green tests are not enough: find what they do not see.
 
+The skill `code-review` in `/skills/` gives the two axes: Standards and Spec.
+The fixed point is `origin/main`, the standards are `AGENTS.md`, the spec is
+the ticket. Do both axes yourself, one after the other, without subagents.
+Its list of code smells is no reason for `fix`; leave it out.
+
 1. Read `AGENTS.md`. Its rules bind the work.
 2. Read the ticket and the text of the pull request below. The text is the
    other session's claim, not a fact.

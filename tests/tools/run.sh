@@ -442,7 +442,11 @@ unset GIT_INDEX_FILE GIT_DIR GIT_WORK_TREE GIT_PREFIX
 LP=$FIX/loop; rm -rf "$LP"; mkdir -p "$LP/stub" "$LP/states" "$LP/repo/tools/loop" "$LP/import"
 cp tools/loop/run.sh tools/loop/release.sh tools/loop/prompt.md tools/loop/review.md \
   tools/loop/rework.md tools/loop/review-hints.sh tools/loop/publish-check.py \
-  tools/loop/plan.md tools/loop/plan-check.py tools/loop/stop-line.sh "$LP/repo/tools/loop/"
+  tools/loop/plan.md tools/loop/plan-check.py tools/loop/stop-line.sh tools/loop/milestone.sh \
+  tools/loop/report.py tools/loop/retro.md tools/loop/start.sh "$LP/repo/tools/loop/"
+for s in tdd diagnosing-bugs codebase-design code-review to-tickets retro writing-for-agents; do
+  mkdir -p "$LP/skills/$s"; echo "The skill $s" >"$LP/skills/$s/SKILL.md"
+done
 REAL_GIT=$(command -v git)
 # The driver's own traffic with GitHub is `git fetch` and `git push`; its local fetches start
 # with an option (-C, -c) and run for real.
@@ -484,6 +488,7 @@ case "$1" in
           v=$(echo "${FAKE_VERDICTS:-pass}" | cut -d ' ' -f "$n")
           if [ -n "$v" ] && [ "$v" != silent ]; then echo "$v" >"$OUT/verdict"; echo "Reason $n" >"$OUT/review.md"; fi ;;
         *-rework/out) sh "$FAKE_REWORK" ;;
+        *-retro/out) ls -R "$IN" >"$FAKE_LOG/in-retro"; echo "Vorschlag eins" >"$OUT/retro.md" ;;
         *-plan/out) echo x >>"$FAKE_LOG/plans"; sh "$FAKE_PLAN" ;;
         *) if [ -n "${FAKE_SESSION:-}" ]; then sh "$FAKE_SESSION"; fi ;;
       esac
@@ -491,6 +496,7 @@ case "$1" in
   git) shift 5; exec git bundle create -q "$OUT/branch.bundle" "$@" ;;
   sh) if [ "$2" = -c ]; then  # the game
         echo x >>"$FAKE_LOG/plays"
+        [ ! -f next-stop ] || FAKE_STOP=$(cat next-stop)
         printf '%s\n' "${FAKE_BUILD:-GUEST BUILD: PASS build/guest/guest}" "guest: enter" "${FAKE_STOP:-}"
         exit 3
       fi
@@ -512,11 +518,11 @@ case "${1:-} ${2:-}" in
   "repo view") echo owner ;;
   "issue list")
     case "$*" in
-      *"--label ready"*)
+      *"number,title,author,labels,milestone"*)
         if [ -s "$FAKE_LOG/created" ]; then printf '%s\n' "${FAKE_READY_AFTER:-[]}"
         else printf '%s\n' "${FAKE_READY:-[]}"; fi ;;
       *"--state all"*) cat "$FAKE_TICKETS" ;;
-      *"number,body,labels,author"*)
+      *"number,body,labels,author,milestone"*)
         if [ -n "${FAKE_ISSUES_JSON:-}" ]; then cat "$FAKE_ISSUES_JSON"; else printf '[]\n'; fi ;;
       *) echo "fake gh: unexpected issue list: $*" >&2; exit 1 ;;
     esac ;;
@@ -583,14 +589,14 @@ cat >"$EV" <<'JSONL'
 JSONL
 
 # ready <number> <title> [author]: what GitHub answers for the label `ready`.
-ready() { printf '[{"number":%s,"title":"%s","author":{"login":"%s"}}]' "$1" "$2" "${3:-owner}"; }
+ready() { printf '[{"number":%s,"title":"%s","author":{"login":"%s"},"labels":[{"name":"ready"}],"milestone":null}]' "$1" "$2" "${3:-owner}"; }
 # loop_run <case> <VAR=value...>: one call of the driver; its logs are $LP/<case>/{gh,git,...}.
 loop_run() {
   LOG=$LP/$1; shift
   mkdir -p "$LOG"; : >"$LOG/created"; : >"$LOG/plans"; : >"$LOG/plays"
   : >"$LOG/reviews"; : >"$LOG/gh"; : >"$LOG/git"; : >"$LOG/sandbox"; : >"$LOG/preflight"; : >"$LOG/public"
   (cd "$LP/repo" && env PATH="$LP/stub:$PATH" FAKE_LOG="$LOG" SANDBOX="$LP/stub/sandbox.sh" \
-    IMPORT="$LP/import" OKARINA= FAKE_STATE_DIR="$LP/states" MERGE_WAIT=0 PLAN=0 DRY_RUN=0 MAX_TICKETS=1 "$@" \
+    IMPORT="$LP/import" OKARINA= SKILLS="$LP/skills" RETRY_WAITS= NET_WAITS= FAKE_STATE_DIR="$LP/states" MERGE_WAIT=0 PLAN=0 DRY_RUN=0 MAX_TICKETS=1 "$@" \
     sh tools/loop/run.sh)
 }
 # last_run <ticket>: the directory of its latest run.
@@ -649,8 +655,12 @@ check "the clones and the loop's ref are gone after the pull request" \
 check "a page the session saved is kept, a link in its place is not" \
   sh -c '[ -f "$1/page" ] && [ ! -e "$1/link" ] && [ ! -L "$1/link" ]' _ "$LP/repo/private/reference/host"
 check "release.sh runs before the loop picks a ticket" \
-  sh -c '[ "$(grep -n "limit 1000" "$1" | cut -d: -f1)" -lt "$(grep -n "label ready" "$1" | head -n 1 | cut -d: -f1)" ]' \
+  sh -c '[ "$(grep -n "number,body,labels,author" "$1" | cut -d: -f1)" -lt "$(grep -n "title,author,labels,milestone" "$1" | head -n 1 | cut -d: -f1)" ]' \
   _ "$LP/pr/gh"
+check "each kind of session gets its skills, and no other" \
+  sh -c 'grep -q -- "--skill /skills/tdd --skill /skills/diagnosing-bugs --skill /skills/codebase-design --mode" "$1/sandbox" &&
+    grep -q -- "--ro $2/code-review /skills/code-review --net\|--no-skills .*--skill /skills/code-review --mode" "$1/sandbox" &&
+    ! grep -q "/skills/retro\|/skills/to-tickets" "$1/sandbox"' _ "$LP/pr" "$LP/skills"
 
 check "the reviewer gets the rules, the ticket and the pull request's text" \
   sh -c 'grep -q "/out/verdict" "$1" && grep -q "Ticket body" "$1" && grep -q "Change, evidence, risk" "$1"' \
@@ -825,7 +835,8 @@ check "a link in /out is not followed" lacks "$LP/link/public" "a secret"
 
 for verdict in "PREFLIGHT: FAIL" "PREFLIGHT: PASS (skipped: x — not checked, not green)"; do
   expect 0 "the loop handles '$verdict' on the fresh clone" \
-    loop_run red FAKE_READY="$(ready 14 'Red')" FAKE_SESSION="$LP/session-pr" FAKE_PREFLIGHT="$verdict"
+    loop_run red FAKE_READY="$(ready 14 'Red')" FAKE_SESSION="$LP/session-pr" FAKE_PREFLIGHT="$verdict" \
+    FAKE_REWORK="$LP/rework"
   check "'$verdict' is not pushed and blocks the ticket" \
     sh -c '! grep -q push "$1/git" && grep -q "issue edit 14 --add-label blocked" "$1/gh"' _ "$LP/red"
 done
@@ -948,6 +959,153 @@ expect 1 "the loop stops when main does not build" loop_run nobuild PLAN=1 FAKE_
   FAKE_TICKETS="$LP/covered.json" FAKE_READY="$(ready 46 'Work')"
 rm -f "$LP/repo/runs/"*.tsv "$LP/repo/runs/asked.txt"
 
+# Commits that are not green get a repair, and a model API that fails is asked again.
+cat >"$LP/session-red" <<'S'
+echo red >red.txt; git add red.txt; git commit -qm Red; echo pr >"$OUT/outcome"; echo t >"$OUT/title"; echo body >"$OUT/body.md"
+S
+expect 0 "the loop runs a session whose commits are red" \
+  loop_run redwork FAKE_READY="$(ready 47 'Red work')" FAKE_SESSION="$LP/session-red" FAKE_REWORK="$LP/rework-blocked" FAKE_RED=Red
+cat >"$LP/rework-add" <<'S'
+echo more >more.txt; git add more.txt; git commit -qm "Make it green"
+echo pr >"$OUT/outcome"; echo t2 >"$OUT/title"; echo body2 >"$OUT/body.md"
+S
+expect 0 "the loop runs it with a repair that helps" \
+  loop_run redfixed FAKE_READY="$(ready 48 'Red work')" FAKE_SESSION="$LP/session-red" FAKE_REWORK="$LP/rework-add" FAKE_RED=Red
+R=$(last_run 48)
+check "the repair gets the end of the driver's log, and its green commits are reviewed and pushed" \
+  sh -c 'grep -q "    PREFLIGHT: FAIL" "$1/2-rework/prompt.txt" && grep -qx "verdicts pass,pass" "$1/summary.txt" &&
+    grep -qx "rework 1" "$1/summary.txt" && [ "$(cat "$2/pushed")" = "Make it green" ]' _ "$R" "$LP/redfixed"
+check "a repair that fails blocks the ticket, unpushed" \
+  sh -c '! grep -q push "$1/git" && grep -q "issue edit 47 --add-label blocked" "$1/gh"' _ "$LP/redwork"
+
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"503"}}' >"$LP/api-down"
+cat >"$LP/session-api" <<'S'
+echo x >>"$FAKE_LOG/tries"
+[ "$(wc -l <"$FAKE_LOG/tries")" -gt 2 ] || { echo half >half.txt; cat "$FAKE_LOG/../api-down"; exit 0; }
+[ ! -e half.txt ] || exit 9
+S
+cat "$LP/session-pr" >>"$LP/session-api"
+expect 0 "the loop runs while the model API fails twice" \
+  loop_run api RETRY_WAITS="0 0 0" FAKE_READY="$(ready 49 'API')" FAKE_SESSION="$LP/session-api"
+check "the third try, in a new clone, does the work" \
+  sh -c '[ "$(wc -l <"$1/tries")" -eq 3 ] && grep -q "^outcome pr" "$2/summary.txt"' _ "$LP/api" "$(last_run 49)"
+expect 1 "the loop stops when the model API never answers" \
+  loop_run apidown RETRY_WAITS="0" FAKE_READY="$(ready 50 'API')" FAKE_EVENTS="$LP/api-down"
+check "and gives the ticket back" has "$LP/apidown/gh" "issue edit 50 --add-label ready --remove-label in-progress"
+{ cat "$EV"; cat "$LP/api-down"; } >"$LP/api-half"
+expect 0 "the loop goes on after a session that broke off twice" \
+  loop_run apihalf RETRY_WAITS="0 0 0" FAKE_READY="$(ready 51 'API')" FAKE_EVENTS="$LP/api-half"
+check "such a session is tried once more, then its ticket is blocked" \
+  sh -c '[ "$(grep -c "^session" "$1/summary.txt")" -eq 2 ] && grep -qx "outcome blocked" "$1/summary.txt"' _ "$(last_run 51)"
+
+# A milestone, with a GitHub that remembers (fake-gh.py) and real branches in a bare repository.
+MS=$FIX/milestone; rm -rf "$MS"; mkdir -p "$MS/gh" "$MS/bin" "$MS/log"
+printf '#!/bin/sh\nexec python3 -I "%s/tests/tools/fake-gh.py" "$@"\n' "$ROOT" >"$MS/bin/gh"; chmod +x "$MS/bin/gh"
+git -C "$LP/repo" update-ref -d refs/remotes/origin/agent/8-session-with-pr
+git clone -q --bare "$LP/repo" "$MS/gh/origin.git"
+git clone -q "$MS/gh/origin.git" "$MS/repo"
+git -C "$MS/repo" config user.name test; git -C "$MS/repo" config user.email test@example.com
+issue() { # issue <number> <title> <body> <milestone or null> <label or empty>
+  jq -n --argjson n "$1" --arg t "$2" --arg b "$3" --argjson m "$4" --arg l "$5" \
+    '{number:$n,title:$t,body:$b,state:"OPEN",author:{login:"owner"},comments:[],
+      milestone:(if $m then {number:$m} else null end),labels:(if $l == "" then [] else [{name:$l}] end)}'
+}
+{ issue 5 "Outside every milestone" "x" null ready
+  issue 18 "Threads and arbiter" "Switch CreateAddressArbiter on." 1 ready
+  issue 19 "Services" "## Blocked by #18" 1 ""
+  issue 22 "A renderer part" "x" 2 ready
+  issue 23 "Blocked elsewhere" "## Blocked by #18" 2 ""
+  issue 28 "Import map" "everything" null needs-human; } | jq -s '{issues: ., prs: [], milestones: [
+  {number:1,title:"Kernel calls",state:"open",description:"The kernel.\n\nGoal: the run ends with /^guest: STOP GetServiceHandle/\r\n"},
+  {number:2,title:"Renderer",state:"open",description:"Goal: tickets"},
+  {number:3,title:"Later",state:"open",description:"Not cut yet."}]}' >"$MS/gh/state.json"
+# The work of #19 gets the game past the arbiter. Every session notes what its origin/main has.
+cat >"$MS/work" <<'S'
+n=$(git branch --show-current | sed 's/agent\/\([0-9]*\)-.*/\1/')
+echo "$n: $(git ls-tree --name-only origin/main | grep '^work-' | tr '\n' ' ')" >>"$FAKE_LOG/bases"
+echo "$n" >"work-$n.txt"; [ "$n" != 19 ] || echo "guest: STOP GetServiceHandle 'APT:U'" >next-stop
+git add .; git commit -q -m "Work on $n"
+echo pr >"$OUT/outcome"; echo "Title $n" >"$OUT/title"; echo "Change, evidence, risk" >"$OUT/body.md"
+S
+{ echo 'cp "$IN/milestone.md" "$FAKE_LOG/in-milestone"'; proposal 1 "Add the missing kernel call" ""; } >"$MS/plan"
+# mile <case> [milestone] <VAR=value...>: one call of start.sh.
+mile() {
+  M=$MS/log/$1 which=""; shift
+  case "${1:-}" in [0-9]*) which=$1; shift ;; esac
+  mkdir -p "$M"; : >"$M/reviews"; : >"$MS/gh/log"
+  (cd "$MS/repo" && env PATH="$MS/bin:$PATH" FAKE_GH="$MS/gh" FAKE_LOG="$M" SANDBOX="$LP/stub/sandbox.sh" IMPORT="$LP/import" \
+    OKARINA= SKILLS="$LP/skills" RETRY_WAITS= NET_WAITS= MERGE_WAIT=0 NO_INHIBIT=1 FAKE_SESSION="$MS/work" FAKE_PLAN="$MS/plan" \
+    FAKE_STOP="$ARB" FAKE_EVENTS="$EV" "$@" sh tools/loop/start.sh $which)
+}
+state() { jq -e "$1" "$MS/gh/state.json" >/dev/null; }
+report_of() { ls "$MS/repo/runs/reports/"*-milestone-"$1".md | tail -n 1; }
+on_branch() { git -C "$MS/gh/origin.git" ls-tree --name-only "$1" | grep -qx "$2"; }
+
+MS_MAIN=$(git -C "$MS/gh/origin.git" rev-parse main)
+expect 0 "start.sh works through the first milestone" mile first
+check "its tickets are done in order, each on the work before it, with the planned one last" \
+  sh -c 'printf "%s\n" "18: " "19: work-18.txt " "29: work-18.txt work-19.txt " | sed "s/^29/$2/" | cmp -s - "$1"' \
+  _ "$MS/log/first/bases" "$(tail -n 1 "$MS/log/first/bases" | cut -d: -f1)"
+check "they are closed, though nothing reached main" \
+  state '[.issues[] | select(.milestone.number == 1) | .state] == ["CLOSED","CLOSED","CLOSED"]'
+check "the driver merged into the milestone's branch only" \
+  sh -c '[ "$(git -C "$1/gh/origin.git" rev-parse main)" = "$2" ]' _ "$MS" "$MS_MAIN"
+check "and the branch holds the work" on_branch milestone/1-kernel-calls work-19.txt
+check "a ready ticket outside the milestone is left alone, and so is one of another" \
+  state '[.issues[] | select(.number == 5 or .number == 22 or .number == 23) | .state + (.labels | map(.name) | join(","))] == ["OPENready","OPENready","OPEN"]'
+check "the planner was asked once, for this milestone, and its ticket belongs to it" \
+  sh -c '[ "$(wc -l <"$1/plans")" -eq 1 ] && grep -q "^# Kernel calls" "$1/in-milestone" && grep -q "#19 Services (OPEN)" "$1/in-milestone"' _ "$MS/log/first"
+check "one pull request to main is open and names the tickets and the goal" \
+  state '[.prs[] | select(.base == "main")] | length == 1 and (.[0] | .state == "OPEN" and .head == "milestone/1-kernel-calls"
+    and (.body | contains("- #18 Threads") and contains("GetServiceHandle") and contains("nobody reviewed the sum")))'
+R1=$(report_of 1)
+check "the report says in German what is done, what it cost and what to do" \
+  sh -c 'grep -q "Kernel calls: fertig" "$1" && grep -q "3 erledigt, 0 offen" "$1" && grep -q "mergen" "$1" && grep -q "^| #18 Threads" "$1" &&
+    grep -q "zuletzt mit: .guest: STOP GetServiceHandle" "$1" && grep -q "Kosten: 0.0[0-9] USD" "$1" && grep -q "Vorschlag eins" "$1"' _ "$R1"
+check "the last session got the report, the reviews and the events" \
+  sh -c 'grep -q "report.md" "$1" && grep -q "review.md" "$1" && grep -q "1-work.events.jsonl.gz" "$1"' _ "$MS/log/first/in-retro"
+check "the report is not published" sh -c '! grep -rq "erledigt" "$1"' _ "$MS/gh/state.json"
+
+expect 0 "a second start waits for the merge" mile second
+check "and starts nothing" sh -c 'case "$1" in *"waits for your merge"*) [ ! -e "$2/sandbox" ] ;; *) exit 1 ;; esac' _ "$LAST_OUT" "$MS/log/second"
+FAKE_GH=$MS/gh "$MS/bin/gh" pr merge "$(jq '.prs[] | select(.base == "main") | .number' "$MS/gh/state.json")" --merge x
+
+expect 0 "after the merge the next milestone starts" mile third FAKE_VERDICTS="human pass pass"
+check "the merged one is closed on the way" state '.milestones[0].state == "closed"'
+check "a goal that is the tickets needs no run of the game, and nothing is planned" \
+  sh -c '[ ! -e "$1/plays" ] && [ ! -e "$1/plans" ]' _ "$MS/log/third"
+check "a ticket without a pass is not merged; the loop does the rest and stops" \
+  state '[.issues[] | select(.milestone.number == 2) | .state + (.labels | map(.name) | join(","))] == ["OPENneeds-human","CLOSED"]'
+check "the report says what waits for the maintainer" \
+  sh -c 'grep -q "Renderer: angehalten" "$1" && grep -q "#22 A renderer part.*braucht dich" "$1" && grep -q "Urteil der Prüfer: human" "$1"' _ "$(report_of 2)"
+check "no pull request to main is opened before the end" state '[.prs[] | select(.base == "main")] | length == 1'
+
+# The maintainer merges the pull request; meanwhile main moves.
+FAKE_GH=$MS/gh "$MS/bin/gh" pr merge "$(jq '.prs[] | select(.head | startswith("agent/22")) | .number' "$MS/gh/state.json")" --squash
+git clone -q "$MS/gh/origin.git" "$MS/else"; echo x >"$MS/else/main-moved.txt"
+git -C "$MS/else" add .; git -C "$MS/else" -c user.name=x -c user.email=x@example.com commit -qm moved; git -C "$MS/else" push -q origin main
+expect 0 "the next start goes on from there" mile fourth
+check "the ticket behind the maintainer's merge is closed" state '.issues[] | select(.number == 22) | .state == "CLOSED" and .labels == []'
+check "main is merged into the milestone's branch" on_branch milestone/2-renderer main-moved.txt
+check "and its pull request is open" state '[.prs[] | select(.base == "main" and .state == "OPEN")] | length == 1'
+
+expect 1 "a milestone without a goal does not start" mile nogoal 3
+check "and says what is missing" sh -c 'case "$1" in *"has no line '"'Goal: ...'"'"*) ;; *) exit 1 ;; esac' _ "$LAST_OUT"
+expect 1 "nor one that does not exist" mile none 9
+expect 2 "start.sh refuses an argument that is no number" mile word 7x
+
+# A driver that died: one ticket in progress with a pull request, one without. And a stop by hand.
+jq '.milestones += [{number:4,title:"Crash",state:"open",description:"Goal: tickets"}]
+  | .issues += [.issues[0] | .number = 91, .number = 92 | .milestone = {number:4} | .labels = [{name:"in-progress"}]]
+  | .prs += [{number:93,title:"t",body:"b",head:"agent/91-x",base:"milestone/4-crash",state:"OPEN",comments:[]}]' \
+  "$MS/gh/state.json" >"$MS/s" && mv "$MS/s" "$MS/gh/state.json"
+touch "$MS/repo/runs/STOP"
+expect 0 "a start after a crash, with runs/STOP" mile crash 4
+check "a ticket left in progress starts again, or waits with its pull request" \
+  state '[.issues[] | select(.milestone.number == 4) | .labels[0].name] == ["needs-human","ready"]'
+check "runs/STOP ends the loop before a ticket, once, with a report" \
+  sh -c '[ ! -e "$1/repo/runs/STOP" ] && [ ! -e "$1/log/crash/sandbox" ] && grep -q "Warum angehalten:.*runs/STOP" "$2"' _ "$MS" "$(report_of 4)"
+
 # plan-check.py on its own: each refusal.
 mkdir -p "$LP/p"
 refused() { # refused <label> <text in the reason> <sed script on a good proposal>
@@ -1007,6 +1165,15 @@ expect 1 "publish-check refuses a hex string of the image" \
   publish_check "+$(python3 -c 'import sys; print(open(sys.argv[1], "rb").read()[77:97].hex(" "))' "$LP/import/code.elf")"
 check "and does not print the bytes" sh -c 'case "$1" in *"PUBLISH: STOP 16 bytes"*) ;; *) exit 1 ;; esac' _ "$LAST_OUT"
 expect 1 "publish-check refuses a binary file" publish_check "Binary files /dev/null and b/x.png differ"
+blob=$(printf 'a\0b' | git hash-object --stdin)
+printf '100644 blob %s\tx.bin\n' "$blob" >"$LP/public-files"
+binary() { # binary <blob> <more lines before the last one>
+  printf 'diff --git a/x.bin b/x.bin\nnew file mode 100644\nindex %040d..%s\n%bBinary files /dev/null and b/x.bin differ\n' 0 "$1" "${2:-}" |
+    python3 -I tools/loop/publish-check.py "$LP/import/code.elf" "$LP/public-files"
+}
+expect 0 "publish-check passes a binary file that is public already" binary "$blob"
+expect 1 "but no other one" binary "$(echo other | git hash-object --stdin)"
+expect 1 "nor one whose index line is not git's own" binary "$blob" "x\n"
 expect 0 "publish-check passes a removed line, which is public already" publish_check "-{ $IMAGE_WORDS }"
 
 # (7c) The sandbox itself, for real. The model API is a small server here.

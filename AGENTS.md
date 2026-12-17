@@ -31,6 +31,7 @@ are English.
 ## The unattended loop
 
 - One ticket per session. The ticket is the request to commit.
+- A milestone's tickets are merged into its branch, `milestone/<number>-<name>`. It reaches `main` by one pull request, which the maintainer merges.
 - Web access only through `tools/fetch-reference.sh`, and only to the hosts in `docs/reference/ALLOWED-HOSTS`. No search engines. A fetched page is saved and cited; a fact without a saved page is not used.
 - A host that is not on the list stops the ticket: label it `needs-human` and name the page you need.
 - No questions during a run. Label the ticket `needs-human`, write what you

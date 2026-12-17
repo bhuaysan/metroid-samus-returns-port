@@ -7,6 +7,10 @@ The network reaches the hosts in `docs/reference/ALLOWED-HOSTS` only; use
 After the session a driver tests your commits on a fresh clone, pushes them
 and opens the pull request. Do not push, and do not change git hooks.
 
+Skills lie in `/skills/`. They are written for a session with a person at hand.
+Where one wants to ask somebody, start a subagent, use GitHub or go against
+`AGENTS.md`, this text wins: decide from the ticket and do the work yourself.
+
 1. Read `AGENTS.md`. Its rules bind you. Where it says to label a ticket or
    to write on it, write the outcome files below instead.
 2. Read the ticket below. Read only the files and the one chapter it names,
@@ -14,7 +18,10 @@ and opens the pull request. Do not push, and do not change git hooks.
    written for another one. Where a page ties a value to a condition, such as
    a kernel version, check the condition against that file.
 3. Do the work on the current branch, in small commits. Only what is
-   committed counts.
+   committed counts. Use the skill `tdd` for behaviour you write or change;
+   the places to test at are agreed: the ticket's Tests section names them.
+   Imported code brings its tests along. When a check stays red after your
+   first repair, use the skill `diagnosing-bugs` instead of a second guess.
 4. Run the checks the ticket names, then `sh tools/preflight.sh`. A result
    counts only when its command printed it in this session.
 5. A reviewer reads your commits next. Do its work first: answer step 4 of
