@@ -111,6 +111,15 @@ Every end writes `runs/reports/<time>-milestone-<number>.md`: what is done,
 what it cost, how far the game got, what waits for the maintainer and why. It
 stays on this machine. There is no limit on cost and no timer.
 
+Measured on 2026-12-17 with real sessions and a stand-in for GitHub:
+
+- A milestone with #22 alone, from the start to the report: the work, a review
+  that gave `fix`, a repair, two that passed, the merge, the pull request to
+  main and the look back. 27 minutes of sessions, 0.78 USD.
+- A kernel milestone without a ticket, stopped after one: the planner wrote
+  three tickets into it (270 seconds, 0.21 USD) and the first was done, passed
+  twice and merged (0.47 USD).
+
 Milestones are worked in order. A closed ticket counts as done for its own
 milestone; its code reaches another one only through `main`.
 
@@ -174,6 +183,9 @@ Measured on 2026-12-16, with a stand-in for GitHub:
   condition on the page and the test that had copied the fault. Three of them
   had only the kernel release in `msr.md`, not the conclusion. 136 to 306
   seconds and 0.09 to 0.12 USD each. A fact that `msr.md` lacks was not tried.
+  Again on 2026-12-17 with the skill `code-review`, and the kernel release but
+  not the conclusion in `msr.md`: three of three, 160 to 177 seconds and 0.11
+  USD each.
 
 In a milestone the switch is on, because its branch is not `main`. For runs
 without a milestone it stays off until the trial's "keep": the reviewer's
