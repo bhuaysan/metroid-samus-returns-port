@@ -1,11 +1,10 @@
-// expect-stop: OpenFile 0x1: not open
+// expect-stop: OpenFile archive 0x1: not open
 #include "save_test.h"
-static uint16_t path[4];
-void test_main(void) {
-  const uint32_t fs = save_start();
-  const uint64_t archive = save_open_archive(fs);
-  save_close_archive(fs, archive);
-  const uint32_t bytes = save_utf16("/x", path);
-  save_open_request(fs, archive, 4, bytes, (bytes << 14) | 2, (uint32_t)path, 1, 0);
-  PASS("s_fs_save_open_closed");  // reaching this line is the failure
+void test_main(void) {   // OpenFile in an archive already closed
+  static uint8_t path[32];
+  const uint32_t fs = sv_session();
+  const uint32_t a = sv_save_archive(fs);
+  sv_close_archive(fs, a);
+  sv_open_file(fs, a, 1, 4, path, sv_utf16(path, 0, "/read.bin"));
+  PASS("s_fs_save_open_closed");   // reaching this line is the failure
 }

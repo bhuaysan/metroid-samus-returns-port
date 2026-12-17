@@ -1,11 +1,10 @@
-// expect-stop: OpenFile /link.bin: symlink
-// save-link: link.bin target.bin
+// expect-stop: OpenFile: cannot open
+// save-file: guest save data
+// save-link: link.bin
 #include "save_test.h"
-static uint16_t path[32];
-void test_main(void) {
-  const uint32_t fs = save_start();
-  const uint64_t archive = save_open_archive(fs);
-  const uint32_t bytes = save_utf16("/link.bin", path);
-  save_open_request(fs, archive, 4, bytes, (bytes << 14) | 2, (uint32_t)path, 1, 0);
-  PASS("s_fs_save_open_symlink");  // reaching this line is the failure
+void test_main(void) {   // a host symlink, savedata/link.bin: not followed
+  static uint8_t path[32];
+  const uint32_t fs = sv_session();
+  sv_open_file(fs, sv_save_archive(fs), 1, 4, path, sv_utf16(path, 0, "/link.bin"));
+  PASS("s_fs_save_open_symlink");   // reaching this line is the failure
 }

@@ -1,9 +1,8 @@
-// expect-stop: save path type 3
+// expect-stop: OpenFile path type 3 size 10
 #include "save_test.h"
-static const uint16_t path[2] = {'/', 0};
-void test_main(void) {
-  const uint32_t fs = save_start();
-  const uint64_t archive = save_open_archive(fs);
-  save_open_request(fs, archive, 3, 2, (2u << 14) | 2, (uint32_t)path, 1, 0);
-  PASS("s_fs_save_open_ascii");  // reaching this line is the failure
+void test_main(void) {   // an ASCII path: the game sends UTF16
+  static const char path[] = "/read.bin";
+  const uint32_t fs = sv_session();
+  sv_open_file(fs, sv_save_archive(fs), 1, 3, path, sizeof path);
+  PASS("s_fs_save_open_ascii");   // reaching this line is the failure
 }

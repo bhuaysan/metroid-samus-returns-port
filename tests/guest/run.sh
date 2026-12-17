@@ -154,10 +154,9 @@ p = sys.argv[1]
 if not os.path.isfile(p):
     sys.exit(1)
 data = open(p, "rb").read()
-size = 0x14DC
-want = bytearray((i ^ (i >> 8)) & 0xFF for i in range(size))
-marker = b"guest save 052"
-want[0x40:0x40 + len(marker)] = marker
+want = bytearray((i * 7 + 3) & 0xFF for i in range(0x14DC))
+for i in range(4):
+    want[0x14D8 + i] = ((1 + i) * 7 + 3) & 0xFF
 sys.exit(0 if data == bytes(want) else 1)
 PY
         then
@@ -165,6 +164,15 @@ PY
         else
           echo "FAIL: t_fs_save_write left no matching savedata/new.bin"
           ls -l "$FIX/guest-save-$tname/savedata" 2>&1 || true; fail=1
+        fi
+      fi
+      if [ "$tname" = t_fs_save_delete ]; then
+        savedata=$FIX/guest-save-$tname/savedata
+        if [ -f "$savedata/kept.bin" ] && [ ! -e "$savedata/gone.bin" ]; then
+          echo "ok:   guest test fs_save_delete leaves kept.bin and removes gone.bin"
+        else
+          echo "FAIL: t_fs_save_delete did not remove gone.bin and keep kept.bin"
+          ls -la "$savedata" 2>&1 || true; fail=1
         fi
       fi
     done
