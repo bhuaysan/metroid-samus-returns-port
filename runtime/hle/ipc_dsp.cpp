@@ -208,8 +208,10 @@ void dsp_request(uint32_t* cmd) {
       // Word 1 the semaphore value, a u16 (the page). The first one after the start or a wake
       // needs a registered pipe event, signals it and clears the due flag; later ones signal
       // nothing.
-      // ASSUMPTION: the semaphore value the game sends is 0x4000; no saved page gives the values;
-      // flips if the game sends another value or a saved page names the values.
+      // The semaphore value is 0x4000: 3dbrew "DSP:WriteProcessPipe" Usage Notes
+      // (https://www.3dbrew.org/wiki/DSP:WriteProcessPipe) says to call DSP:SetSemaphore with an
+      // argument of 0x4000, then wait on the interrupt event.
+      // ASSUMPTION: the game sends 0x4000; flips if the game sends another value.
       if ((cmd[1] & 0xFFFF) != 0x4000) hle_stop("SetSemaphore 0x%x", unsigned(cmd[1] & 0xFFFF));
       if (g_signal_due) {
         if (g_pipe_event == nullptr) hle_stop("SetSemaphore with no pipe event registered");
