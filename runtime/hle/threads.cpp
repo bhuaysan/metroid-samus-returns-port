@@ -26,12 +26,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "ipc.h"
 #include "svc_handlers.h"
 
 namespace {
 
-// kMaxThreads (guest.h): one thread-local block per slot.
-static_assert(kMaxThreads <= 32, "the thread slots fit the scheduler's arrays");
+// kMaxThreads (guest.h): one thread-local block per slot; g_audio_woken has one bit per slot.
+static_assert(kMaxThreads <= 32, "the thread slots fit the scheduler's arrays and g_audio_woken");
 // 3dbrew "Multi-threading": "The priority of the app's main thread seems to be 0x30."
 constexpr uint32_t kMainPriority = 0x30;
 constexpr uint32_t kSignalStack = 64 * 1024;   // as trap.cpp's for the main thread
@@ -92,9 +93,13 @@ pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;   // protects everything bel
 GuestThread* g_threads[kMaxThreads];
 GuestThread* g_owner = nullptr;
 uint64_t g_seq = 0;
-// True while the scheduler picks the next owner itself (during wake_sleepers): make_ready()
-// leaves the choice to that pick instead of handing over inside the wake-up loop.
+// True while the scheduler picks the next owner itself (during wake_sleepers or an audio
+// frame's wake-up): make_ready() leaves the choice to that pick instead of handing over inside
+// the wake-up loop.
 bool g_idle = false;
+// One bit per slot of the threads the last audio frame woke, kept while only they have had the
+// lock since (hand_over).
+uint32_t g_audio_woken = 0;
 // Whether a wake-up of a thread that is not g_owner was reported (once, wait_for_turn).
 bool g_woke_other = false;
 // The virtual clock that GetSystemTick reads: ARM11 ticks, 268,111,856 per second (3dbrew
@@ -124,6 +129,42 @@ uint32_t next_thread_id() {
 // that no product overflows.
 uint64_t ticks_from_ns(uint64_t ns) {
   return ns / 1000000000 * kTicksPerSecond + (ns % 1000000000 * kTicksPerSecond + 999999999) / 1000000000;
+}
+
+// The DSP's audio frames on the virtual clock: frame k at ceil(k * 268,111,856 * 160 / 32,728)
+// ticks, a grid from tick 0. The rate: 3dbrew "Hardware"
+// (https://www.3dbrew.org/wiki/Hardware), the DSP "24ch 32728Hz sampling rates", the ARM11
+// "268,111,856.0" Hz; 3dbrew "DSP Memory Region"
+// (https://www.3dbrew.org/wiki/DSP_Memory_Region), "160 samples per audio frame". So a frame is
+// 1,310,739.95 ticks, 204.55 a second. 160 / 32,728 = 20 / 4,091; in two parts like
+// ticks_from_ns.
+constexpr uint64_t kAudioNum = kTicksPerSecond * 20, kAudioDen = 4091;
+uint64_t audio_at(uint64_t k) {
+  return k / kAudioDen * kAudioNum + (k % kAudioDen * kAudioNum + kAudioDen - 1) / kAudioDen;
+}
+// The index of the first audio frame after now. The DSP's first frame is the first grid point
+// after the start-up pipe write has started it, seen at an idle.
+uint64_t next_audio(uint64_t now) {
+  const uint64_t k = now / kAudioNum * kAudioDen + now % kAudioNum * kAudioDen / kAudioNum;
+  return audio_at(k) > now ? k : k + 1;
+}
+// g_audio_k: the index of the next audio frame to raise, valid once g_audio_on; g_audio_frames:
+// the audio frames raised so far.
+bool g_audio_on = false;
+uint64_t g_audio_k = 0;
+uint32_t g_audio_frames = 0;
+
+// When the next audio frame is due, or UINT64_MAX while the DSP has not started or sleeps: no
+// audio frames from its sleep request until it is woken; the first after the wake-up is the
+// first grid point after the clock then, as at start-up.
+uint64_t audio_due() {
+  if (g_audio_on && !dsp_started()) g_audio_on = false;
+  if (!g_audio_on) {
+    if (!dsp_started()) return UINT64_MAX;
+    g_audio_on = true;
+    g_audio_k = next_audio(g_ticks);
+  }
+  return audio_at(g_audio_k);
 }
 
 bool before(const GuestThread* a, const GuestThread* b) {
@@ -207,28 +248,71 @@ void ready_pollers() {
 
 constexpr const char* kStuck = "no guest thread can run: every one is waiting or has ended";
 
+// No thread is ready, and the next audio frame is due before every other event: the clock moves
+// on to it (an overdue one is raised at once), dsp_audio_frame() is called and the event the
+// game registered for it is signalled. The threads it wakes are recorded in g_audio_woken while
+// only they have had the lock since. It may wake none: hand_over() then looks again.
+// alone: no thread sleeps and no timed wait is pending, so audio frames are all that is left to
+// wake a thread: the run stops by name when this one wakes none, or when the last one ran only
+// the threads it woke.
+void idle_audio(uint64_t at, bool alone) {
+  if (alone && g_audio_woken != 0 && !any_polling())
+    hle_stop("no guest thread can run: every one is waiting, and the last audio frame ran only "
+             "the threads it woke");
+  if (at > g_ticks) g_ticks = at;
+  ++g_audio_k;
+  ++g_audio_frames;
+  KObject* audio = dsp_audio_frame();
+  if (audio != nullptr) {
+    g_idle = true;
+    audio->b = 1;
+    wake_waiters(audio);
+    g_idle = false;
+  }
+  for (GuestThread* t : g_threads)   // none was ready before: every ready one was woken now
+    if (t != nullptr && t->ready) g_audio_woken |= 1u << t->slot;
+  if (alone && g_audio_woken == 0 && !any_polling()) hle_stop("%s", kStuck);
+  ready_pollers();
+  g_owner = best_ready();
+}
+
 // The owner gives the lock away: to the best ready thread. When none is ready, the clock moves
-// on to the earliest wake time of a sleeper or of a timed wait: the clock jumps to it and the
-// threads due then wake. With none sleeping and no timed wait, a poller goes on (there is no
-// service event that could wake it); otherwise the run stops by name because nothing can wake a
-// thread.
+// on to the earliest event in clock order: the next audio frame on its grid point (idle_audio),
+// or the earliest wake time of a sleeper or of a timed wait: the clock jumps to it and the
+// threads due then wake. What is due there is raised, and the loop looks again: a sleep across
+// grid points raises each frame on its own grid point, and a sleeper wakes at its own time,
+// never earlier. With none sleeping and no timed wait, a started DSP's audio frames are the
+// only events left; with no frame due, a poller goes on (there is no service event that could
+// wake it); otherwise the run stops by name because nothing can wake a thread.
+// ASSUMPTION: at equal ticks a wake time or timeout comes before an audio frame (the code's
+// "audio < wake" is strict); no saved page orders them; flips if a trace of the game's sleeps
+// and the DSP shows an audio frame winning a tie instead.
 void hand_over() {
   g_owner = best_ready();
   while (g_owner == nullptr) {
     uint64_t sleep = UINT64_MAX;
     for (const GuestThread* t : g_threads)
       if (t != nullptr && t->sleeping && t->wake_at < sleep) sleep = t->wake_at;
+    const uint64_t audio = audio_due();
     const uint64_t timeout = first_timeout();
     const uint64_t wake = sleep < timeout ? sleep : timeout;
     if (wake == UINT64_MAX) {
-      if (any_polling()) {
+      if (audio == UINT64_MAX && any_polling()) {
         // No event can come: a poller just goes on (on the 3DS it would spin on), the clock
         // unmoved; what it polls for can only come from itself.
         ready_pollers();
         g_owner = best_ready();
         continue;
       }
-      hle_stop("%s", kStuck);
+      if (audio != UINT64_MAX) idle_audio(audio, true);
+      else hle_stop("%s", kStuck);
+      continue;
+    }
+    // A wake time is pending: it will wake a thread whatever an audio frame does, so the audio
+    // frame's stuck stops do not apply (idle_audio(.., false)).
+    if (audio < wake) {
+      idle_audio(audio, false);
+      continue;
     }
     if (wake > g_ticks) g_ticks = wake;
     g_idle = true;   // make_ready() leaves the choice to the line below
@@ -237,7 +321,10 @@ void hand_over() {
     ready_pollers();
     g_owner = best_ready();
   }
-  if (g_owner != nullptr) g_owner->ready = false;
+  if (g_owner != nullptr) {
+    g_owner->ready = false;
+    if ((g_audio_woken >> g_owner->slot & 1) == 0) g_audio_woken = 0;
+  }
   // g_owner is not null here: the loop above ends only with an owner (or the run's end). Only
   // a thread that holds g_lock as the owner changes g_owner, and the new owner holds it until it
   // gives the lock away again, so the owner signalled here is still the owner when it wakes.
@@ -561,6 +648,9 @@ void svc_exit_thread(GuestCpu*) {
   // object, which object_release() below may free.
   if (me->mutexes != 0) hle_stop("ExitThread while holding %u mutex(es)", unsigned(me->mutexes));
   g_threads[me->slot] = nullptr;
+  // The slot may be reused by a thread created later, which the audio frame did not wake: the
+  // exited thread leaves the set of woken ones.
+  g_audio_woken &= ~(1u << me->slot);
   me->object->b = 1;
   me->object->p = nullptr;   // KObject::p of a thread is null once it has exited
   wake_waiters(me->object);
