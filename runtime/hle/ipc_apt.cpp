@@ -106,6 +106,22 @@ void apt_request(uint32_t* cmd) {
       cmd[0] = ipc_header(0x43, 1, 0);
       cmd[1] = 0;               // result
       return;
+    case 0x003E0080:  // ReplySleepQuery (3dbrew "APT:ReplySleepQuery")
+      // Word 1 is the AppID, word 2 QueryReply: 0 REPLY_REJECT, 1 REPLY_ACCEPT, 2 REPLY_LATER
+      // (NS and APT Services, QueryReply). The game sends AppID 0x300 and QueryReply 0 on a
+      // fresh session.
+      if (cmd[1] != 0x300 || cmd[2] > 2)
+        hle_stop("APT:A ReplySleepQuery AppID 0x%08x reply %u", unsigned(cmd[1]),
+                 unsigned(cmd[2]));
+      // The page gives only "Header code" for the reply, so this follows the file's header
+      // ASSUMPTION above: ipc_header(command, 1, 0).
+      // ASSUMPTION: NS accepts ReplySleepQuery with no SLEEP_QUERY outstanding and does
+      // nothing with it; nothing in this port queues a sleep query yet. The saved
+      // APT:ReplySleepQuery page gives only the request/reply layout, and Okarina's reference
+      // comment carries the same assumption; flips if a saved page or the game shows otherwise.
+      cmd[0] = ipc_header(0x3E, 1, 0);
+      cmd[1] = 0;               // result
+      return;
     case 0x000D0080:    // ReceiveParameter (3dbrew "APT:ReceiveParameter")
     case 0x000E0080: {  // GlanceParameter (3dbrew "APT:GlanceParameter")
       // Word 1 is the AppID, word 2 the parameter size the caller takes (max 0x1000), and at
