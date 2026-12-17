@@ -9,9 +9,11 @@
 // A service name is at most 8 characters (3dbrew "Services API",
 // https://www.3dbrew.org/wiki/Services_API). These pages are listed in
 // docs/reference/SOURCES.md.
-// ASSUMPTION: the exact reply header bits are not on a saved page; each reply uses the request's
-// command id with one normal word (and one translate word where a handle is returned); flips if a
-// saved page or the game shows other bits.
+// ASSUMPTION: the SRV pages name the reply header without its value; each reply uses the request's
+// command id with one normal word (the result) and, where a handle is returned, two translate
+// words (the descriptor in word 2 and the handle in word 3; the sizes count words, 3dbrew "IPC",
+// https://www.3dbrew.org/wiki/IPC). SRV:GetServiceHandle leaves word 2 out; it is 0 here, as in
+// EnableNotification. Flips if a saved page or the game shows another header or descriptor.
 #include "handles.h"
 #include "ipc.h"
 #include "svc_handlers.h"
