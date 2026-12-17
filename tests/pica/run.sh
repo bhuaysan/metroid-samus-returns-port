@@ -129,6 +129,70 @@ else
   echo "FAIL: pica-replay unimplemented subcommands:$bstop"; fail=1
 fi
 
+# png-upscale.py checks the integer nearest-neighbour rule of the load into a scaled buffer
+# (runtime/pica/replay/targets.cpp, upscale()): pixel (X, Y) of a W x H image is pixel
+# (floor((X + 0.5) w / W), floor((Y + 0.5) h / H)) of the w x h source. Both fixtures are
+# synthetic PNGs written here.
+genfix "$FIX/upscale-small.png" python3 tests/pica/make-png.py "$FIX/upscale-small.png" 2 2 112233FF 445566FF --pixel 0 1 AABBCCDD
+genfix "$FIX/upscale-big.png" python3 - "$FIX/upscale-big.png" <<'PY'
+import struct
+import sys
+import zlib
+
+top = bytes.fromhex("445566FF")
+base = bytes.fromhex("112233FF")
+odd = bytes.fromhex("AABBCCDD")
+rows = [
+    [top] * 4,
+    [top] * 4,
+    [odd, odd, base, base],
+    [odd, odd, base, base],
+]
+raw = b"".join(b"\0" + b"".join(row) for row in rows)
+
+
+def chunk(kind, data):
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+
+with open(sys.argv[1], "wb") as f:
+    f.write(b"\x89PNG\r\n\x1a\n" +
+            chunk(b"IHDR", struct.pack(">IIBBBBB", 4, 4, 8, 6, 0, 0, 0)) +
+            chunk(b"IDAT", zlib.compress(raw, 0)) + chunk(b"IEND", b""))
+PY
+set +e
+python3 tests/pica/png-upscale.py "$FIX/upscale-small.png" "$FIX/upscale-big.png" >"$FIX/upscale-same.txt" 2>&1; ups=$?
+python3 tests/pica/png-upscale.py "$FIX/upscale-small.png" "$FIX/png-base.png" >"$FIX/upscale-bad.txt" 2>&1; upb=$?
+set -e
+if [ "$ups" -eq 0 ] && grep -qx 'png-upscale: SAME 4x4 from 2x2' "$FIX/upscale-same.txt" &&
+   [ "$upb" -eq 1 ] && grep -q '^png-upscale: DIFFER ' "$FIX/upscale-bad.txt"; then
+  echo "ok:   png-upscale.py accepts the nearest upscale and names a pixel that differs"
+else
+  echo "FAIL: png-upscale.py (same exit $ups, differ exit $upb):"
+  cat "$FIX/upscale-same.txt" "$FIX/upscale-bad.txt" | sed 's/^/      /'; fail=1
+fi
+
+# tests/pica/glfail-shim.c is an LD_PRELOAD that leaves GL_INVALID_ENUM (0x0500) pending after
+# the Nth glBindFramebuffer(GL_FRAMEBUFFER, ...), without a hook in the code under test.
+SHIMDIR=$(mktemp -d /tmp/glfail.XXXXXX)
+if cc -shared -fPIC -o "$SHIMDIR/glfail-shim.so" tests/pica/glfail-shim.c -ldl; then
+  rm -f "$FIX/replay-glfail.png"
+  set +e
+  GLFAIL_NTH=1 LD_PRELOAD="$SHIMDIR/glfail-shim.so" LIBGL_ALWAYS_SOFTWARE=1 \
+    "$PR" clear "$FIX/replay-glfail.png" 4 4 336699FF CC9966FF >"$FIX/replay-glfail.txt" 2>&1; grc=$?
+  set -e
+  if [ "$grc" -eq 2 ] &&
+     [ "$(tail -n 1 "$FIX/replay-glfail.txt")" = "pica-replay: FAIL $FIX/replay-glfail.png: a GL call failed" ]; then
+    echo "ok:   glfail-shim leaves a GL error pending and pica-replay clear fails by name"
+  else
+    echo "FAIL: glfail-shim / pica-replay clear GL failure (exit $grc):"
+    sed 's/^/      /' "$FIX/replay-glfail.txt"; fail=1
+  fi
+else
+  echo "FAIL: cannot build tests/pica/glfail-shim.c"; fail=1
+fi
+rm -rf "$SHIMDIR"
+
 # The register-name table equals the generator's output from the saved 3dbrew page, and the
 # comparison can fail on a renamed id. Saved pages are never tracked, so a worktree starts
 # without them: the page of this checkout counts first, then the one of the main checkout the
