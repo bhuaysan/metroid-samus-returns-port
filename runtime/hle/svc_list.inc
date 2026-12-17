@@ -6,7 +6,7 @@
 // The names below are the 3dbrew SVC table: https://www.3dbrew.org/wiki/SVC (checked
 // 2026-12-16 against the saved page listed in docs/reference/SOURCES.md).
 SVC(0x01, ControlMemory, svc_control_memory)  // partial: commit and free, heap and linear; other actions stop
-SVC_TODO(0x02, QueryMemory)
+SVC(0x02, QueryMemory, svc_query_memory)  // done: mapped ranges, FREE elsewhere
 SVC(0x03, ExitProcess, svc_exit_process)  // done
 SVC_TODO(0x04, GetProcessAffinityMask)
 SVC_TODO(0x05, SetProcessAffinityMask)
@@ -47,7 +47,7 @@ SVC(0x27, DuplicateHandle, svc_duplicate_handle)  // partial: any open handle an
 SVC(0x28, GetSystemTick, svc_get_system_tick)  // done: the virtual clock, never host time
 SVC_TODO(0x29, GetHandleInfo)
 SVC_TODO(0x2A, GetSystemInfo)
-SVC_TODO(0x2B, GetProcessInfo)
+SVC(0x2B, GetProcessInfo, svc_get_process_info)  // partial: current process, type 20 only; other handles and types stop
 SVC_TODO(0x2C, GetThreadInfo)
 SVC(0x2D, ConnectToPort, svc_connect_to_port)  // partial: only the global port srv:; every other name stops
 SVC_TODO(0x2E, SendSyncRequest1)

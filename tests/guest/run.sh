@@ -29,7 +29,7 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
       echo "FAIL: guest smoke run (exit $g1):"; cat "$FIX/guest-smoke.txt"; fail=1
     fi
     if [ "$g2" -eq 3 ] &&
-       grep -q '^guest: STOP unimplemented svc 0x02 QueryMemory at site 0x00110000$' "$FIX/guest-stop.txt" &&
+       grep -q '^guest: STOP unimplemented svc 0x04 GetProcessAffinityMask at site 0x00110000$' "$FIX/guest-stop.txt" &&
        ! grep -q 'EXIT' "$FIX/guest-stop.txt"; then
       echo "ok:   guest stops at a service call with no handler and names it"
     else
