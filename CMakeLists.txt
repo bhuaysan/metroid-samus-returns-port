@@ -53,6 +53,34 @@ foreach(src ${PICA_TESTS})
                         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/pica")
 endforeach()
 
+# pica-replay's GL layer: the headless GLES context, PNG writer/reader and call log. Host
+# only, 64-bit. Its one outside dependency is the system's Mesa EGL and GLES 3.2, found through
+# pkg-config: a host without them fails here, by name, not in a test.
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(MESA_GLES REQUIRED IMPORTED_TARGET egl glesv2)
+add_library(pica_gl STATIC runtime/pica/replay/png.cpp runtime/pica/replay/egl.cpp
+            runtime/pica/replay/profile.cpp runtime/pica/replay/calls.cpp
+            runtime/pica/replay/glcompat.cpp)
+target_include_directories(pica_gl PUBLIC runtime/pica/replay)
+target_link_libraries(pica_gl PUBLIC pica PkgConfig::MESA_GLES)
+target_compile_options(pica_gl PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+# pica-replay: the host tool for the GL image path (clear, compare); the remaining subcommands
+# stop by name until their tickets add them.
+add_executable(pica-replay runtime/pica/replay/main.cpp)
+target_link_libraries(pica-replay PRIVATE pica_gl)
+target_compile_options(pica-replay PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+set_target_properties(pica-replay PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+# The GL tests, tests/pica/g_*.cpp, are built as build/pica/g_<name> and run like the t_ tests.
+file(GLOB PICA_GL_TESTS CONFIGURE_DEPENDS tests/pica/g_*.cpp)
+foreach(src ${PICA_GL_TESTS})
+  get_filename_component(name ${src} NAME_WE)
+  add_executable(pica_${name} ${src})
+  target_link_libraries(pica_${name} PRIVATE pica_gl)
+  target_compile_options(pica_${name} PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+  set_target_properties(pica_${name} PROPERTIES OUTPUT_NAME ${name}
+                        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/pica")
+endforeach()
+
 # Optional guest target. With tools/build-guest.sh and an NDK compiler present,
 # build/guest/guest is part of ALL; without either one the target is simply absent, so the
 # host-only build stays green.

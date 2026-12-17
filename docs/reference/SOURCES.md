@@ -24,3 +24,13 @@
 - <https://www.3dbrew.org/wiki/Services_API> — 2026-12-17 — sha256 aa0a25f19d0abd8d673b2a588882c77a7c44f0e8e379647840c13a78dbd3d7b2
 - <https://www.3dbrew.org/wiki/SRV:GetServiceHandle> — 2026-12-17 — sha256 a1e4283d4e4f61dc9f65afa86773a28029202cd5a7aac96d68125c5275fd27bd
 - <https://www.3dbrew.org/wiki/SRV:EnableNotification> — 2026-12-17 — sha256 7895d8bff89456a0bf36e9bd36296df005f571a603e3f714f416cc4a9fbd6471
+- <https://registry.khronos.org/EGL/extensions/MESA/EGL_MESA_platform_surfaceless.txt> — 2026-12-17 — sha256 cc6504ba1a42f100124b4fb1ca4c47775af31261affe02cc5b06739e56bf8974
+- <https://registry.khronos.org/EGL/extensions/KHR/EGL_KHR_surfaceless_context.txt> — 2026-12-17 — sha256 7d2c33e9cf06ad4c683d22f82b05089d84a5cb38d7a63b1ead1ff7f3a8354284
+- <https://registry.khronos.org/EGL/extensions/KHR/EGL_KHR_create_context.txt> — 2026-12-17 — sha256 3068448e49b4c1e3db815beb305503255bb4ee5cfea45985df3aa88ee45d9115
+- <https://registry.khronos.org/OpenGL/extensions/EXT/EXT_copy_image.txt> — 2026-12-17 — sha256 252d7a33e7b73c0cc4031810981d1db8f349b60b202c569fb1fb813ac0e6e42f
+- <https://man7.org/linux/man-pages/man2/getrusage.2.html> — 2026-12-17 — sha256 3c5eb8652628b298d5d8294463b4f0bae64adf41a4e25c82034ece2cbf71ee02
+- <https://registry.khronos.org/OpenGL/extensions/OES/OES_copy_image.txt> — 2026-12-17 — sha256 834df5e6781d857595c4432db3a72ee3aa80058210124a2cde698fecd50de18f
+- <https://registry.khronos.org/OpenGL/extensions/EXT/EXT_draw_buffers_indexed.txt> — 2026-12-17 — sha256 6889bcd86ed2f5d9ca668873bf3e1f92725ac3f14bc8ab79a5aeb3c21f7931d0
+- <https://registry.khronos.org/OpenGL/extensions/OES/OES_draw_buffers_indexed.txt> — 2026-12-17 — sha256 318c79a8a5f60736c3e9c176c31d565e16c258b93397d424728c0bad7f3ad086
+- <https://man7.org/linux/man-pages/man5/proc_vmstat.5.html> — 2026-12-17 — sha256 eefdcb225863e329f616834efbe14c871b47ffc4cc59a1640921438260d9ee10
+- <https://www.kernel.org/doc/html/latest/accounting/psi.html> — 2026-12-17 — sha256 fa850db27975d0d6a5c7d138939afc098803d4d5c2a204d9f8562681bf45e9b3

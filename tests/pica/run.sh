@@ -3,12 +3,13 @@
 # Run by tests/run.sh, or alone: sh tests/pica/run.sh
 . "$(dirname "$0")/../lib.sh"
 
-# Each core test, tests/pica/t_<name>.cpp, is built by CMake as $BUILD/pica/t_<name>; it must
-# exit 0 with the last line "PASS <name>" and no FAIL. No program at all is a failure too.
+# Each test, tests/pica/t_<name>.cpp and tests/pica/g_<name>.cpp, is built by CMake as
+# $BUILD/pica/<name>; it must exit 0 with the last line "PASS <name>" and no FAIL. The g_ tests
+# use a headless GL context; all run on Mesa's software renderer. No program at all is a failure.
 npica=0
-for src in tests/pica/t_*.cpp; do
+for src in tests/pica/t_*.cpp tests/pica/g_*.cpp; do
   [ -e "$src" ] || continue
-  tname=$(basename "$src" .cpp); short=${tname#t_}; npica=$((npica + 1))
+  tname=$(basename "$src" .cpp); short=${tname#?_}; npica=$((npica + 1))
   set +e
   out=$(LIBGL_ALWAYS_SOFTWARE=1 "$BUILD/pica/$tname" 2>&1); prc=$?
   set -e
@@ -21,7 +22,112 @@ for src in tests/pica/t_*.cpp; do
     fail=1
   fi
 done
-[ "$npica" -gt 0 ] || { echo "FAIL: no pica test ran (tests/pica/t_*.cpp)"; fail=1; }
+[ "$npica" -gt 0 ] || { echo "FAIL: no pica test ran (tests/pica/t_*.cpp tests/pica/g_*.cpp)"; fail=1; }
+
+# Every test with a GL context again on an OpenGL ES 3.1 context (PICA_GL_ES31=1,
+# runtime/pica/replay/glcompat.h), where glCopyImageSubData, glEnablei, glDisablei and
+# glColorMaski are the extensions' (GL_EXT_copy_image, GL_EXT_draw_buffers_indexed).
+nes31=0
+for src in tests/pica/g_*.cpp; do
+  [ -e "$src" ] || continue
+  tname=$(basename "$src" .cpp); short=${tname#?_}; nes31=$((nes31 + 1))
+  set +e
+  out=$(PICA_GL_ES31=1 LIBGL_ALWAYS_SOFTWARE=1 "$BUILD/pica/$tname" 2>&1); prc=$?
+  set -e
+  if [ "$prc" -eq 0 ] && [ "$(printf '%s\n' "$out" | tail -n 1)" = "PASS $short" ] &&
+     ! printf '%s\n' "$out" | grep -q 'FAIL'; then
+    echo "ok:   pica test $short on OpenGL ES 3.1"
+  else
+    echo "FAIL: pica test $short on OpenGL ES 3.1 (exit $prc):"
+    printf '%s\n' "$out" | tail -n 5 | sed 's/^/      /'
+    fail=1
+  fi
+done
+[ "$nes31" -gt 0 ] || { echo "FAIL: no GL test ran on OpenGL ES 3.1 (tests/pica/g_*.cpp)"; fail=1; }
+
+# pica-replay's image path: the headless GLES context clears a 4x4 image, its top row in a second
+# colour, on Mesa's software renderer llvmpipe, and the PNG equals the committed synthetic golden
+# at tolerance 0 (an exact 8-bit clear colour reads back exactly). The compare fails one pixel
+# past its tolerance and passes at it, and the reader refuses a PNG it was not made to read. The
+# golden and the test PNGs come from tests/pica/make-png.py (Python's zlib), not from the code
+# under test.
+PR="$BUILD/pica-replay"
+rm -f "$FIX/replay-clear.png"
+set +e
+LIBGL_ALWAYS_SOFTWARE=1 "$PR" clear "$FIX/replay-clear.png" 4 4 336699FF CC9966FF >"$FIX/replay-clear.txt" 2>&1; prc=$?
+"$PR" compare "$FIX/replay-clear.png" tests/pica/golden/clear-4x4.png 0 >"$FIX/replay-golden.txt" 2>&1; pgc=$?
+set -e
+if [ "$prc" -eq 0 ] && [ "$pgc" -eq 0 ] && grep -q '^pica-replay: GL_RENDERER llvmpipe' "$FIX/replay-clear.txt" &&
+   grep -qx 'pica-replay: SAME max difference 0 (tolerance 0)' "$FIX/replay-golden.txt"; then
+  echo "ok:   pica-replay clears an image on llvmpipe and it equals the synthetic golden"
+else
+  echo "FAIL: pica-replay clear (exit $prc) or its compare with the golden (exit $pgc):"
+  cat "$FIX/replay-clear.txt" "$FIX/replay-golden.txt" | sed 's/^/      /'; fail=1
+fi
+genfix "$FIX/replay-off3.png" python3 tests/pica/make-png.py "$FIX/replay-off3.png" 4 4 336699FF CC9966FF --pixel 2 1 366699FF
+genfix "$FIX/replay-off2.png" python3 tests/pica/make-png.py "$FIX/replay-off2.png" 4 4 336699FF CC9966FF --pixel 2 1 356699FF
+genfix "$FIX/replay-zip.png" python3 tests/pica/make-png.py "$FIX/replay-zip.png" 4 4 336699FF CC9966FF --compressed
+set +e
+"$PR" compare tests/pica/golden/clear-4x4.png "$FIX/replay-off3.png" 2 >"$FIX/replay-off3.txt" 2>&1; p3=$?
+"$PR" compare tests/pica/golden/clear-4x4.png "$FIX/replay-off2.png" 2 >"$FIX/replay-off2.txt" 2>&1; p2=$?
+"$PR" compare tests/pica/golden/clear-4x4.png "$FIX/replay-zip.png" 0 >"$FIX/replay-zip.txt" 2>&1; pz=$?
+set -e
+if [ "$p3" -eq 1 ] && grep -qx 'pica-replay: DIFFER at x=2 y=1 R 51 vs 54 (tolerance 2)' "$FIX/replay-off3.txt" &&
+   grep -qx 'pica-replay: DIFFER pixels 1 max difference 3 (tolerance 2)' "$FIX/replay-off3.txt" &&
+   [ "$p2" -eq 0 ] && grep -qx 'pica-replay: SAME max difference 2 (tolerance 2)' "$FIX/replay-off2.txt"; then
+  echo "ok:   pica-replay compare fails one pixel past the tolerance and passes at it"
+else
+  echo "FAIL: pica-replay compare (exit $p3 past, $p2 at the tolerance):"
+  cat "$FIX/replay-off3.txt" "$FIX/replay-off2.txt" | sed 's/^/      /'; fail=1
+fi
+if [ "$pz" -eq 2 ] && grep -qx "pica-replay: FAIL $FIX/replay-zip.png: a compressed deflate block: only stored blocks are read" "$FIX/replay-zip.txt"; then
+  echo "ok:   pica-replay refuses a PNG with compressed data by name"
+else
+  echo "FAIL: pica-replay read a compressed PNG (exit $pz):"; sed 's/^/      /' "$FIX/replay-zip.txt"; fail=1
+fi
+
+# The PNG reader refuses a wrong chunk CRC (each critical chunk) and a wrong Adler-32, including
+# a difference in its high half, by name. The damaged files come from tests/pica/corrupt-png.py.
+genfix "$FIX/png-base.png" python3 tests/pica/make-png.py "$FIX/png-base.png" 4 4 336699FF CC9966FF
+nbad=0; bbad=""
+for kind in crc-ihdr crc-idat crc-iend adler adler-high; do
+  genfix "$FIX/png-$kind.png" python3 tests/pica/corrupt-png.py "$FIX/png-base.png" "$FIX/png-$kind.png" "$kind"
+  case $kind in
+    adler|adler-high) wantmsg='the Adler-32 checksum is missing or does not match' ;;
+    *) wantmsg="a chunk's CRC does not match" ;;
+  esac
+  set +e
+  "$PR" compare tests/pica/golden/clear-4x4.png "$FIX/png-$kind.png" 0 >"$FIX/png-$kind.txt" 2>&1; pk=$?
+  set -e
+  if [ "$pk" -eq 2 ] && grep -qx "pica-replay: FAIL $FIX/png-$kind.png: $wantmsg" "$FIX/png-$kind.txt"; then
+    nbad=$((nbad + 1))
+  else
+    bbad="$bbad $kind"
+  fi
+done
+if [ "$nbad" -eq 5 ]; then
+  echo "ok:   pica-replay refuses a wrong chunk CRC (three chunks) and a wrong Adler-32 (both halves) by name"
+else
+  echo "FAIL: pica-replay read a PNG with a damaged checksum:$bbad"; fail=1
+fi
+
+# The subcommands whose tickets have not landed yet stop by name.
+nstop=0; bstop=""
+for sub in replay frames digest; do
+  set +e
+  out=$("$PR" "$sub" 2>&1); src=$?
+  set -e
+  if [ "$src" -eq 3 ] && printf '%s\n' "$out" | tail -n 1 | grep -qx "pica-replay: STOP $sub is not implemented"; then
+    nstop=$((nstop + 1))
+  else
+    bstop="$bstop $sub"
+  fi
+done
+if [ "$nstop" -eq 3 ]; then
+  echo "ok:   pica-replay stops by name on the subcommands not yet imported"
+else
+  echo "FAIL: pica-replay unimplemented subcommands:$bstop"; fail=1
+fi
 
 # The register-name table equals the generator's output from the saved 3dbrew page, and the
 # comparison can fail on a renamed id. Saved pages are never tracked, so a worktree starts
