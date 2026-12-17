@@ -37,6 +37,7 @@ void svc_get_resource_limit_current_values(GuestCpu* cpu);  // 0x3A, svc_reslimi
 void svc_create_thread(GuestCpu* cpu);          // 0x08, threads.cpp
 void svc_exit_thread(GuestCpu* cpu);            // 0x09, threads.cpp
 void svc_sleep_thread(GuestCpu* cpu);           // 0x0A, threads.cpp
+void svc_create_mutex(GuestCpu* cpu);           // 0x13, svc_sync.cpp
 void svc_release_mutex(GuestCpu* cpu);          // 0x14, svc_sync.cpp
 void svc_create_event(GuestCpu* cpu);           // 0x17, svc_sync.cpp
 void svc_signal_event(GuestCpu* cpu);           // 0x18, svc_sync.cpp
