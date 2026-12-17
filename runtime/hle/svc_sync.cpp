@@ -94,7 +94,12 @@ void svc_wait_synchronization_n(GuestCpu* cpu) {
     uint32_t handle;
     memcpy(&handle, reinterpret_cast<const void*>(list + i * 4), 4);   // may be unaligned
     // 0xFFFF8000 names the calling thread (3dbrew "SVC", special-purpose handles; "Multi-threading"
-    // calls it "a handle alias for the currently active thread").
+    // calls it "a handle alias for the currently active thread"). 0xFFFF8001 names the active
+    // process (3dbrew "SVC", special-purpose handles), which is waitable as KProcess (3dbrew
+    // "Multi-threading", Synchronization). Process waits are not implemented: stop by name, not
+    // with an invalid-handle error.
+    if (handle == kHandleCurrentProcess)
+      hle_stop("WaitSynchronizationN on the current process");
     objects[i] = handle == kHandleCurrentThread ? thread_current() : handle_get_any(handle);
     if (objects[i] == nullptr) {
       cpu->r[0] = kResultInvalidHandle;
