@@ -64,6 +64,23 @@ void dsp_memory_map() {
 
 }  // namespace
 
+// The DSP's audio frame on the virtual clock. An interrupt-2 event "is signalled when data is
+// available on the related pipe or when a related event occurs" (3dbrew "DSP:RegisterInterruptEvents",
+// https://www.3dbrew.org/wiki/DSP:RegisterInterruptEvents); the DSP works in audio frames ("160
+// samples per audio frame", 3dbrew "DSP Memory Region",
+// https://www.3dbrew.org/wiki/DSP_Memory_Region), and the application finishes its writes "this
+// audio frame" (3dbrew "DSP:GetSemaphoreEventHandle",
+// https://www.3dbrew.org/wiki/DSP:GetSemaphoreEventHandle). No pipe data is queued. A DSP not yet
+// started by the start-up pipe write runs no frames; the scheduler raises a frame on its grid
+// (threads.cpp, idle_audio) with no guest thread running, so the sound thread has finished
+// writing its area.
+bool dsp_started() { return g_pipe_written && !g_asleep; }
+
+KObject* dsp_audio_frame() {
+  if (!g_pipe_written) return nullptr;
+  return g_pipe_event;
+}
+
 void dsp_request(uint32_t* cmd) {
   switch (cmd[0]) {
     case 0x001100C2: {  // LoadComponent (3dbrew "DSP:LoadComponent",
