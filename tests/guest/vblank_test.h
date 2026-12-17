@@ -1,5 +1,7 @@
 // Shared helpers for the VBlank pair tests. The relay event and the shared memory block are
-// gsp::Gpu's (gsp_test.h); the interrupt queue is at sharedMemBase + 0: byte 0 index, byte 1
+// gsp::Gpu's (gsp_test.h); the block is mapped in the shared-block area at 0x10000000 (3dbrew
+// "Memory layout", https://www.3dbrew.org/wiki/Memory_layout, Shared memory), as gsp_test.h
+// does. The interrupt queue is at sharedMemBase + 0: byte 0 index, byte 1
 // count, byte 2 missed others, byte 3 flags (bit 0 skip PDC), words 4 and 8 missed PDC0/PDC1, and
 // the list of ids at +0xC, 0x34 entries (3dbrew "GSP Shared Memory",
 // https://www.3dbrew.org/wiki/GSP_Shared_Memory). Header only; every function is static inline.

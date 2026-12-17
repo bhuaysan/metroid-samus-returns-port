@@ -394,9 +394,10 @@ void idle_vblank(uint64_t at, bool alone, bool timeout) {
 // service event that could wake it); otherwise the run stops by name because nothing can wake a
 // thread. Grid points of a source that cannot be raised (no relay event, unmapped shared memory,
 // skip-PDC flags, or a sleeping DSP) are skipped, not waited on.
-// ASSUMPTION: at equal ticks a VBlank pair comes before a wake time or timeout, and a wake time
-// or timeout comes before an audio frame (the code's "audio < wake" is strict); no saved page
-// orders them; flips if a trace of the game's sleeps and the DSP shows another order.
+// ASSUMPTION: at equal ticks a VBlank pair comes before a wake time or timeout and before an
+// audio frame, and a wake time or timeout comes before an audio frame (the code's "audio < wake"
+// is strict); no saved page orders them; flips if a trace of the game's sleeps and the DSP shows
+// another order.
 void hand_over_rest() {
   while (g_owner == nullptr) {
     uint64_t sleep = UINT64_MAX;
