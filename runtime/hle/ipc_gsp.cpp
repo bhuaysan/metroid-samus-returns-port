@@ -100,20 +100,23 @@ void gx_process_command_list(const uint32_t* entry) {
 // 3dbrew "GSP Shared Memory" (https://www.3dbrew.org/wiki/GSP_Shared_Memory, Interrupt Queue)
 // gives the list ids 2 (PDC0, VBlank top) and 3 (PDC1, VBlank bottom), the max PDC count 0x20,
 // flags bit 0 = skip PDC, and that GSP fills the interrupt list then triggers the event from
-// RegisterInterruptRelayQueue. The two ids go after the unread entries; a full PDC count or an
-// index past the list stops by name. Returns the relay event to signal, or nullptr when the
-// game cannot be told (not registered, not mapped, or skip-PDC set).
+// RegisterInterruptRelayQueue. Each id is checked before it is written: PDC0 may bring the count
+// to 0x20, PDC1 then stops with a full PDC count, and an index past the list stops too. Returns
+// the relay event to signal, or nullptr when the game cannot be told (not registered, not
+// mapped, or skip-PDC set).
 KObject* gsp_vblank(bool* pair) {
   *pair = false;
   if (g_interrupt_event == nullptr || g_shared == nullptr || g_shared->b == 0) return nullptr;
   uint8_t* list = reinterpret_cast<uint8_t*>(g_shared->b);
   if ((list[3] & 1) != 0) return nullptr;
-  if (list[0] >= kInterruptEntries || list[1] >= kInterruptPdcEntries)
-    hle_stop("GSP VBlank: interrupt queue index %u count %u", unsigned(list[0]), unsigned(list[1]));
-  const uint32_t at = list[0] + list[1];
-  list[kInterruptList + at % kInterruptEntries] = kInterruptPdc0;
-  list[kInterruptList + (at + 1) % kInterruptEntries] = kInterruptPdc1;
-  list[1] = uint8_t(list[1] + 2);
+  const uint8_t ids[2] = {kInterruptPdc0, kInterruptPdc1};
+  for (const uint8_t id : ids) {
+    if (list[0] >= kInterruptEntries || list[1] >= kInterruptPdcEntries)
+      hle_stop("GSP VBlank: interrupt queue index %u count %u", unsigned(list[0]),
+               unsigned(list[1]));
+    list[kInterruptList + (list[0] + list[1]) % kInterruptEntries] = id;
+    list[1] = uint8_t(list[1] + 1);
+  }
   *pair = true;
   return g_interrupt_event;
 }
