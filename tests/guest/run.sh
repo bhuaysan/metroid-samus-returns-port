@@ -61,6 +61,25 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     else
       echo "FAIL: guest accepted an image with no stack size (exit $g3):"; cat "$FIX/guest-nostack.txt"; fail=1
     fi
+    # --romfs: every C test gets the synthetic RomFS file from tests/guest/build.sh. Without the
+    # option the RomFS open stops by name, and a range that does not lie inside its file is
+    # refused before the program starts.
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/t_fs_open.elf" 30 "$FIX/guest/guest" >"$FIX/guest-noromfs.txt" 2>&1; g_no_romfs=$?
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x2001" >"$FIX/guest-badromfs.txt" 2>&1; g_bad_romfs=$?
+    set -e
+    if [ "$g_no_romfs" -eq 3 ] && grep -q '^guest: STOP OpenFileDirectly RomFS: no --romfs was given$' "$FIX/guest-noromfs.txt" &&
+       ! grep -q '^debug: PASS' "$FIX/guest-noromfs.txt"; then
+      echo "ok:   guest stops at the RomFS open when no --romfs was given"
+    else
+      echo "FAIL: guest without --romfs did not stop at the RomFS open (exit $g_no_romfs)"; tail -3 "$FIX/guest-noromfs.txt"; fail=1
+    fi
+    if [ "$g_bad_romfs" -eq 2 ] && grep -q '^guest: FAIL romfs: the range does not lie inside the file$' "$FIX/guest-badromfs.txt" &&
+       ! grep -q '^guest: enter' "$FIX/guest-badromfs.txt"; then
+      echo "ok:   guest refuses a --romfs range that is not inside its file"
+    else
+      echo "FAIL: guest accepted a --romfs range past the end of its file (exit $g_bad_romfs)"; tail -3 "$FIX/guest-badromfs.txt"; fail=1
+    fi
     # Both Thumb-code ranges passed by the test keep every instruction-shaped word untouched
     # and uncounted; the normal ARM rewrite kinds outside them are still rewritten and counted.
     if [ "$g4" -eq 0 ] &&

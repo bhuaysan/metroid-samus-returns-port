@@ -77,3 +77,8 @@
 - <https://www.3dbrew.org/wiki/Cfg:SecureInfoGetRegion> — 2026-12-17 — sha256 2e41aee7abd57cde20c14e4fb36ac5ce662165ef9518338c0a5fd7bd56cde538
 - <https://www.3dbrew.org/wiki/Config_Savegame> — 2026-12-17 — sha256 5d989e37b22112fb6b0b50321ca914fd1250af7eae0880439b9858ece7ff6160
 - <https://www.3dbrew.org/wiki/Nandrw/sys/SecureInfo_A> — 2026-12-17 — sha256 9c275c6363dda81c5550005b15a4a1ab92bfd3ba8094114e00672435cdf1fdf5
+- <https://www.3dbrew.org/wiki/Filesystem_services> — 2026-12-17 — sha256 6bd3c21f5fa9768140cda83f6692c366ebbd3ed944dccc759b22878263263b6d
+- <https://www.3dbrew.org/wiki/FS:GetPriority> — 2026-12-17 — sha256 ccabe28dfbd63c7df3a9605a5d2337d7a155c871afb371e499106688aa2b9f84
+- <https://www.3dbrew.org/wiki/FS:OpenFileDirectly> — 2026-12-17 — sha256 0061803d29cd700def1ae51624f0ec17ec533f07a5f6a81ecc2baec9e44dfde8
+- <https://www.3dbrew.org/wiki/FSFile:Read> — 2026-12-17 — sha256 d92de8c4e9b98e8674d77f2b105f2b4b5d624635c7c749d96aeb393635b065cc
+- <https://www.3dbrew.org/wiki/FSFile:Close> — 2026-12-17 — sha256 cb6db1a20cd01c01fd570a0df48b736e8fb3cd61be723288d4ec655f2ecaf6bd

@@ -1,12 +1,15 @@
-// guest <code.elf>
+// guest <code.elf> [--romfs <file>[:<offset>:<size>]]
 //
-// Loads the decoded 3DS program and runs it natively. Every line this process prints about
+// Loads the decoded 3DS program and runs it natively. --romfs names the RomFS level-3 image:
+// a bare file path is the whole file, or <file>:<offset>:<size> a range inside it; without it,
+// opening the RomFS stops. Every line this process prints about
 // itself starts with "guest: "; the exit code says how the run ended:
 //   0  the program called ExitProcess
 //   2  the image could not be loaded or patched, or an option was refused
 //   3  the program issued a service call that has no handler yet (printed as STOP)
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "../hle/ipc.h"
 #include "../hle/state.h"
@@ -65,11 +68,35 @@ bool parse_test_ranges(const char* p, ThumbRange* ranges, uint8_t* count) {
 
 int main(int argc, char** argv) {
   setvbuf(stderr, nullptr, _IOLBF, 0);
-  if (argc != 2) {
-    fprintf(stderr, "usage: guest <code.elf>\n");
+  const char* why = "";
+  const char* romfs_spec = nullptr;
+  bool usage = argc < 2;
+  for (int i = 2; !usage && i < argc;) {
+    if (strcmp(argv[i], "--romfs") != 0) {
+      usage = true;
+      break;
+    }
+    if (romfs_spec != nullptr) {
+      fprintf(stderr, "guest: FAIL romfs: duplicate --romfs\n");
+      usage = true;
+      break;
+    }
+    if (i + 1 >= argc) {
+      fprintf(stderr, "guest: FAIL romfs: missing value\n");
+      usage = true;
+      break;
+    }
+    romfs_spec = argv[i + 1];
+    i += 2;
+  }
+  if (usage) {
+    fprintf(stderr, "usage: guest <code.elf> [--romfs <file>[:<offset>:<size>]]\n");
     return 2;
   }
-  const char* why = "";
+  if (romfs_spec != nullptr && !fs_romfs_set(romfs_spec, &why)) {
+    fprintf(stderr, "guest: FAIL romfs: %s\n", why);
+    return 2;
+  }
   Image image;
   if (!load_image(argv[1], &image, &why)) {
     fprintf(stderr, "guest: FAIL load: %s\n", why);
