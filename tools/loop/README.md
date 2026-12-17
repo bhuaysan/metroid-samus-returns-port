@@ -34,6 +34,7 @@ folder there with its prompt, its `/out` files and `events.jsonl.gz`.
 | `plan.md` | what the planner is told; the files it reads lie in `/in` |
 | `plan-check.py` | refuses a proposed ticket without a source, limits or a check command, and one that exists |
 | `stop-line.sh` | what ended a run of the game, as one line that is the same for the same missing thing |
+| `play.sh` | builds the guest and plays the game, for the driver and the planner alike |
 | `labels.sh` | creates the labels the loop uses; run it once per repository |
 
 ## Use
@@ -221,7 +222,12 @@ verdicts are compared with the maintainer's decisions first.
 ## New tickets
 
 Between two tickets the driver looks at the main branch. When it changed, the
-driver builds it and starts the game for `PLAY_SECONDS` (60) in the sandbox.
+driver builds it and starts the game in the sandbox with `play.sh`. The run ends
+at the first thing that is missing, after `PLAY_FRAMES` (1800) frames, or after
+`PLAY_SECONDS` (600). The game gets `--frames`, its files and an empty save
+folder as soon as the guest knows these options. A run that did all its frames
+ends with `guest: END after 1800 frames`, and a milestone's goal can ask for
+this line; when the goal asks for another number, the loop stops and says so.
 `runs/frontier.tsv` keeps one line per commit: how far the game got.
 
 A planner session starts in two cases: no open ticket is about the line that
