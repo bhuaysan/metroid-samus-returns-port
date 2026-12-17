@@ -76,6 +76,9 @@ void svc_send_sync_request(GuestCpu* cpu) {
     case kServiceNdm:
       ndm_request(cmd);
       break;
+    case kServiceFsFile:
+      fs_file_request(s, cmd);
+      break;
     default:
       hle_stop("service %s command 0x%08x", service_name(s->a), unsigned(cmd[0]));
   }

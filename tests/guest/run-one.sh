@@ -8,5 +8,5 @@ FIX=${FIX:-$BUILD/fixtures}
 tname=$1
 out=$FIX/guest-$tname.txt
 rm -f "$FIX/guest-$tname.rc"
-sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" >"$out" 2>&1 || rc=$?
+sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" >"$out" 2>&1 || rc=$?
 echo "${rc:-0}" >"$FIX/guest-$tname.rc"
