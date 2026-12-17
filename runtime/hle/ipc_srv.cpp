@@ -20,7 +20,7 @@
 
 namespace {
 
-// The services GetServiceHandle answers. Each service ticket adds its entry and handler. A null
+// The services GetServiceHandle answers; each service ticket adds its entry and handler. A null
 // name ends the table.
 struct ServiceEntry {
   const char* name;
@@ -29,6 +29,7 @@ struct ServiceEntry {
 };
 
 constexpr ServiceEntry kServices[] = {
+    {"APT:A", 5, kServiceAptU},
     {"ndm:u", 5, kServiceNdm},
     {nullptr, 0, kServiceSrv},
 };
@@ -40,7 +41,7 @@ const char* service_name(uint32_t id) {
     case kServiceSrv:
       return "srv:";
     case kServiceAptU:
-      return "APT:U";
+      return "APT:A";
     case kServiceFsUser:
       return "fs:USER";
     case kServiceGsp:
