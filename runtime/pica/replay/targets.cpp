@@ -1,0 +1,1088 @@
+// The colour and depth buffers as GL objects (targets.h).
+#include "targets.h"
+
+#include <GLES3/gl32.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "profile.h"
+
+namespace targets {
+
+bool native_screens = false;
+bool twice_screens = false;
+uint32_t screen_size[2][2] = {{384, 640}, {480, 640}};
+
+namespace {
+
+// A pixel in VRAM and in GL, as 32-bit little-endian words. Colour: "Color components are laid
+// out in reverse byte order in memory, with the most significant bits used first"
+// (GPUREG_COLORBUFFER_FORMAT, https://www.3dbrew.org/wiki/GPU/Internal_Registers): an RGBA8 pixel
+// is the bytes A, B, G, R, and GL's RGBA / UNSIGNED_BYTE is R, G, B, A. Depth: GL's DEPTH_STENCIL
+// / UNSIGNED_INT_24_8 word holds depth in bits 8-31 and stencil in 0-7.
+// ASSUMPTION: a D24S8 pixel in VRAM holds depth in bits 0-23 and stencil in 24-31; flips if a
+// capture shows the depth and stencil fields swapped.
+uint32_t to_gl(uint32_t v, bool colour) { return colour ? __builtin_bswap32(v) : v << 8 | v >> 24; }
+uint32_t to_vram(uint32_t w, bool colour) { return colour ? __builtin_bswap32(w) : w >> 8 | w << 24; }
+
+// Copies a whole buffer between VRAM at `tiled` (8x8 tiles, pica::tiled_index) and `linear`,
+// GL's rows from its first: GL row y (window y) is the buffer's row h - 1 - y in memory, the rows
+// counted from the end as a texture's are, so memory row 0 holds the window's top row.
+// ASSUMPTION: GL row y is memory row h - 1 - y for colour and depth buffers; flips if a capture
+// shows the picture mirrored vertically (a DisplayTransfer that reversed rows would give the same
+// screens).
+void copy(uint8_t* tiled, uint32_t* linear, uint32_t w, uint32_t h, bool colour, bool to_tiled) {
+  for (uint32_t y = 0; y < h; ++y)
+    for (uint32_t x = 0; x < w; ++x) {
+      uint8_t* p = tiled + 4 * size_t(pica::tiled_index(x, h - 1 - y, w));
+      uint32_t v;
+      if (to_tiled) {
+        v = to_vram(linear[size_t(y) * w + x], colour);
+        memcpy(p, &v, 4);
+      } else {
+        memcpy(&v, p, 4);
+        linear[size_t(y) * w + x] = to_gl(v, colour);
+      }
+    }
+}
+
+bool overlap(uint64_t a, uint64_t a_size, uint64_t b, uint64_t b_size) {
+  return a < b + b_size && b < a + a_size;
+}
+
+// The depth/stencil read-back. The DEPTH24_STENCIL8 texture is drawn into an RGBA8 texture, one
+// fragment per pixel (texelFetch at the fragment's own window position), and that is read: pass 1
+// samples depth (a sampler2D with DEPTH_STENCIL_TEXTURE_MODE = DEPTH_COMPONENT, "the depth
+// component of the texel in R"), pass 2 stencil (a usampler2D with STENCIL_INDEX), each writing
+// its bytes through a colour mask. The mode needs GLES 3.1: the version is checked and every GL
+// error fails the read-back by name. The bytes R, G, B, A are then stencil, depth bits 0-7, 8-15,
+// 16-23: as a little-endian word, the UNSIGNED_INT_24_8 word (depth in bits 8-31, stencil in
+// 0-7) that copy() takes. Depth comes back as a float near n / (2^24 - 1) (a normalized
+// fixed-point value), but how near is the sampler's. Two conversions are handled, the "model" of
+// the pass: 0, the correctly rounded n / (2^24 - 1), for which round(d x (2^24 - 1)) gives every
+// n back; 1, n x fl(1 / (2^24 - 1)), off n once scaled back, for which the shader takes the n
+// within 2 of that, nearest first, whose n x fl(1 / (2^24 - 1)) in the shader's float is exactly
+// d. Which one a GPU uses is not assumed: before the first depth read-back of a Targets the pass
+// is run on a sample of 65,536 values (depth_check()) with model 0, then 1, and the first that
+// gives the sample back exactly is kept; with neither the read-back fails by name.
+// tests/pica/g_targets checks all 2^24 values on llvmpipe. Each byte b is written as b / 255 into
+// a UNORM8 channel, which stores b. A buffer held at a scale (targets.h, Scale) is read at 1x:
+// fragment o (a 1x pixel) fetches the texel that holds the 1x pixel's centre,
+// floor((o + 0.5) x num / den) = (2o + 1) num / (2 den) in integers, along each axis with its own
+// num / den (pack_scale: xn, xd, yn, yd); at 1/1 that is o itself.
+const char* const kPackVertex =
+    "#version 310 es\n"
+    "void main() {\n"
+    "  vec2 p = vec2(gl_VertexID & 1, gl_VertexID >> 1);\n"
+    "  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n"
+    "}\n";
+const char* const kPackFragment[2] = {
+    "#version 310 es\n"
+    "precision highp float;\n"
+    "precision highp int;\n"
+    "uniform highp sampler2D pack_depth;\n"
+    "uniform int pack_model;\n"
+    "uniform ivec4 pack_scale;\n"
+    "out vec4 pack_out;\n"
+    "void main() {\n"
+    "  ivec2 c = 2 * ivec2(gl_FragCoord.xy) + 1;\n"
+    "  ivec2 at = ivec2(c.x * pack_scale.x / (2 * pack_scale.y), c.y * pack_scale.z / (2 * pack_scale.w));\n"
+    "  float d = texelFetch(pack_depth, at, 0).r;\n"
+    "  int n0 = int(round(clamp(d, 0.0, 1.0) * 16777215.0)), n = n0;\n"
+    "  bool found = pack_model == 0;\n"
+    "  for (int i = 0; i < 5 && !found; ++i) {\n"
+    "    int c = clamp(n0 + ((i & 1) == 1 ? (i + 1) / 2 : -(i / 2)), 0, 16777215);\n"
+    "    if (float(c) * (1.0 / 16777215.0) == d) { n = c; found = true; }\n"
+    "  }\n"
+    "  uint u = uint(n);\n"
+    "  pack_out = vec4(0.0, float(u & 255u), float(u >> 8 & 255u), float(u >> 16)) / 255.0;\n"
+    "}\n",
+    "#version 310 es\n"
+    "precision highp float;\n"
+    "precision highp int;\n"
+    "uniform highp usampler2D pack_stencil;\n"
+    "uniform ivec4 pack_scale;\n"
+    "out vec4 pack_out;\n"
+    "void main() {\n"
+    "  ivec2 c = 2 * ivec2(gl_FragCoord.xy) + 1;\n"
+    "  ivec2 at = ivec2(c.x * pack_scale.x / (2 * pack_scale.y), c.y * pack_scale.z / (2 * pack_scale.w));\n"
+    "  uint s = texelFetch(pack_stencil, at, 0).r;\n"
+    "  pack_out = vec4(float(s & 255u) / 255.0, 0.0, 0.0, 0.0);\n"
+    "}\n"};
+
+// The DisplayTransfer in GL: one fragment per output pixel, pica::display_transfer()'s arithmetic
+// (transfer.cpp) on the colour buffer itself, flushed and not drawn into since. Output pixel x of
+// row y (the second axis; out_h == in_h) reads input pixel x, or 2x and
+// 2x + 1 with the 2x1 downscale, of memory row y, which is GL row in_h - 1 - y (copy() above).
+// Each channel is the byte b the RGBA8 texel holds (texelFetch gives b / 255, round() of it
+// times 255 gives b back), the mean of the two rounded down as transfer.cpp takes it, written as
+// q / 255 into a UNORM8 channel, which stores q (the pack pass's premise above). GL's R, G, B are
+// the input's bytes R, G, B (to_gl()), so the output texel's r, g, b are the output's bytes 2, 1,
+// 0 (B, G, R in memory). Output row y is the output texture's GL row y.
+// A source held at a scale (targets.h, Scale) runs the same text on its GL pixels
+// (transfer_rows the source's GL rows). A halved source twice a screen's width is held at the
+// panel's size (targets.h, native_screens): its output is at that size too, transfer_half 0, each
+// output texel the source texel of its place (Targets::transfer()).
+const char* const kTransferFragment =
+    "#version 310 es\n"
+    "precision highp float;\n"
+    "precision highp int;\n"
+    "uniform highp sampler2D transfer_in;\n"
+    "uniform int transfer_half;\n"
+    "uniform int transfer_rows;\n"
+    "out vec4 transfer_out;\n"
+    "void main() {\n"
+    "  ivec2 o = ivec2(gl_FragCoord.xy);\n"
+    "  ivec2 a = ivec2(transfer_half != 0 ? 2 * o.x : o.x, transfer_rows - 1 - o.y);\n"
+    "  uvec3 p = uvec3(round(texelFetch(transfer_in, a, 0).rgb * 255.0));\n"
+    "  uvec3 q = transfer_half != 0\n"
+    "      ? uvec3(round(texelFetch(transfer_in, a + ivec2(1, 0), 0).rgb * 255.0)) : p;\n"
+    "  transfer_out = vec4(vec3((p + q) / 2u) / 255.0, 1.0);\n"
+    "}\n";
+// The same transfer without the 2x1 downscale: p == q above, so the output byte is the input's
+// byte b, and the texel's b / 255 written into a UNORM8 channel stores b (the pack pass's
+// premise). One fetch and no arithmetic per fragment; the pass runs once per screen and picture.
+const char* const kTransferCopyFragment =
+    "#version 310 es\n"
+    "precision highp float;\n"
+    "precision highp int;\n"
+    "uniform highp sampler2D transfer_in;\n"
+    "uniform int transfer_rows;\n"
+    "out vec4 transfer_out;\n"
+    "void main() {\n"
+    "  ivec2 o = ivec2(gl_FragCoord.xy);\n"
+    "  transfer_out = vec4(texelFetch(transfer_in, ivec2(o.x, transfer_rows - 1 - o.y), 0).rgb, 1.0);\n"
+    "}\n";
+
+// A colour buffer held at a scale, reduced to 1x before it reaches memory: what leaves GL for
+// guest memory is first reduced on the GPU, taking the scaled pixel nearest to the 1x pixel's
+// centre - the one that holds it, as kPackFragment fetches. The texel's bytes are written back
+// unchanged (b / 255 into a UNORM8 channel stores b, the premise above).
+const char* const kDownFragment =
+    "#version 310 es\n"
+    "precision highp float;\n"
+    "precision highp int;\n"
+    "uniform highp sampler2D down_in;\n"
+    "uniform ivec4 down_scale;\n"
+    "out vec4 down_out;\n"
+    "void main() {\n"
+    "  ivec2 c = 2 * ivec2(gl_FragCoord.xy) + 1;\n"
+    "  ivec2 at = ivec2(c.x * down_scale.x / (2 * down_scale.y), c.y * down_scale.z / (2 * down_scale.w));\n"
+    "  down_out = texelFetch(down_in, at, 0);\n"
+    "}\n";
+
+// The load into a buffer held at `s` (up nearest): GL pixel (X, Y) of
+// the gw x gh `big` is pixel (floor((X + 0.5) den / num), same for Y) of the w x h `linear`. With
+// the read-back's choice (floor((x + 0.5) num / den)) a pixel loaded and read back unchanged is
+// the same pixel: for num / den >= 1, (X + 0.5) den / num lies within (x, x + 1) of the pixel x
+// whose centre X holds. Each axis with its own num / den; along an axis below 1 (the 4/5 of a
+// pair twice a screen's width, targets.h) the load drops 1x pixels and the read-back repeats some:
+// not each other's inverse.
+void upscale(const uint32_t* linear, uint32_t w, uint32_t* big, uint32_t gw, uint32_t gh, Scale s) {
+  for (uint32_t y = 0; y < gh; ++y) {
+    const uint32_t* row = linear + size_t((2 * y + 1) * s.yd / (2 * s.yn)) * w;
+    for (uint32_t x = 0; x < gw; ++x) big[size_t(y) * gw + x] = row[(2 * x + 1) * s.xd / (2 * s.xn)];
+  }
+}
+
+GLuint pack_shader(GLenum kind, const char* text) {
+  const GLuint s = glCreateShader(kind);
+  glShaderSource(s, 1, &text, nullptr);
+  glCompileShader(s);
+  GLint ok = 0;
+  glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+  if (!ok) {
+    glDeleteShader(s);
+    return 0;
+  }
+  return s;
+}
+
+// A program of kPackVertex and `fragment`, or 0 when either does not compile or they do not link.
+GLuint pack_program(const char* fragment) {
+  const GLuint vs = pack_shader(GL_VERTEX_SHADER, kPackVertex);
+  const GLuint fs = pack_shader(GL_FRAGMENT_SHADER, fragment);
+  GLuint p = 0;
+  GLint linked = 0;
+  if (vs != 0 && fs != 0) {
+    p = glCreateProgram();
+    glAttachShader(p, vs);
+    glAttachShader(p, fs);
+    glLinkProgram(p);
+    glGetProgramiv(p, GL_LINK_STATUS, &linked);
+  }
+  if (vs != 0) glDeleteShader(vs);
+  if (fs != 0) glDeleteShader(fs);
+  if (p != 0 && !linked) {
+    glDeleteProgram(p);
+    p = 0;
+  }
+  return p;
+}
+
+// Stencil texturing is GLES 3.1 (DEPTH_STENCIL_TEXTURE_MODE), as are the passes' shaders.
+bool gles31() {
+  GLint major = 0, minor = 0;
+  glGetIntegerv(GL_MAJOR_VERSION, &major);
+  glGetIntegerv(GL_MINOR_VERSION, &minor);
+  return major > 3 || (major == 3 && minor >= 1);
+}
+
+// The GL state the passes change, put back afterwards: a read-back runs in the middle of a draw's
+// setup (pipeline.cpp: a sync() for a texture comes after the vertex arrays, the viewport, the
+// depth test and the colour mask are set).
+struct Saved {
+  GLint program, vao, active, texture, sampler, viewport[4], draw_fbo, read_fbo;
+  GLboolean mask[4], caps[6];
+};
+const GLenum kCaps[6] = {GL_DEPTH_TEST, GL_STENCIL_TEST, GL_BLEND, GL_SCISSOR_TEST, GL_CULL_FACE,
+                         GL_DITHER};
+constexpr GLenum kPackUnit = 3;  // the pipeline's textures use units 0-2
+
+void save(Saved* s) {
+  glGetIntegerv(GL_CURRENT_PROGRAM, &s->program);
+  glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &s->vao);
+  glGetIntegerv(GL_ACTIVE_TEXTURE, &s->active);
+  glActiveTexture(GL_TEXTURE0 + kPackUnit);
+  glGetIntegerv(GL_TEXTURE_BINDING_2D, &s->texture);
+  glGetIntegerv(GL_SAMPLER_BINDING, &s->sampler);
+  glGetIntegerv(GL_VIEWPORT, s->viewport);
+  glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &s->draw_fbo);
+  glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &s->read_fbo);
+  glGetBooleanv(GL_COLOR_WRITEMASK, s->mask);
+  for (int i = 0; i < 6; ++i) s->caps[i] = glIsEnabled(kCaps[i]);
+}
+
+void restore(const Saved& s) {
+  glUseProgram(GLuint(s.program));
+  glBindVertexArray(GLuint(s.vao));
+  glBindTexture(GL_TEXTURE_2D, GLuint(s.texture));
+  glBindSampler(kPackUnit, GLuint(s.sampler));
+  glActiveTexture(GLenum(s.active));
+  glViewport(s.viewport[0], s.viewport[1], s.viewport[2], s.viewport[3]);
+  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, GLuint(s.draw_fbo));
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, GLuint(s.read_fbo));
+  glColorMask(s.mask[0], s.mask[1], s.mask[2], s.mask[3]);
+  for (int i = 0; i < 6; ++i) (s.caps[i] ? glEnable : glDisable)(kCaps[i]);
+}
+
+// Puts the state a pass draws with: no test, blend, scissor, cull or dither, an attribute-less
+// vertex array, `texture` on unit kPackUnit with no sampler object, NEAREST (texelFetch reads
+// level 0 of a complete texture: no mipmaps, so a minification filter without them; an integer
+// sampler also needs NEAREST).
+void pass_state(GLuint vao, GLuint texture) {
+  for (int i = 0; i < 6; ++i) glDisable(kCaps[i]);
+  glBindVertexArray(vao);
+  glBindSampler(kPackUnit, 0);
+  glBindTexture(GL_TEXTURE_2D, texture);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+}
+
+// (Re)allocates the RGBA8 `texture` at w x h and attaches it to `fbo`.
+void colour_target(GLuint texture, GLuint fbo, uint32_t w, uint32_t h) {
+  glBindTexture(GL_TEXTURE_2D, texture);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, GLsizei(w), GLsizei(h), 0, GL_RGBA, GL_UNSIGNED_BYTE,
+               nullptr);
+  glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+}
+
+}  // namespace
+
+// The memory of `size` bytes at physical `addr` in what the targets were given, or nullptr.
+uint8_t* Targets::memory(uint32_t addr, uint32_t size) const {
+  if (vram_ != nullptr && addr >= pica::kVramPhysical &&
+      uint64_t(addr) - pica::kVramPhysical + size <= pica::kVramBytes)
+    return vram_ + (addr - pica::kVramPhysical);
+  if (fcram_ != nullptr && addr >= kFcramPhysical && uint64_t(addr) - kFcramPhysical + size <= kFcramBytes)
+    return fcram_ + (addr - kFcramPhysical);
+  return nullptr;
+}
+
+bool Targets::passes() {
+  if (pack_vao_ != 0) return true;
+  if (!gles31()) {
+    gl_failure_ = "the depth/stencil read-back and the transfer need GLES 3.1 (stencil texturing)";
+    return false;
+  }
+  pack_program_[0] = pack_program(kPackFragment[0]);
+  pack_program_[1] = pack_program(kPackFragment[1]);
+  transfer_program_ = pack_program(kTransferFragment);
+  transfer_copy_program_ = pack_program(kTransferCopyFragment);
+  down_program_ = pack_program(kDownFragment);
+  if (pack_program_[0] == 0 || pack_program_[1] == 0 || transfer_program_ == 0 ||
+      transfer_copy_program_ == 0 || down_program_ == 0) {
+    gl_failure_ = "the depth/stencil read-back's or the transfer's shaders do not compile or link";
+    return false;
+  }
+  glGenVertexArrays(1, &pack_vao_);
+  glGenTextures(kPacks, pack_texture_);
+  glGenFramebuffers(kPacks, pack_fbo_);
+  return true;
+}
+
+// Reads the DEPTH24_STENCIL8 `texture` (w x h) into `linear` (w x h words, GL's rows from its
+// first, as glReadPixels gives them) through the pass described above. The pass's RGBA8 target is
+// one of kPacks kept at their sizes, so that buffers of different sizes that alternate do not
+// reallocate it each time.
+int Targets::pack_target(uint32_t w, uint32_t h) {
+  int k = 0;
+  while (k < kPacks && !(pack_width_[k] == w && pack_height_[k] == h)) ++k;
+  if (k == kPacks) {
+    k = int(pack_next_++ % kPacks);
+    colour_target(pack_texture_[k], pack_fbo_[k], w, h);
+    pack_width_[k] = w, pack_height_[k] = h;
+  }
+  return k;
+}
+
+bool Targets::read_colour(uint32_t texture, uint32_t w, uint32_t h, Scale scale, uint32_t* linear) {
+  if (!passes()) return false;
+  Saved saved;
+  save(&saved);  // leaves unit kPackUnit active
+  const int k = pack_target(w, h);
+  glBindFramebuffer(GL_FRAMEBUFFER, pack_fbo_[k]);
+  bool ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+  glViewport(0, 0, GLsizei(w), GLsizei(h));
+  pass_state(pack_vao_, texture);
+  glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+  glUseProgram(down_program_);
+  glUniform1i(glGetUniformLocation(down_program_, "down_in"), GLint(kPackUnit));
+  glUniform4i(glGetUniformLocation(down_program_, "down_scale"), GLint(scale.xn), GLint(scale.xd),
+              GLint(scale.yn), GLint(scale.yd));
+  if (ok) {
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, pack_fbo_[k]);
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    glReadPixels(0, 0, GLsizei(w), GLsizei(h), GL_RGBA, GL_UNSIGNED_BYTE, linear);
+  }
+  ok = gl_ok() && ok;
+  restore(saved);
+  ++restores_;  // state_restores()
+  if (!ok) gl_failure_ = "the reduction of a scaled colour buffer to 1x failed in GL";
+  return ok;
+}
+
+bool Targets::read_depth_stencil(uint32_t texture, uint32_t w, uint32_t h, Scale scale,
+                                 uint32_t* linear) {
+  if (!passes()) return false;
+  Saved saved;
+  save(&saved);  // leaves unit kPackUnit active
+  const int k = pack_target(w, h);
+  glBindFramebuffer(GL_FRAMEBUFFER, pack_fbo_[k]);
+  bool ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+  glViewport(0, 0, GLsizei(w), GLsizei(h));
+  pass_state(pack_vao_, texture);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_NONE);
+  const GLenum mode[2] = {GL_DEPTH_COMPONENT, GL_STENCIL_INDEX};
+  const char* const sampler[2] = {"pack_depth", "pack_stencil"};
+  for (int i = 0; ok && i < 2; ++i) {
+    glTexParameteri(GL_TEXTURE_2D, GL_DEPTH_STENCIL_TEXTURE_MODE, GLint(mode[i]));
+    glUseProgram(pack_program_[i]);
+    glUniform1i(glGetUniformLocation(pack_program_[i], sampler[i]), GLint(kPackUnit));
+    if (i == 0) glUniform1i(glGetUniformLocation(pack_program_[0], "pack_model"), depth_model_);
+    glUniform4i(glGetUniformLocation(pack_program_[i], "pack_scale"), GLint(scale.xn),
+                GLint(scale.xd), GLint(scale.yn), GLint(scale.yd));
+    if (i == 0) glColorMask(GL_FALSE, GL_TRUE, GL_TRUE, GL_TRUE);
+    else glColorMask(GL_TRUE, GL_FALSE, GL_FALSE, GL_FALSE);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+  }
+  glTexParameteri(GL_TEXTURE_2D, GL_DEPTH_STENCIL_TEXTURE_MODE, GL_DEPTH_COMPONENT);
+  if (ok) {
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, pack_fbo_[k]);
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    glReadPixels(0, 0, GLsizei(w), GLsizei(h), GL_RGBA, GL_UNSIGNED_BYTE, linear);
+  }
+  ok = gl_ok() && ok;
+  restore(saved);
+  ++restores_;  // state_restores()
+  if (!ok) gl_failure_ = "the depth/stencil read-back's pass failed in GL";
+  return ok;
+}
+
+bool Targets::depth_model() {
+  if (depth_model_ >= 0) return true;
+  static char line[2][200];
+  for (int m = 0; m < 2; ++m) {
+    depth_model_ = m;
+    if (check(0, 65536, 257)) return true;
+    snprintf(line[m], sizeof line[m], "%.190s", gl_failure_ != nullptr ? gl_failure_ : "?");
+  }
+  depth_model_ = -1;
+  snprintf(check_line_, sizeof check_line_, "no depth conversion fits this GPU: %.200s / %.200s",
+           line[0], line[1]);
+  gl_failure_ = check_line_;
+  return false;
+}
+
+bool Targets::depth_check(uint32_t first, uint32_t count, uint32_t step) {
+  held();  // the pipeline's held draw first (before_gl)
+  gl_failure_ = nullptr;
+  return depth_model() && check(first, count, step);
+}
+
+bool Targets::check(uint32_t first, uint32_t count, uint32_t step) {
+  gl_failure_ = nullptr;
+  const uint32_t w = count < 1024 ? count : 1024, h = count == 0 ? 0 : (count + w - 1) / w;
+  uint32_t* words = static_cast<uint32_t*>(malloc(size_t(w) * h * 4 + 4));
+  uint32_t* back = static_cast<uint32_t*>(malloc(size_t(w) * h * 4 + 4));
+  if (count == 0 || words == nullptr || back == nullptr) {
+    free(words);
+    free(back);
+    gl_failure_ = "no memory for the depth read-back's check";
+    return false;
+  }
+  // Value i: depth first + i * step (mod 2^24), stencil 255 minus its low byte; the rest of the
+  // last row repeats value 0.
+  for (uint32_t i = 0; i < w * h; ++i) {
+    const uint32_t n = (first + (i < count ? i : 0) * step) & 0xFFFFFF;
+    words[i] = n << 8 | (255 - (n & 0xFF));
+  }
+  GLuint texture = 0;
+  GLint before = 0;
+  glGetIntegerv(GL_TEXTURE_BINDING_2D, &before);
+  glGenTextures(1, &texture);
+  glBindTexture(GL_TEXTURE_2D, texture);
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH24_STENCIL8, GLsizei(w), GLsizei(h), 0, GL_DEPTH_STENCIL,
+               GL_UNSIGNED_INT_24_8, words);
+  glBindTexture(GL_TEXTURE_2D, GLuint(before));
+  bool ok = gl_ok() && read_depth_stencil(texture, w, h, Scale(), back);
+  glDeleteTextures(1, &texture);
+  uint32_t changed = 0, first_changed = 0;
+  for (uint32_t i = 0; ok && i < count; ++i)
+    if (back[i] != words[i] && changed++ == 0) first_changed = i;
+  if (changed != 0) {
+    const uint32_t i = first_changed;
+    snprintf(check_line_, sizeof check_line_,
+             "the depth/stencil read-back is not exact on this GPU: %u of %u values came back "
+             "changed, the first depth 0x%06X stencil 0x%02X as 0x%06X 0x%02X",
+             changed, count, words[i] >> 8, words[i] & 0xFF, back[i] >> 8, back[i] & 0xFF);
+    gl_failure_ = check_line_;
+    ok = false;
+  }
+  if (!ok && gl_failure_ == nullptr) gl_failure_ = "the depth read-back's check failed in GL";
+  free(words);
+  free(back);
+  return ok;
+}
+
+Targets::~Targets() {
+  if (pack_vao_ != 0) {
+    glDeleteProgram(pack_program_[0]);
+    glDeleteProgram(pack_program_[1]);
+    glDeleteProgram(transfer_program_);
+    glDeleteProgram(transfer_copy_program_);
+    glDeleteProgram(down_program_);
+    glDeleteVertexArrays(1, &pack_vao_);
+    glDeleteTextures(kPacks, pack_texture_);
+    glDeleteFramebuffers(kPacks, pack_fbo_);
+  }
+  for (Set& s : set_) {
+    if (s.fbo == 0) continue;
+    glDeleteFramebuffers(1, &s.fbo);
+    glDeleteTextures(1, &s.colour);
+    glDeleteTextures(1, &s.depth);
+  }
+  for (Output& o : output_) {
+    if (o.texture == 0) continue;
+    glDeleteTextures(1, &o.texture);
+    glDeleteFramebuffers(1, &o.fbo);
+  }
+  if (screen_[0] != 0) glDeleteTextures(2, screen_);
+}
+
+// With native_screens on, only a pair whose memory size is a screen's, or exactly twice a
+// screen's along the 240 axis, is held at the panel's size (targets.h, screen_size). With the
+// default, 640x384 top and 640x480 bottom panels turned to 384x640 and 480x640, the panel's
+// 240-axis size over the pair's width is 384 / 240 = 8/5, 384 / 480 = 4/5, 480 / 240 = 2/1,
+// 480 / 480 = 1/1; along the rows 640 / 400 = 8/5, 640 / 320 = 2/1. Each fraction is reduced, so
+// equal scales compare equal.
+Scale Targets::scale_of(uint32_t w, uint32_t h) {
+  if (!native_screens || (w != 240 && w != 480)) return Scale();
+  const bool twice = w == 480;
+  // twice_screens (targets.h): twice the screen's size along both axes, 480 GL pixels along the
+  // 240 axis whatever the pair's width.
+  if (twice_screens && (h == 400 || h == 320)) return twice ? Scale{1, 1, 2, 1} : Scale::k(2, 1);
+  if (h != 400 && h != 320) return Scale();
+  const uint32_t* size = screen_size[h == 400 ? 0 : 1];
+  if (size[0] == 0 || size[1] == 0) return Scale();
+  const auto gcd = [](uint32_t a, uint32_t b) {
+    while (b != 0) {
+      const uint32_t t = a % b;
+      a = b, b = t;
+    }
+    return a;
+  };
+  const uint32_t gx = gcd(size[0], w), gy = gcd(size[1], h);
+  return {size[0] / gx, w / gx, size[1] / gy, h / gy};
+}
+
+uint32_t Targets::moved(const Set& s, const pica::Framebuffer& fb) const {
+  if (fb.colour_addr != s.fb.colour_addr) return 0x11D;
+  if (fb.depth_addr != s.fb.depth_addr) return 0x11C;
+  if (fb.width != s.fb.width || fb.height != s.fb.height) return 0x11E;
+  return pica::kNumRegs;
+}
+
+bool Targets::gl_ok() {
+  const GLenum error = glGetError();
+  if (error != GL_NO_ERROR && gl_error_ == 0) gl_error_ = error;
+  return error == GL_NO_ERROR;
+}
+
+// Only the outermost of the three counts: bind() calls sync() and write_back(), and the failure
+// is the draw's, which met it in bind().
+Targets::Entry::Entry(Targets& t, const char* site) : t_(t), outer_(t.site_ == nullptr) {
+  if (!outer_) return;
+  t.site_ = site;
+  t.fail_site_ = nullptr;
+  t.gl_error_ = 0;
+}
+
+Targets::Entry::~Entry() {
+  if (!outer_) return;
+  if (t_.gl_failure_ != nullptr) t_.fail_site_ = t_.site_;
+  t_.site_ = nullptr;
+}
+
+bool Targets::gl_line(char* buf, size_t size, uint32_t frame) const {
+  if (gl_failure_ == nullptr || fail_site_ == nullptr) return false;
+  snprintf(buf, size, "GL: %s 0x%04X frame %u: %s", fail_site_, gl_error_, frame, gl_failure_);
+  return true;
+}
+
+uint32_t Targets::bind(const pica::Gpu& gpu) {
+  gl_failure_ = stop_case_ = nullptr;
+  Entry entry(*this, "bind");
+  pica::Framebuffer fb;
+  uint32_t stop = pica::framebuffer(gpu, &fb);
+  Set* cur = current_ >= 0 && set_[current_].held ? &set_[current_] : nullptr;
+  if (stop == pica::kNumRegs && cur != nullptr && (cur->changed[0] || cur->changed[1]))
+    stop = moved(*cur, fb);
+  if (stop != pica::kNumRegs) return stop;
+  const uint32_t w = fb.width, h = fb.height;
+  const uint64_t bytes = uint64_t(w) * h * 4;
+  const Scale scale = scale_of(w, h);
+  const uint32_t gw = w * scale.xn / scale.xd, gh = h * scale.yn / scale.yd;
+  int i = 0;
+  while (i < kSets && !(set_[i].held && moved(set_[i], fb) == pica::kNumRegs)) ++i;
+  // Another framebuffer object, or buffers loaded: the pipeline's listed draws (pipeline.h
+  // kLeverDirect) draw into the one bound now and read the textures as they are, so they go first.
+  if (i == kSets || i != current_) held();
+  if (i == kSets) {
+    // Buffers held that share a byte with the new ones go to VRAM first, and are no longer held:
+    // the new ones may be loaded from the same bytes. Buffers that share none stay held: GL
+    // keeps what it holds, and VRAM gets it when something reads it there (sync()).
+    for (Set& s : set_) {
+      if (!s.held) continue;
+      const uint64_t held_bytes = uint64_t(s.width) * s.height * 4;
+      const uint32_t held_at[2] = {s.fb.colour_addr, s.fb.depth_addr},
+                     new_at[2] = {fb.colour_addr, fb.depth_addr};
+      bool shares = false;
+      for (int a = 0; a < 2; ++a)
+        for (int b = 0; b < 2; ++b) shares |= overlap(held_at[a], held_bytes, new_at[b], bytes);
+      if (!shares) continue;
+      if (!write_back(s)) return 0x111;
+      s.held = false;
+    }
+    // A pair not held, else the one bound longest ago, written back first.
+    i = 0;
+    for (int j = 0; j < kSets; ++j) {
+      if (!set_[j].held) {
+        i = j;
+        break;
+      }
+      if (set_[j].bound < set_[i].bound) i = j;
+    }
+    Set& s = set_[i];
+    if (s.held && !write_back(s)) return 0x111;
+    s.held = false;
+    if (s.fbo == 0) {
+      glGenFramebuffers(1, &s.fbo);
+      glGenTextures(1, &s.colour);
+      glGenTextures(1, &s.depth);
+    }
+    if (w != s.width || h != s.height || gw != s.gw || gh != s.gh) {
+      glBindTexture(GL_TEXTURE_2D, s.colour);
+      glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, GLsizei(gw), GLsizei(gh), 0, GL_RGBA,
+                   GL_UNSIGNED_BYTE, nullptr);
+      // The transfer reads the colour buffer with texelFetch (a complete texture: no mipmaps, so
+      // a minification filter without them).
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+      glBindTexture(GL_TEXTURE_2D, s.depth);
+      glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH24_STENCIL8, GLsizei(gw), GLsizei(gh), 0,
+                   GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, nullptr);
+      glBindFramebuffer(GL_FRAMEBUFFER, s.fbo);
+      glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s.colour, 0);
+      glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, s.depth,
+                             0);
+      if (s.tag != 0) {  // a record of the buffer before, of its size (tag())
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, 0, 0);
+        const GLenum one = GL_COLOR_ATTACHMENT0;
+        glDrawBuffers(1, &one);
+        s.tag = 0;
+      }
+      s.width = w, s.height = h, s.gw = gw, s.gh = gh, s.scale = scale;
+    }
+    // The load reads VRAM: a transfer's output held in GL there reaches it first.
+    if (!sync(fb.colour_addr, uint32_t(bytes), false) || !sync(fb.depth_addr, uint32_t(bytes), false))
+      return 0x111;
+    profile::gpu_wait();
+    profile::Scope load(profile::kLoad);
+    // At a scale the 1x pixels go up nearest (upscale()) into `big`, the GL size.
+    uint32_t* linear = static_cast<uint32_t*>(malloc(size_t(w) * h * 4));
+    uint32_t* big = scale.one() ? linear : static_cast<uint32_t*>(malloc(size_t(gw) * gh * 4));
+    if (linear == nullptr || big == nullptr) {
+      free(linear);
+      if (big != linear) free(big);
+      gl_failure_ = "out of memory for loading the buffers";
+      return 0x111;
+    }
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    copy(vram_ + (fb.colour_addr - pica::kVramPhysical), linear, w, h, true, false);
+    if (big != linear) upscale(linear, w, big, gw, gh, scale);
+    glBindTexture(GL_TEXTURE_2D, s.colour);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, GLsizei(gw), GLsizei(gh), GL_RGBA, GL_UNSIGNED_BYTE, big);
+    copy(vram_ + (fb.depth_addr - pica::kVramPhysical), linear, w, h, false, false);
+    if (big != linear) upscale(linear, w, big, gw, gh, scale);
+    glBindTexture(GL_TEXTURE_2D, s.depth);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, GLsizei(gw), GLsizei(gh), GL_DEPTH_STENCIL,
+                    GL_UNSIGNED_INT_24_8, big);
+    profile::gpu_done();
+    if (big != linear) free(big);
+    free(linear);
+    s.held = true;
+    s.changed[0] = s.changed[1] = false;
+  }
+  Set& s = set_[i];
+  current_ = i;
+  s.bound = ++binds_;
+  s.fb = fb;
+  s.changed[0] |= fb.colour_write;
+  s.changed[1] |= fb.depth_write || fb.stencil_write;
+  glBindFramebuffer(GL_FRAMEBUFFER, s.fbo);
+  // A GL failure is not the caller's: it stops at the flush register rather than going on.
+  if (gl_ok()) return pica::kNumRegs;
+  gl_failure_ = "loading or binding the buffers failed in GL";
+  return 0x111;
+}
+
+bool Targets::redraw(const pica::Gpu& gpu) {
+  if (current_ < 0 || !set_[current_].held) return false;
+  Set& s = set_[current_];
+  pica::Framebuffer fb;
+  if (pica::framebuffer(gpu, &fb) != pica::kNumRegs || moved(s, fb) != pica::kNumRegs) return false;
+  // What bind() does for the pair it finds held (below the load), but the bind of its framebuffer
+  // object, which is bound still.
+  s.bound = ++binds_;
+  s.fb = fb;
+  s.changed[0] |= fb.colour_write;
+  s.changed[1] |= fb.depth_write || fb.stencil_write;
+  return true;
+}
+
+void Targets::tag(uint32_t texture) {
+  if (current_ < 0) return;
+  Set& s = set_[current_];
+  if (s.tag == texture) return;
+  held();  // the listed draws (pipeline.h kLeverDirect) draw into the attachments as they are
+  // bind() left s.fbo bound.
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, texture, 0);
+  const GLenum both[2] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
+  glDrawBuffers(texture != 0 ? 2 : 1, both);
+  s.tag = texture;
+}
+
+bool Targets::flush(const pica::Gpu& gpu, uint32_t* stop) {
+  gl_failure_ = stop_case_ = nullptr;
+  if (current_ < 0 || !set_[current_].held) return true;
+  Set& s = set_[current_];
+  if (!s.changed[0] && !s.changed[1]) return true;
+  profile::Scope scope(profile::kFlush);
+  pica::Framebuffer fb;
+  *stop = pica::framebuffer(gpu, &fb);
+  if (*stop == pica::kNumRegs) *stop = moved(s, fb);
+  if (*stop != pica::kNumRegs) return false;
+  // Nothing is copied, in GL or out of it. The buffers that changed owe VRAM their bytes, which
+  // the write-back reads from the buffers themselves; while no draw follows, those are the
+  // flushed bytes.
+  for (int i = 0; i < 2; ++i) {
+    s.unwritten[i] |= s.changed[i];
+    s.changed[i] = false;
+  }
+  return true;
+}
+
+bool Targets::invalidate(const pica::Gpu&, uint32_t* stop) {
+  gl_failure_ = stop_case_ = nullptr;
+  Entry entry(*this, "invalidate");
+  if (current_ < 0 || !set_[current_].held) return true;
+  Set& s = set_[current_];
+  if (!s.changed[0] && !s.changed[1]) return true;
+  *stop = 0x110;
+  // A buffer flushed and drawn into since: the flushed bytes are no longer held anywhere, so the
+  // INVALIDATE that would drop the later draws stops by name.
+  if (after_flush(s)) {
+    stop_case_ = "FRAMEBUFFER_INVALIDATE (0x110) after draws that follow a FLUSH";
+    return false;
+  }
+  held();  // the pipeline's held draw first (before_gl)
+  if (!write_back(s)) return false;
+  s.held = s.changed[0] = s.changed[1] = false;
+  return true;
+}
+
+bool Targets::sync(uint32_t addr, uint32_t size, bool write) {
+  gl_failure_ = stop_case_ = nullptr;
+  Entry entry(*this, "sync");
+  const uint64_t end = uint64_t(addr) + size;
+  // Only the pair bound last can hold changes not flushed (bind() stops before it moves away).
+  if (write && current_ >= 0) {
+    const Set& s = set_[current_];
+    const uint64_t bytes = uint64_t(s.width) * s.height * 4;
+    if (s.held && (s.changed[0] || s.changed[1]) &&
+        (overlap(addr, size, s.fb.colour_addr, bytes) || overlap(addr, size, s.fb.depth_addr, bytes)))
+      return false;
+  }
+  for (Set& s : set_) {
+    if (!s.held) continue;
+    const uint64_t bytes = uint64_t(s.width) * s.height * 4;
+    const uint32_t at[2] = {s.fb.colour_addr, s.fb.depth_addr};
+    bool hit = false, owed = false;
+    for (int i = 0; i < 2; ++i) {
+      const bool in = overlap(addr, size, at[i], bytes);
+      hit |= in;
+      owed |= in && s.unwritten[i];
+    }
+    // A writer that meets a held buffer drops both (below), so everything a flush left is
+    // written back first: nothing may stay unwritten once nothing is held.
+    if ((owed || (write && hit)) && after_flush(s)) {
+      // A reader of a buffer flushed and drawn into since (a writer stops above): it would see
+      // the flushed bytes, which are no longer held anywhere.
+      snprintf(stop_line_, sizeof stop_line_,
+               "read of 0x%08X+0x%X in render targets drawn into after a FLUSH", addr, size);
+      stop_case_ = stop_line_;
+      return false;
+    }
+    if (owed || (write && hit)) {
+      held();  // the pipeline's held draw first (before_gl)
+      if (!write_back(s)) return false;
+    }
+    if (write && hit) s.held = false;
+  }
+  // A transfer's output held in GL reaches memory before anything reads it, or writes part of
+  // it; a writer of all of it makes it nothing.
+  for (Output& o : output_) {
+    if (!o.owed || !overlap(addr, size, o.addr, o.bytes)) continue;
+    if (write && addr <= o.addr && uint64_t(o.addr) + o.bytes <= end) o.owed = false;
+    else if (held(), !write_output(o)) return false;  // the held draw first, as above
+  }
+  return true;
+}
+
+bool Targets::transfer(const pica::Transfer& t, uint32_t src, uint32_t in_bytes, uint32_t dst,
+                       uint32_t out_bytes, bool* done) {
+  held();  // the pipeline's held draw first (before_gl)
+  gl_failure_ = stop_case_ = nullptr;
+  *done = false;
+  const bool half = (t.flags >> 24 & 3) == 1;
+  const uint32_t out_w = half ? t.out_w / 2 : t.out_w;
+  uint8_t* to = memory(dst, out_bytes);
+  // The source: exactly the colour buffer of a held pair, flushed, not yet in VRAM and not drawn
+  // into since (so the buffer holds what VRAM should; once written back, VRAM is read as before;
+  // drawn into since, the caller's sync() stops).
+  int i = 0;
+  while (i < kSets && !(set_[i].held && set_[i].unwritten[0] && !set_[i].changed[0] &&
+                        set_[i].fb.colour_addr == src && set_[i].width == t.in_w &&
+                        set_[i].height == t.in_h))
+    ++i;
+  if (i == kSets || to == nullptr || uint64_t(t.in_w) * t.in_h * 4 != in_bytes ||
+      uint64_t(out_w) * t.out_h * 3 != out_bytes)
+    return true;
+  // The output is held at the source's scale. With the 2x1 downscale from a source held at
+  // another scale along x than along y (a pair twice a screen's width, e.g. the top's 480x400 at
+  // 4/5 x 8/5), the output is held at twice the source's x scale instead (8/5 x 8/5), each output
+  // texel the source texel of its place: GL pixel o of the output holds 1x output pixel
+  // (o + 0.5) 5 / 8, which is 1x source column (o + 0.5) 5 / 4, the one source GL pixel o holds -
+  // also for a cropped output.
+  Scale scale = set_[i].scale;
+  bool gl_half = half;
+  if (half && uint64_t(scale.xn) * scale.yd != uint64_t(scale.yn) * scale.xd) {
+    scale.xn *= 2;
+    gl_half = false;
+  }
+  const uint32_t gw = uint32_t(scaled_x(int32_t(out_w), scale)), gh = uint32_t(scaled_y(int32_t(t.out_h), scale));
+  // Nothing else held in GL shares a byte with the source, and no held buffer with the
+  // destination: then the source's bytes are the flushed ones, and the destination is memory
+  // or an output (sync() below) alone. Otherwise the caller syncs and runs it from memory.
+  for (int j = 0; j < kSets; ++j) {
+    const Set& s = set_[j];
+    if (!s.held) continue;
+    const uint64_t bytes = uint64_t(s.width) * s.height * 4;
+    const uint32_t at[2] = {s.fb.colour_addr, s.fb.depth_addr};
+    for (int b = 0; b < 2; ++b) {
+      if ((j != i || b != 0) && s.unwritten[b] && overlap(src, in_bytes, at[b], bytes)) return true;
+      if (overlap(dst, out_bytes, at[b], bytes)) return true;
+    }
+  }
+  for (const Output& o : output_)
+    if (o.owed && overlap(src, in_bytes, o.addr, o.bytes)) return true;
+  if (!passes() || !sync(dst, out_bytes, true)) return false;
+  profile::Scope scope(profile::kTransfer);
+  // The output's texture: the one this destination had, else one not owed, else the one made
+  // longest ago, written to memory first.
+  int k = 0;
+  while (k < kOutputs && !(output_[k].texture != 0 && output_[k].addr == dst &&
+                           output_[k].width == out_w && output_[k].rows == t.out_h &&
+                           output_[k].gw == gw && output_[k].gh == gh))
+    ++k;
+  if (k == kOutputs) {
+    k = 0;
+    for (int j = 0; j < kOutputs; ++j) {
+      if (!output_[j].owed) {
+        k = j;
+        break;
+      }
+      if (output_[j].made < output_[k].made) k = j;
+    }
+    if (output_[k].owed && !write_output(output_[k])) return false;
+  }
+  Output& o = output_[k];
+  Saved saved;
+  save(&saved);  // leaves unit kPackUnit active
+  if (o.texture == 0) {
+    glGenTextures(1, &o.texture);
+    glGenFramebuffers(1, &o.fbo);
+  }
+  if (o.addr != dst || o.width != out_w || o.rows != t.out_h || o.gw != gw || o.gh != gh) {
+    colour_target(o.texture, o.fbo, gw, gh);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    o.addr = dst, o.width = out_w, o.rows = t.out_h, o.bytes = out_bytes, o.gw = gw, o.gh = gh;
+  }
+  o.scale = scale;
+  glBindFramebuffer(GL_FRAMEBUFFER, o.fbo);
+  bool ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+  glViewport(0, 0, GLsizei(gw), GLsizei(gh));
+  pass_state(pack_vao_, set_[i].colour);
+  glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+  const GLuint program = gl_half ? transfer_program_ : transfer_copy_program_;
+  glUseProgram(program);
+  glUniform1i(glGetUniformLocation(program, "transfer_in"), GLint(kPackUnit));
+  if (gl_half) glUniform1i(glGetUniformLocation(program, "transfer_half"), 1);
+  glUniform1i(glGetUniformLocation(program, "transfer_rows"), GLint(set_[i].gh));
+  // The pass writes every pixel of the output (the viewport is the whole texture, no scissor, no
+  // blend, all channels: pass_state and the mask above), so what the texture held is cleared
+  // first; the picture is the same with and without the clear. glClearBufferfv leaves the clear
+  // colour's state alone.
+  // ASSUMPTION: without the clear a tile-based driver loads the texture's old picture into each
+  // tile before the draw, a second fetch per pixel that the clear avoids; flips if a render on
+  // the target devices shows no difference with the clear taken out.
+  const GLfloat none[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+  if (ok) glClearBufferfv(GL_COLOR, 0, none);
+  if (ok) glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+  ok = gl_ok() && ok;
+  restore(saved);
+  ++restores_;  // state_restores()
+  if (!ok) {
+    gl_failure_ = "the transfer's pass failed in GL";
+    return false;
+  }
+  o.owed = true;
+  o.made = ++transfers_;
+  *done = true;
+  return true;
+}
+
+// The output's bytes to memory (B, G, R per pixel, rows one after the other: transfer.h).
+bool Targets::write_output(Output& o) {
+  uint8_t* to = memory(o.addr, o.bytes);
+  uint32_t* linear = static_cast<uint32_t*>(malloc(size_t(o.width) * o.rows * 4));
+  if (to == nullptr || linear == nullptr) {
+    free(linear);
+    gl_failure_ = "out of memory for the transfer's read-back";
+    return false;
+  }
+  profile::gpu_wait();
+  bool ok;
+  if (o.scale.one()) {
+    GLint read = 0;
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, o.fbo);
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    {
+      profile::Scope scope(profile::kReadColour);
+      glReadPixels(0, 0, GLsizei(o.width), GLsizei(o.rows), GL_RGBA, GL_UNSIGNED_BYTE, linear);
+    }
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, GLuint(read));
+    ok = gl_ok();
+  } else {  // held at a scale: reduced to 1x on the GPU first
+    profile::Scope scope(profile::kReadColour);
+    ok = read_colour(o.texture, o.width, o.rows, o.scale, linear);
+  }
+  if (ok) {
+    const uint8_t* p = reinterpret_cast<const uint8_t*>(linear);
+    for (size_t n = 0; n < size_t(o.width) * o.rows; ++n, p += 4)
+      to[3 * n] = p[2], to[3 * n + 1] = p[1], to[3 * n + 2] = p[0];
+  }
+  free(linear);
+  if (watcher_ != nullptr && ok) watcher_->written(o.addr, o.bytes);
+  if (!ok) {
+    gl_failure_ = "glReadPixels of the transfer's output failed";
+    return false;
+  }
+  o.owed = false;
+  return true;
+}
+
+uint32_t Targets::screen_texture(uint32_t addr, uint32_t rows, int screen, uint32_t* gl_w,
+                                 uint32_t* gl_h) {
+  held();  // the pipeline's held draw first (before_gl)
+  gl_failure_ = stop_case_ = nullptr;
+  const uint32_t bytes = rows * 240 * 3;
+  for (const Output& o : output_)
+    if (o.owed && o.addr == addr && o.bytes == bytes && o.width == 240 && o.rows == rows) {
+      if (gl_w != nullptr) *gl_w = o.gw;
+      if (gl_h != nullptr) *gl_h = o.gh;
+      return o.texture;
+    }
+  const uint8_t* from = memory(addr, bytes);
+  if (screen < 0 || screen > 1 || from == nullptr) return 0;
+  if (!sync(addr, bytes, false)) return 0;
+  // Loaded from memory: at the scale of a pair of the screen's size (scale_of()), up nearest
+  // (upscale()), so that a screen is always presented at one size.
+  const Scale scale = scale_of(240, rows);
+  const uint32_t gw = 240 * scale.xn / scale.xd, gh = rows * scale.yn / scale.yd;
+  uint32_t* rgba = static_cast<uint32_t*>(malloc(size_t(bytes) / 3 * 4));
+  uint32_t* big = scale.one() ? rgba : static_cast<uint32_t*>(malloc(size_t(gw) * gh * 4));
+  if (rgba == nullptr || big == nullptr) {
+    free(rgba);
+    if (big != rgba) free(big);
+    gl_failure_ = "out of memory for a screen";
+    return 0;
+  }
+  uint8_t* p = reinterpret_cast<uint8_t*>(rgba);
+  for (size_t n = 0; n < size_t(bytes) / 3; ++n)
+    p[4 * n] = from[3 * n + 2], p[4 * n + 1] = from[3 * n + 1], p[4 * n + 2] = from[3 * n],
+          p[4 * n + 3] = 255;
+  if (big != rgba) upscale(rgba, 240, big, gw, gh, scale);
+  if (screen_[0] == 0) glGenTextures(2, screen_);
+  GLint before = 0;
+  glGetIntegerv(GL_TEXTURE_BINDING_2D, &before);
+  glBindTexture(GL_TEXTURE_2D, screen_[screen]);
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, GLsizei(gw), GLsizei(gh), 0, GL_RGBA, GL_UNSIGNED_BYTE, big);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+  glBindTexture(GL_TEXTURE_2D, GLuint(before));
+  if (big != rgba) free(big);
+  free(rgba);
+  if (gl_w != nullptr) *gl_w = gw;
+  if (gl_h != nullptr) *gl_h = gh;
+  if (gl_ok()) return screen_[screen];
+  gl_failure_ = "loading a screen into GL failed";
+  return 0;
+}
+
+bool Targets::finish() {
+  held();  // the pipeline's held draw first (before_gl)
+  gl_failure_ = stop_case_ = nullptr;
+  // A buffer flushed and drawn into since: its flushed bytes are no longer held, so it is not
+  // written; the rest is, and the end names the case.
+  bool after = false;
+  for (Set& s : set_) {
+    bool skip[2];
+    for (int i = 0; i < 2; ++i) {
+      skip[i] = s.unwritten[i] && s.changed[i];
+      after |= skip[i];
+      if (skip[i]) s.unwritten[i] = false;
+    }
+    const bool ok = write_back(s);
+    for (int i = 0; i < 2; ++i) s.unwritten[i] |= skip[i];
+    if (!ok) return false;
+  }
+  for (Output& o : output_)
+    if (o.owed && !write_output(o)) return false;
+  if (after) stop_case_ = "the end of the replay after draws that follow a FLUSH";
+  return !after;
+}
+
+const char* Targets::save_refusal() const {
+  for (const Set& s : set_)
+    if (s.held && (s.changed[0] || s.changed[1]))
+      return s.changed[0] ? "a colour buffer drawn into since the last FRAMEBUFFER_FLUSH"
+                          : "a depth buffer drawn into since the last FRAMEBUFFER_FLUSH";
+  return nullptr;
+}
+
+bool Targets::after_flush(const Set& s) {
+  return (s.unwritten[0] && s.changed[0]) || (s.unwritten[1] && s.changed[1]);
+}
+
+// Reads the buffers that owe VRAM bytes back and writes them in tiles (colour by glReadPixels;
+// depth and stencil through read_depth_stencil(), the same on host and device). The buffers
+// themselves are read: every caller has made sure that no draw followed the flush in a buffer
+// that owes bytes (after_flush()), so they hold what the flush left.
+bool Targets::write_back(Set& s) {
+  if (!s.unwritten[0] && !s.unwritten[1]) return true;
+  if (after_flush(s)) {  // a caller's mistake
+    gl_failure_ = "a write-back met draws after a FLUSH (targets.cpp)";
+    return false;
+  }
+  uint32_t* linear = static_cast<uint32_t*>(malloc(size_t(s.width) * s.height * 4));
+  if (linear == nullptr) {
+    gl_failure_ = "out of memory for the read-back";
+    return false;
+  }
+  profile::gpu_wait();
+  GLint draw = 0;
+  glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
+  glBindFramebuffer(GL_FRAMEBUFFER, s.fbo);
+  glPixelStorei(GL_PACK_ALIGNMENT, 4);
+  bool ok = true;
+  if (s.unwritten[0]) {
+    {
+      profile::Scope read(profile::kReadColour);
+      // At a scale the buffer is reduced to 1x on the GPU first (read_colour()).
+      if (s.scale.one()) {
+        glReadPixels(0, 0, GLsizei(s.width), GLsizei(s.height), GL_RGBA, GL_UNSIGNED_BYTE, linear);
+        ok = gl_ok();
+        if (!ok) gl_failure_ = "glReadPixels of the colour buffer failed";
+      } else {
+        ok = read_colour(s.colour, s.width, s.height, s.scale, linear);
+        glBindFramebuffer(GL_FRAMEBUFFER, s.fbo);
+      }
+    }
+    profile::Scope detile(profile::kDetileColour);
+    if (ok) copy(vram_ + (s.fb.colour_addr - pica::kVramPhysical), linear, s.width, s.height, true, true);
+  }
+  if (ok && s.unwritten[1] && depth_model_ < 0) {
+    // Once, before the first depth read-back: the conversion that gives a sample back exactly.
+    // The values: every 257th depth, so that each low byte occurs.
+    ok = depth_model();
+    glBindFramebuffer(GL_FRAMEBUFFER, s.fbo);
+  }
+  if (ok && s.unwritten[1]) {
+    {
+      profile::Scope pass(profile::kDepthPass);
+      ok = read_depth_stencil(s.depth, s.width, s.height, s.scale, linear);
+    }
+    profile::Scope detile(profile::kDetileDepth);
+    if (ok) copy(vram_ + (s.fb.depth_addr - pica::kVramPhysical), linear, s.width, s.height, false, true);
+  }
+  free(linear);
+  // The framebuffer bound before: the draw's (sync() from a draw's setup), or one bind() sets.
+  glBindFramebuffer(GL_FRAMEBUFFER, GLuint(draw));
+  // What was written is what the watcher must forget, also when GL failed half way.
+  const uint32_t bytes = s.width * s.height * 4;
+  if (watcher_ != nullptr && s.unwritten[0]) watcher_->written(s.fb.colour_addr, bytes);
+  if (watcher_ != nullptr && s.unwritten[1]) watcher_->written(s.fb.depth_addr, bytes);
+  if (ok) s.unwritten[0] = s.unwritten[1] = false;
+  return ok;
+}
+
+}  // namespace targets
