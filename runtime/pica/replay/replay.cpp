@@ -95,7 +95,7 @@ struct State {
   // and its address (as the framebuffer info gives it).
   const uint8_t* screen[2] = {nullptr, nullptr};
   uint32_t screen_addr[2] = {0, 0};
-  // Round 115: the events that can change what the screens show (session_screen_changes()).
+  // The events that can change what the screens show (session_screen_changes()).
   uint32_t screen_changes = 0;
   // Per screen (top, bottom): the events that can change what that screen shows
   // (session_screen_changes_of()).
