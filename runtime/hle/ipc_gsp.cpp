@@ -1,9 +1,9 @@
-// The graphics service "gsp::Gpu": its shared memory, interrupt relay queue and non-transfer
-// commands. Command headers and shared memory layout: 3dbrew "GSP Shared Memory"
+// The graphics service "gsp::Gpu": its shared memory, interrupt relay queue, VBlank pair and
+// non-transfer commands. Command headers and shared memory layout: 3dbrew "GSP Shared Memory"
 // (https://www.3dbrew.org/wiki/GSP_Shared_Memory) and each command's saved page (see
-// docs/reference/SOURCES.md). The GX commands 0 (RequestDMA), 2 (MemoryFill), 3 (DisplayTransfer)
-// and 4 (TextureCopy), the completion queue and the VBlank scheduler are not part of this module
-// yet; their GX command ids stop by name.
+// docs/reference/SOURCES.md). The GX transfer commands 0 (RequestDMA), 3 (DisplayTransfer) and 4
+// (TextureCopy) and the completion queue are not part of this module yet; their GX command ids
+// stop by name.
 #include <string.h>
 #include <sys/mman.h>
 
@@ -39,10 +39,13 @@ constexpr uint32_t kSharedSize = 0x1000;
 constexpr uint32_t kQueue = 0x800, kQueueEntries = 15;
 
 // Client 0's interrupt queue, at +0: byte 0 the index of the oldest unread entry, byte 1 the
-// count, the list of interrupt ids at +0xC, 0x34 entries (3dbrew "GSP Shared Memory", Interrupt
-// Queue). A new id goes after the unread ones, then the relay event is signalled.
-constexpr uint32_t kInterruptList = 0xC, kInterruptEntries = 0x34;
-constexpr uint8_t kInterruptP3D = 5;   // 0=PSC0, 1=PSC1, 2=PDC0, 3=PDC1, 4=PPF, 5=P3D, 6=DMA
+// count, byte 3 flags (bit 0 skip PDC), the list of interrupt ids at +0xC, 0x34 entries
+// (3dbrew "GSP Shared Memory", Interrupt Queue). A new id goes after the unread ones, then the
+// relay event is signalled. PDC entries are capped at a count of 0x20; the other interrupts at
+// 0x34.
+constexpr uint32_t kInterruptList = 0xC, kInterruptEntries = 0x34, kInterruptPdcEntries = 0x20;
+constexpr uint8_t kInterruptPdc0 = 2, kInterruptPdc1 = 3, kInterruptP3D = 5;   // 0=PSC0, 1=PSC1,
+// 2=PDC0/VBlankTop, 3=PDC1/VBlankBottom, 4=PPF, 5=P3D, 6=DMA
 
 // This title's LINEAR memory region: 0x30000000-0x38000000, because its kernel release is
 // 0x0234, at least 0x022c (docs/titles/msr.md sections 4 and 8; 3dbrew "Memory Management",
@@ -92,6 +95,40 @@ void gx_process_command_list(const uint32_t* entry) {
 }
 
 }  // namespace
+
+// Queue a VBlank pair for the game when no guest thread can run (threads.cpp, idle_vblank):
+// 3dbrew "GSP Shared Memory" (https://www.3dbrew.org/wiki/GSP_Shared_Memory, Interrupt Queue)
+// gives the list ids 2 (PDC0, VBlank top) and 3 (PDC1, VBlank bottom), the max PDC count 0x20,
+// flags bit 0 = skip PDC, and that GSP fills the interrupt list then triggers the event from
+// RegisterInterruptRelayQueue. The two ids go after the unread entries; a full PDC count or an
+// index past the list stops by name. Returns the relay event to signal, or nullptr when the
+// game cannot be told (not registered, not mapped, or skip-PDC set).
+KObject* gsp_vblank(bool* pair) {
+  *pair = false;
+  if (g_interrupt_event == nullptr || g_shared == nullptr || g_shared->b == 0) return nullptr;
+  uint8_t* list = reinterpret_cast<uint8_t*>(g_shared->b);
+  if ((list[3] & 1) != 0) return nullptr;
+  if (list[0] >= kInterruptEntries || list[1] >= kInterruptPdcEntries)
+    hle_stop("GSP VBlank: interrupt queue index %u count %u", unsigned(list[0]), unsigned(list[1]));
+  const uint32_t at = list[0] + list[1];
+  list[kInterruptList + at % kInterruptEntries] = kInterruptPdc0;
+  list[kInterruptList + (at + 1) % kInterruptEntries] = kInterruptPdc1;
+  list[1] = uint8_t(list[1] + 2);
+  *pair = true;
+  return g_interrupt_event;
+}
+
+// GX transfer completions are queued by gsp_vblank; no completion buffer exists in this module
+// yet, so none waits to be queued.
+bool gsp_completions_pending() { return false; }
+
+// Whether idle_vblank can queue a VBlank pair: the relay event exists, the shared block is
+// mapped, and its flags bit 0 (skip PDC) is clear. No side effect and no queue write.
+bool gsp_idle_possible() {
+  if (g_interrupt_event == nullptr || g_shared == nullptr || g_shared->b == 0) return false;
+  const uint8_t* list = reinterpret_cast<const uint8_t*>(g_shared->b);
+  return (list[3] & 1) == 0;
+}
 
 // Client 0's framebuffer info: top LCD header at sharedMemBase + 0x200, bottom at +0x240
 // (3dbrew "GSP Shared Memory", Framebuffer Info).
