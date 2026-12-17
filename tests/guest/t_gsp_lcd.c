@@ -1,9 +1,9 @@
 #include "gsp_test.h"
 
 // gsp::Gpu SetLcdForceBlack (3dbrew "GSPGPU:SetLcdForceBlack",
-// https://www.3dbrew.org/wiki/GSPGPU:SetLcdForceBlack): word 1 is a u8 flag in its low byte,
-// and the higher bytes are leftovers. Both 0 and a non-zero low byte answer header 0x000B0040
-// and result 0, whatever the higher bytes hold.
+// https://www.3dbrew.org/wiki/GSPGPU:SetLcdForceBlack): word 1 is a u8 flag in its low byte.
+// Both 0 and a non-zero low byte answer header 0x000B0040 and result 0, with junk in the
+// higher bytes of word 1.
 static void lcd(uint32_t gsp, uint32_t word) {
   uint32_t* cmd = t_cmd();
   cmd[0] = 0x000B0040u; cmd[1] = word;

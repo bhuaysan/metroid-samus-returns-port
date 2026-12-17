@@ -184,6 +184,9 @@ void gsp_request(uint32_t* cmd) {
       // This port answers only while the rendering rights are held: 3dbrew "GSP Services"
       // (https://www.3dbrew.org/wiki/GSP_Services) lists no GSP rights required, but the
       // capture info is "for the process with GPU rights"; without them it stops by name.
+      // ASSUMPTION: the bottom screen's right framebuffer VA word is 0; the page labels right
+      // VA "top screen only" and gives no value for the bottom screen; flips if a saved page
+      // or the game shows another value.
       if (!g_right) hle_stop("ImportDisplayCaptureInfo without the rendering rights");
       const uint8_t* info = gsp_framebuffer_info();
       if (info == nullptr) hle_stop("ImportDisplayCaptureInfo before the shared memory is mapped");
@@ -209,8 +212,9 @@ void gsp_request(uint32_t* cmd) {
       // 0x00130082 (the page): result 0, the GSP module thread index, descriptor 0x0, and the
       // shared memory handle. "The specified KEvent handle is used by the application GSP
       // thread, when the event is triggered by GSP module this application thread can then
-      // write GX commands to the shared memory." The block is 0x1000 bytes and read-write,
-      // as the application writes its queues and interrupt list in it (GSP Shared Memory).
+      // write GX commands to the shared memory." Only flags 1 and descriptor 0x0 are answered.
+      // The block is 0x1000 bytes and read-write: GSP writes its interrupt queue and the
+      // application writes the framebuffer info and GX command queue (GSP Shared Memory).
       if (g_interrupt_event != nullptr) hle_stop("RegisterInterruptRelayQueue twice");
       KObject* event = handle_get(cmd[3], ObjKind::event);
       if (cmd[1] != 1 || cmd[2] != 0 || event == nullptr)
@@ -301,7 +305,10 @@ void gsp_request(uint32_t* cmd) {
     }
     case 0x000B0040:  // SetLcdForceBlack (3dbrew "GSPGPU:SetLcdForceBlack",
                       // https://www.3dbrew.org/wiki/GSPGPU:SetLcdForceBlack)
-      // Word 1 is a u8 Black color fill flag in its low byte; the higher bytes are leftovers.
+      // Word 1 is a u8 Black color fill flag in its low byte.
+      // ASSUMPTION: the higher bytes of word 1 are leftovers and do not affect the flag; the
+      // page gives word 1 as a u8 without defining the other three bytes; flips if a saved
+      // page or the game shows they matter.
       // "When the input flag is non-zero, REG_LCDCOLORFILL for both LCDs is enabled with color
       // black, otherwise when this flag is zero this color fill is disabled." Nothing is shown
       // on a screen here, so neither value changes anything. 3dbrew "GSP Services"
