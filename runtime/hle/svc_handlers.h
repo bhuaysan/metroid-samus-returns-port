@@ -21,6 +21,7 @@ void svc_exit_process(GuestCpu* cpu);          // 0x03
 void svc_output_debug_string(GuestCpu* cpu);   // 0x3D
 void svc_get_system_tick(GuestCpu* cpu);        // 0x28, svc.cpp
 void svc_control_memory(GuestCpu* cpu);         // 0x01, svc_memory.cpp
+void svc_query_memory(GuestCpu* cpu);           // 0x02, svc_memory.cpp
 void svc_map_memory_block(GuestCpu* cpu);       // 0x1F, svc_memory.cpp
 void svc_create_address_arbiter(GuestCpu* cpu);  // 0x21, svc_handles.cpp
 void svc_arbitrate_address(GuestCpu* cpu);      // 0x22, svc_handles.cpp

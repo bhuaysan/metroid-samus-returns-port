@@ -12,7 +12,7 @@
 #include "ranges.h"
 
 namespace {
-struct Range { uint32_t addr, len; bool writable; };
+struct Range { uint32_t addr, len; bool writable; uint32_t permission, state; };
 Range g_ranges[kMaxRanges];
 unsigned g_range_count = 0;
 uint32_t g_commit_total = 0;
@@ -30,14 +30,15 @@ bool map_fixed(uint32_t addr, uint32_t len, int prot) {
 }
 }  // namespace
 
-void guest_range_add(uint32_t addr, uint32_t len, bool writable) {
+void guest_range_add(uint32_t addr, uint32_t len, bool writable, uint32_t permission,
+                     uint32_t state) {
   // A range that is silently not recorded would make every later pointer into it look
   // invalid, far from the cause. A full table ends the process instead.
   if (g_range_count == sizeof g_ranges / sizeof g_ranges[0]) {
     fprintf(stderr, "guest: STOP the table of mapped guest ranges is full\n");
     exit(3);
   }
-  g_ranges[g_range_count++] = {addr, len, writable};
+  g_ranges[g_range_count++] = {addr, len, writable, permission, state};
 }
 
 bool guest_range_free(uint32_t addr, uint32_t len) {
@@ -70,6 +71,14 @@ void guest_range_get(uint32_t i, uint32_t* addr, uint32_t* len, bool* writable) 
   *addr = g_ranges[i].addr;
   *len = g_ranges[i].len;
   *writable = g_ranges[i].writable;
+}
+
+void guest_range_get_info(uint32_t i, uint32_t* addr, uint32_t* len, uint32_t* permission,
+                          uint32_t* state) {
+  *addr = g_ranges[i].addr;
+  *len = g_ranges[i].len;
+  *permission = g_ranges[i].permission;
+  *state = g_ranges[i].state;
 }
 
 bool guest_range_fresh(uint32_t addr, uint32_t len) {
@@ -150,7 +159,12 @@ bool load_image(const char* path, Image* out, const char** why) {
     const int prot = ((ph.p_flags & PF_R) ? PROT_READ : 0) | ((ph.p_flags & PF_W) ? PROT_WRITE : 0) |
                      ((ph.p_flags & PF_X) ? PROT_EXEC : 0);
     g_segments[g_segment_count++] = {ph.p_vaddr, len, prot};
-    guest_range_add(ph.p_vaddr, len, (ph.p_flags & PF_W) != 0);   // writable as protect_image leaves it
+    // MemoryPermission is the R/W/X bit mask: 1 R, 3 RW, 5 RX, 7 RWX (3dbrew "Memory Management").
+    const uint32_t permission = ((ph.p_flags & PF_R) ? kMemoryPermissionR : 0) |
+                                ((ph.p_flags & PF_W) ? kMemoryPermissionW : 0) |
+                                ((ph.p_flags & PF_X) ? kMemoryPermissionX : 0);
+    guest_range_add(ph.p_vaddr, len, (ph.p_flags & PF_W) != 0,   // writable as protect_image leaves it
+                    permission, (ph.p_flags & PF_X) ? kMemoryStateCode : kMemoryStatePrivate);
     guest_commit_add(int32_t(len));
     if (ph.p_flags & PF_X) {
       if (img.exec_size != 0) { *why = "more than one executable segment"; close(fd); return false; }
@@ -177,10 +191,12 @@ bool load_image(const char* path, Image* out, const char** why) {
     *why = "cannot map the stack, the thread-local page or the system pages";
     return false;
   }
-  guest_range_add(kStackTop - img.stack_size, img.stack_size, true);
+  guest_range_add(kStackTop - img.stack_size, img.stack_size, true, kMemoryPermissionRW,
+                  kMemoryStatePrivate);
   guest_commit_add(int32_t(img.stack_size));
-  guest_range_add(kTlsBase, kTlsArea, true);
-  guest_range_add(kConfigPage, 2 * kPage, false);   // read-only once protect_image() has run
+  guest_range_add(kTlsBase, kTlsArea, true, kMemoryPermissionRW, kMemoryStatePrivate);
+  guest_range_add(kConfigPage, 2 * kPage, false, kMemoryPermissionR,
+                  kMemoryStatePrivate);   // read-only once protect_image() has run
   *out = img;
   return true;
 }

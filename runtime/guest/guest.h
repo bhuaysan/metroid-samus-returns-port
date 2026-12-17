@@ -77,8 +77,10 @@ bool guest_range_ok(uint32_t addr, uint32_t len);
 bool guest_range_writable(uint32_t addr, uint32_t len);
 // Record a mapped range so guest_range_ok() accepts it; `writable` says whether the game may
 // write it once it runs (its final protection: protect_image() sets that of the image and the
-// system pages later). Used by the loader and by the HLE.
-void guest_range_add(uint32_t addr, uint32_t len, bool writable);
+// system pages later). `permission` and `state` are what QueryMemory reports for it. Used by
+// the loader and by the HLE.
+void guest_range_add(uint32_t addr, uint32_t len, bool writable, uint32_t permission,
+                     uint32_t state);
 // True when no registered range overlaps [addr, addr + len): the space is free to map.
 bool guest_range_free(uint32_t addr, uint32_t len);
 // Forget a range again (the game freed it). Returns false if no range starts at addr with
