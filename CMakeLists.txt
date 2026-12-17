@@ -63,7 +63,8 @@ add_library(pica_gl STATIC runtime/pica/replay/png.cpp runtime/pica/replay/egl.c
             runtime/pica/replay/profile.cpp runtime/pica/replay/calls.cpp
             runtime/pica/replay/glcompat.cpp runtime/pica/replay/targets.cpp
             runtime/pica/replay/textures.cpp runtime/pica/replay/vshader.cpp
-            runtime/pica/replay/fshader.cpp runtime/pica/replay/pairlink.cpp)
+            runtime/pica/replay/fshader.cpp runtime/pica/replay/pairlink.cpp
+            runtime/pica/replay/pipeline.cpp)
 target_include_directories(pica_gl PUBLIC runtime/pica/replay)
 target_link_libraries(pica_gl PUBLIC pica PkgConfig::MESA_GLES Threads::Threads)
 target_compile_options(pica_gl PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
