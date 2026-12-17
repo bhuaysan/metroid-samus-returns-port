@@ -1,84 +1,93 @@
-#include "vblank_test.h"
 #include "dsp_test.h"
+#include "vblank_test.h"
 
-// With DSP audio frames and the VBlank pair of both screens active, main sleeps 50 ms
-// and then does a 25 ms timed wait. Audio frames (160 samples at 32728 Hz: frame k at
-// ceil(k * 268111856 * 20 / 4091) ticks) and VBlank pairs (pair k at ceil(k * 268111856 / 60))
-// are raised in clock order on their grids, every pair and frame is seen, and main wakes at its
-// own deadlines. 50 ms in ticks is ceil(50e6 * 268111856 / 1e9) = 13405593; 25 ms is 6702797.
-// 3dbrew "Hardware" (https://www.3dbrew.org/wiki/Hardware) gives the 268,111,856 Hz tick rate,
-// "DSP Memory Region" (https://www.3dbrew.org/wiki/DSP_Memory_Region) the 160 samples a frame.
-#define SLEEP_50MS 13405593ull
-#define WAIT_25MS 6702797ull
-static uint32_t relay, audio_event, quiet;
-static volatile uint32_t log_n, log_type[32];
-static volatile uint64_t log_tick[32];
-static uint64_t stack_vb[256], stack_audio[256];
+// With DSP audio frames and VBlank pairs active, the virtual clock never passes a VBlank grid
+// point without raising its pair. When no thread can run, the clock moves to the earliest of the
+// next grid point, the next audio frame and the earliest wake time; a sleep or a timed wait
+// across k grid points raises k pairs, each on its own grid point, and the sleeper still wakes at
+// its own time. Grid point k is at ceil(k * 268111856 / 60): 4468531, 8937062, 13405593,
+// 17874124, 22342655, 26811186, 31279717, 35748248; audio frame k is at
+// ceil(k * 268111856 * 20 / 4091) (1310740, 2621480, ...; none falls within 60,000 ticks before
+// one of those grid points). Every service call adds 268 ticks. 20 ms is 5362238 ticks, 50 ms
+// 13405593, 2 ms 536224, 1 ms 268112 (rounded up). The reader (0x2F) reads the clock first thing
+// after each wake-up: grid point + 268. At 20 s (5362237120 ticks) VBlank pair 1200 and audio
+// frame 4091 fall due at the same tick, the first meeting of the two grids: 1200 : 4091 =
+// 60 : 204.55. The timeout result is 0x09401BFE (3dbrew "SVC", https://www.3dbrew.org/wiki/SVC,
+// Kernel error-codes; the tick rate is 3dbrew "Hardware", https://www.3dbrew.org/wiki/Hardware;
+// the 160 samples a frame are 3dbrew "DSP Memory Region",
+// https://www.3dbrew.org/wiki/DSP_Memory_Region).
+#define TIMEOUT 0x09401BFEu
+#define T20 5362237120ull
+static const uint32_t kGrid[7] = {4468531u,  8937062u,  13405593u, 17874124u,
+                                  22342655u, 26811186u, 31279717u};
+static uint32_t relay, snd_event;
+static volatile uint32_t pairs, wakes, snd_frames;
+static volatile uint64_t at[8];
+static uint64_t rd_stack[256], snd_stack[256];
 
-static void record(uint32_t type, uint64_t tick) {
-  const uint32_t at = log_n;
-  if (at < 32) {
-    log_type[at] = type;
-    log_tick[at] = tick;
-  }
-  log_n = at + 1;
-}
-static void vb_reader(uint32_t arg) {
+static void rd(uint32_t arg) {                         // takes the queue's ids, counts the pairs
   (void)arg;
   for (;;) {
     CHECK(vb_wait(relay) == 0);
-    record(1, vb_tick() - 268ull);                    // the pair's grid tick
-    vb_clear(relay);
+    const uint64_t now = vb_tick();
+    if (wakes < 8) at[wakes] = now;
+    wakes = wakes + 1;
+    while (vb_int()[1] != 0) {
+      if (vb_list()[vb_int()[0]] == 3) pairs = pairs + 1;   // PDC1 ends a pair
+      vb_int()[0] = (uint8_t)(vb_int()[0] + 1 == 0x34 ? 0 : vb_int()[0] + 1);
+      vb_int()[1] = (uint8_t)(vb_int()[1] - 1);
+    }
   }
 }
-static void audio_reader(uint32_t arg) {
+static void snd(uint32_t arg) {                        // the game's sound thread, in small
   (void)arg;
   for (;;) {
-    uint32_t event = audio_event;
-    struct Regs w = {{0xFFFFFFFFu, (uint32_t)&event, 1, 0, 0xFFFFFFFFu, 0}};
-    svc_call(0x25, &w);                               // WaitSynchronizationN, no timeout
-    CHECK(w.r[0] == 0);
-    record(2, vb_tick() - 268ull);                    // the frame's grid tick
-    vb_clear(audio_event);                            // STICKY
+    CHECK(vb_wait(snd_event) == 0);
+    vb_clear(snd_event);                              // STICKY
+    snd_frames = snd_frames + 1;
   }
 }
 
 void test_main(void) {
-  vb_setup(&relay, 1, 1);
-  const uint32_t dsp = dsp_ready(&audio_event);
-  quiet = vb_new_event(0);
-  dsp_write_pipe(dsp, 2, 0);                          // starts the DSP
-  struct Regs cv = {{0x20, (uint32_t)vb_reader, 0, (uint32_t)(stack_vb + 256), 0xFFFFFFFEu, 0}};
-  svc_call(0x08, &cv);
-  CHECK(cv.r[0] == 0);
-  struct Regs ca = {{0x21, (uint32_t)audio_reader, 0, (uint32_t)(stack_audio + 256), 0xFFFFFFFEu, 0}};
-  svc_call(0x08, &ca);
-  CHECK(ca.r[0] == 0);
-
-  const uint64_t a = vb_tick();
-  vb_sleep(50000000u, 0);                             // 50 ms
-  const uint64_t b = vb_tick();
-  CHECK(b == a + 268ull + SLEEP_50MS + 268ull);
-  CHECK(log_n == 13);
-  static const uint32_t types[19] = {2, 2, 2, 1, 2, 2, 2, 1, 2, 2, 2, 2, 1,
-                                     2, 2, 2, 1, 2, 2};
-  static const uint64_t ticks[19] = {
-      1310740ull, 2621480ull, 3932220ull, VB_PAIR_1, 5242960ull,
-      6553700ull, 7864440ull, VB_PAIR_2, 9175180ull, 10485920ull,
-      11796660ull, 13107400ull, VB_PAIR_3,
-      14418140ull, 15728880ull, 17039620ull, VB_PAIR_4, 18350360ull, 19661100ull};
-  for (uint32_t i = 0; i < 13; ++i) {
-    CHECK(log_type[i] == types[i]);
-    CHECK(log_tick[i] == ticks[i]);
-  }
-
-  CHECK(vb_wait_timeout(quiet, 25000000u, 0) == 0x09401BFEu);   // 25 ms timeout
-  const uint64_t c = vb_tick();
-  CHECK(c == b + 268ull + WAIT_25MS + 268ull);
-  CHECK(log_n == 19);
-  for (uint32_t i = 13; i < 19; ++i) {
-    CHECK(log_type[i] == types[i]);
-    CHECK(log_tick[i] == ticks[i]);
-  }
+  vb_setup(&relay, 0, 1);
+  struct Regs c1 = {{0x2F, (uint32_t)rd, 0, (uint32_t)(rd_stack + 256), 0xFFFFFFFEu, 0}};
+  svc_call(0x08, &c1);
+  CHECK(c1.r[0] == 0);
+  const uint32_t dsp = dsp_ready(&snd_event);
+  dsp_write_pipe(dsp, 2, 0);
+  dsp_set_semaphore(dsp, 0x4000);                     // the start-up's signal
+  vb_clear(snd_event);                                // cleared: snd waits for frame 1
+  struct Regs c2 = {{0x18, (uint32_t)snd, 0, (uint32_t)(snd_stack + 256), 0xFFFFFFFEu, 0}};
+  svc_call(0x08, &c2);
+  CHECK(c2.r[0] == 0 && snd_frames == 0);
+  // k = 1: 20 ms from below grid point 1 wakes between grid points 1 and 2.
+  uint64_t a = vb_tick();
+  CHECK(a + 268u < kGrid[0]);
+  vb_sleep(20000000u, 0);
+  CHECK(vb_tick() == a + 268u + 5362238u + 268u);     // at its own time
+  CHECK(pairs == 1 && wakes == 1 && at[0] == kGrid[0] + 268u);
+  // k = 3: 50 ms from there wakes between grid points 4 and 5.
+  a = vb_tick();
+  CHECK(a + 268u + 13405593u > kGrid[3] && a + 268u + 13405593u < kGrid[4]);
+  vb_sleep(50000000u, 0);
+  CHECK(vb_tick() == a + 268u + 13405593u + 268u);
+  CHECK(pairs == 4 && wakes == 4);
+  for (uint32_t k = 1; k < 4; ++k) CHECK(at[k] == kGrid[k] + 268u);
+  // A timed wait across grid points 5, 6 and 7: the same.
+  const uint32_t e = vb_new_event(0);
+  a = vb_tick();
+  CHECK(a + 268u + 13405593u > kGrid[6] && a + 268u + 13405593u < 35748248u);
+  CHECK(vb_wait_timeout(e, 50000000u, 0) == TIMEOUT);
+  CHECK(vb_tick() == a + 268u + 13405593u + 268u);
+  CHECK(pairs == 7 && wakes == 7);
+  for (uint32_t k = 4; k < 7; ++k) CHECK(at[k] == kGrid[k] + 268u);
+  // 20 s of sleeps, 2 ms each, then 1 ms: the clock ends past 20 s and before audio frame 4092
+  // (T20 + 1310740) and VBlank pair 1201. Every pair and every audio frame up to 20 s came.
+  while (vb_tick() <= T20) vb_sleep(2000000u, 0);
+  vb_sleep(1000000u, 0);
+  const uint64_t end = vb_tick();
+  CHECK(end > T20 && end < T20 + 1310740u);
+  CHECK(pairs == 1200);
+  CHECK(snd_frames == 4091);
   PASS("clock_sleep_grid");
 }

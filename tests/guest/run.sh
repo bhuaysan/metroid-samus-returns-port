@@ -102,7 +102,7 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     # --frames and --stop-at-frame: a bad value is refused with exit 2 before the guest starts;
     # a duplicate is refused; and smoke still exits 0 by ExitProcess when --frames is given.
     bad_frames_ok=1
-    for bad in 0 1000000000 abc; do
+    for bad in 0 12x "" 1000000000 -1; do
       set +e
       sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --frames "$bad" \
         >"$FIX/guest-bad-frames-$bad.txt" 2>&1; g_bad_frames=$?
@@ -117,7 +117,7 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
       echo "ok:   guest refuses a bad --frames value before entering the guest"
     else
       echo "FAIL: guest accepted or misreported a bad --frames value:"
-      for bad in 0 1000000000 abc; do tail -3 "$FIX/guest-bad-frames-$bad.txt"; done; fail=1
+      for bad in 0 12x "" 1000000000 -1; do tail -3 "$FIX/guest-bad-frames-$bad.txt"; done; fail=1
     fi
     set +e
     sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --frames 4 --frames 5 \
@@ -160,18 +160,36 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
       echo "FAIL: guest with --frames did not exit by ExitProcess (exit $g_frames_smoke):"
       tail -3 "$FIX/guest-frames-smoke.txt"; fail=1
     fi
-    # --stop-at-frame stops at the same idle before --frames would end the run, naming the frame.
+    # --stop-at-frame stops at the same idle where --frames would end the run, naming the frame:
+    # the log before STOP is the --frames log before its dsp/END lines, and with both at the same
+    # frame the STOP comes first. --frames 1 on a stuck program ends in its STOP, not in END.
     set +e
     sh tools/run-guest.sh "$FIX/guest/f_clock_vblank_overdue.elf" 30 "$FIX/guest/guest" \
-      --stop-at-frame 2 --frames 3 >"$FIX/guest-stop-at-frame.txt" 2>&1; g_stop_at_frame=$?
+      --stop-at-frame 2 >"$FIX/guest-stop-at-frame.txt" 2>&1; g_stop_at_frame=$?
+    sh tools/run-guest.sh "$FIX/guest/f_clock_vblank_overdue.elf" 30 "$FIX/guest/guest" \
+      --frames 2 >"$FIX/guest-end-at-frame.txt" 2>&1; g_end_at_frame=$?
+    sh tools/run-guest.sh "$FIX/guest/f_clock_vblank_overdue.elf" 30 "$FIX/guest/guest" \
+      --frames 2 --stop-at-frame 2 >"$FIX/guest-both-at-frame.txt" 2>&1; g_both_at_frame=$?
+    sh tools/run-guest.sh "$FIX/guest/s_gsp_vblank_no_waiter.elf" 30 "$FIX/guest/guest" \
+      --frames 1 >"$FIX/guest-stuck-frames1.txt" 2>&1; g_stuck_frames1=$?
     set -e
+    grep -av '^guest: STOP' "$FIX/guest-stop-at-frame.txt" >"$FIX/guest-stop-at-frame-head.txt"
+    grep -av '^dsp: \|^guest: END' "$FIX/guest-end-at-frame.txt" >"$FIX/guest-end-at-frame-head.txt"
     if [ "$g_stop_at_frame" -eq 3 ] &&
        grep -qx 'guest: STOP forced at frame 2 (test)' "$FIX/guest-stop-at-frame.txt" &&
-       ! grep -q '^guest: END' "$FIX/guest-stop-at-frame.txt"; then
-      echo "ok:   guest stops first at --stop-at-frame's frame and names it"
+       ! grep -q '^guest: END' "$FIX/guest-stop-at-frame.txt" &&
+       [ "$g_end_at_frame" -eq 4 ] &&
+       cmp -s "$FIX/guest-stop-at-frame-head.txt" "$FIX/guest-end-at-frame-head.txt" &&
+       [ "$g_both_at_frame" -eq 3 ] &&
+       grep -qx 'guest: STOP forced at frame 2 (test)' "$FIX/guest-both-at-frame.txt" &&
+       [ "$g_stuck_frames1" -eq 3 ] &&
+       grep -qx 'guest: STOP no guest thread can run: every one is waiting or has ended' "$FIX/guest-stuck-frames1.txt" &&
+       ! grep -q '^guest: END' "$FIX/guest-stuck-frames1.txt"; then
+      echo "ok:   --stop-at-frame stops where --frames ends, and --frames 1 on a stuck program stops"
     else
-      echo "FAIL: guest did not stop at --stop-at-frame before --frames (exit $g_stop_at_frame):"
-      grep -v '^svc ' "$FIX/guest-stop-at-frame.txt" | tail -5; fail=1
+      echo "FAIL: --stop-at-frame or --frames 1 on a stuck program (exit $g_stop_at_frame, $g_end_at_frame, $g_both_at_frame, $g_stuck_frames1):"
+      grep -v '^svc ' "$FIX/guest-stop-at-frame.txt" | tail -5
+      grep -v '^svc ' "$FIX/guest-stuck-frames1.txt" | tail -3; fail=1
     fi
     # Both Thumb-code ranges passed by the test keep every instruction-shaped word untouched
     # and uncounted; the normal ARM rewrite kinds outside them are still rewritten and counted.
