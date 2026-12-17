@@ -1,8 +1,11 @@
 // The service manager "srv:".
 // The request headers are listed on 3dbrew "Services" (https://www.3dbrew.org/wiki/Services):
 // 0x00010002 RegisterClient, 0x00020000 EnableNotification and 0x00050100 GetServiceHandle.
+// GetServiceHandle takes the 8-byte service name in words 1-2 and its length in word 3
+// (3dbrew "SRV:GetServiceHandle", https://www.3dbrew.org/wiki/SRV:GetServiceHandle).
 // A service name is at most 8 characters (3dbrew "Services API",
-// https://www.3dbrew.org/wiki/Services_API). Both pages are listed in docs/reference/SOURCES.md.
+// https://www.3dbrew.org/wiki/Services_API). These pages are listed in
+// docs/reference/SOURCES.md.
 // ASSUMPTION: the reply headers are not on a saved page; each uses the request's command id with
 // one normal word (and one translate word where a handle is returned); flips if a saved page or
 // the game shows other bits.
@@ -72,7 +75,7 @@ void srv_request(uint32_t* cmd) {
       cmd[3] = h;
       return;
     }
-    case 0x00050100: {  // GetServiceHandle: the name starts at cmd[1], its length is cmd[3]
+    case 0x00050100: {  // GetServiceHandle: cmd[1..2] is the name, cmd[3] its length (SRV:GetServiceHandle)
       const uint32_t length = cmd[3];
       if (length == 0 || length > 8) {
         hle_stop("GetServiceHandle name length %u", unsigned(length));
