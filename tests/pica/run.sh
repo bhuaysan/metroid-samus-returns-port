@@ -129,6 +129,20 @@ else
   echo "FAIL: pica-replay unimplemented subcommands:$bstop"; fail=1
 fi
 
+# The four 3.2 calls are made only through glcompat (the extensions' on 3.1). pipeline.cpp's
+# glCopyImageSubData call is in the unknown-alpha path, which no draw reaches (combiner_config()
+# always leaves unknown_alpha and unknown_rgb false), so no test could tell its revert; this
+# source check does.
+direct=$(grep -nE '\bgl(CopyImageSubData|Enablei|Disablei|ColorMaski|IsEnabledi)\b' runtime/pica/replay/*.cpp |
+         grep -v '^runtime/pica/replay/glcompat.cpp:' || true)
+if [ -z "$direct" ] && grep -q 'glcompat::copy_image_sub_data' runtime/pica/replay/pipeline.cpp; then
+  echo "ok:   runtime/pica/replay makes glCopyImageSubData, glEnablei, glDisablei and glColorMaski only through glcompat"
+else
+  echo "FAIL: a 3.2 call outside glcompat (OpenGL ES 3.1 has the extensions' only):"
+  echo "$direct" | sed 's/^/      /'
+  fail=1
+fi
+
 # png-upscale.py checks the integer nearest-neighbour rule of the load into a scaled buffer
 # (runtime/pica/replay/targets.cpp, upscale()): pixel (X, Y) of a W x H image is pixel
 # (floor((X + 0.5) w / W), floor((Y + 0.5) h / H)) of the w x h source. Both fixtures are

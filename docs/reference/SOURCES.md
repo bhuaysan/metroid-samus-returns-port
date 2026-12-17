@@ -44,3 +44,13 @@
 - <https://registry.khronos.org/OpenGL-Refpages/es3.1/html/glProgramUniform.xhtml> — 2026-12-17 — sha256 e390c13d5e662d7c211006247f0f788e86641569f6a17f046e7d66d61ecd4116
 - <https://registry.khronos.org/OpenGL-Refpages/es3.1/html/glValidateProgramPipeline.xhtml> — 2026-12-17 — sha256 cae4e942fc63c70ebea7d97a5224624c45f7b82b709abb19903ae0ffb03a8100
 - <https://registry.khronos.org/OpenGL-Refpages/es3.1/html/glProgramParameteri.xhtml> — 2026-12-17 — sha256 9c2eb7633ac449f8f7f62b7b17b1dcd1247680d01dc6ba659c115cb37a308621
+- <https://registry.khronos.org/OpenGL-Refpages/es3.0/html/glDrawRangeElements.xhtml> — 2026-12-17 — sha256 43a364dac40fb8c222d1fd06354a2c2c70f04f1f5e72c2e652b94f055ab783c7
+- <https://registry.khronos.org/OpenGL-Refpages/es3.0/html/glDrawElementsInstanced.xhtml> — 2026-12-17 — sha256 a81003cdf7597a7afbc8b292f675d38852f524127a626d76b6156a0e7d3516ab
+- <https://registry.khronos.org/OpenGL-Refpages/es3.0/html/glMapBufferRange.xhtml> — 2026-12-17 — sha256 43befa208c33b0548d167cc05de5d8d1124406c4aae502ee510190ea6db0ce45
+- <https://registry.khronos.org/OpenGL-Refpages/es3.0/html/glBufferData.xhtml> — 2026-12-17 — sha256 ebe4c8dfc309e3e9cfaac6bd42c638fbfda1b90e0c434631062efc4e7efd9e9d
+- <https://registry.khronos.org/OpenGL-Refpages/es3.0/html/glBindVertexArray.xhtml> — 2026-12-17 — sha256 694c37f7ada5f381e7f498bc202e8d2b94f368f174644afa557e78fc966e7ea1
+- <https://registry.khronos.org/OpenGL-Refpages/es3.0/html/glColorMask.xhtml> — 2026-12-17 — sha256 30350b253f4abdbfcb560a9296c69a770dd735e85c247e8038f1f78e9d63bd47
+- <https://registry.khronos.org/OpenGL-Refpages/es3.0/html/glEnable.xhtml> — 2026-12-17 — sha256 429cd0d573a7ccedcd72dff58db334e9190219b6ce3c83fd32b8f13ad0a970f5
+- <https://registry.khronos.org/OpenGL-Refpages/es3.0/html/glGetUniformLocation.xhtml> — 2026-12-17 — sha256 4a46a04b1056e9f392d6a1194c887561cb64b4233f2aad697080154aa3d158f4
+- <https://registry.khronos.org/OpenGL-Refpages/es3.0/html/glBlendFuncSeparate.xhtml> — 2026-12-17 — sha256 bdcfe3f81833435faae5947c17aa28166900748d85b23b0e16edf5e8d1c9538d
+- <https://registry.khronos.org/OpenGL-Refpages/es3.0/html/glBlendColor.xhtml> — 2026-12-17 — sha256 c5e8417663e446723128191d74dbed668f6a49de81bc0e39cf6a0c3666ac2ed4
