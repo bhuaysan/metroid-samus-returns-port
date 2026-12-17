@@ -26,6 +26,8 @@ void svc_create_address_arbiter(GuestCpu* cpu);  // 0x21, svc_handles.cpp
 void svc_arbitrate_address(GuestCpu* cpu);      // 0x22, svc_handles.cpp
 void svc_close_handle(GuestCpu* cpu);           // 0x23, svc_handles.cpp
 void svc_duplicate_handle(GuestCpu* cpu);        // 0x27, svc_handles.cpp
+void svc_connect_to_port(GuestCpu* cpu);        // 0x2D, svc_ipc.cpp
+void svc_send_sync_request(GuestCpu* cpu);      // 0x32, svc_ipc.cpp
 void svc_get_process_id(GuestCpu* cpu);         // 0x35, svc_reslimit.cpp
 void svc_get_resource_limit(GuestCpu* cpu);     // 0x38, svc_reslimit.cpp
 void svc_get_resource_limit_current_values(GuestCpu* cpu);  // 0x3A, svc_reslimit.cpp
