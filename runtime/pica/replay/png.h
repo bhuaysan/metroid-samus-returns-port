@@ -2,6 +2,11 @@
 // and reader, so that no image library is a dependency: the writer stores the pixels uncompressed
 // (deflate "stored" blocks), and the reader takes exactly that kind of file — 8-bit RGBA, not
 // interlaced, filter 0 on every row, stored blocks — and refuses any other by name.
+// ASSUMPTION: PNG's signature, chunk layout, 8-bit RGBA IHDR (colour type 6, no interlace), row
+// filter 0 and deflate stored-block encoding are as this writer emits and this reader expects;
+// no saved page here covers PNG, zlib or deflate. Flips if a PNG from another implementation
+// (tests/pica/make-png.py uses Python's zlib) is refused by this reader or a checked PNG reader
+// refuses this writer's output.
 #pragma once
 
 #include <stddef.h>
@@ -16,8 +21,10 @@ struct Image {
 };
 void release(Image* image);
 
-// CRC-32 as PNG uses it (polynomial 0xEDB88320, initial and final XOR 0xFFFFFFFF). `crc` is the
-// value so far, 0 to start.
+// ASSUMPTION: PNG's CRC-32 is the reflected CRC with polynomial 0xEDB88320, initial and final
+// XOR 0xFFFFFFFF, and a running `crc` (0 to start) as crc32() implements it; no saved page here
+// covers PNG. Flips if a chunk CRC written by another implementation (tests/pica/make-png.py)
+// does not match crc32().
 uint32_t crc32(const uint8_t* bytes, size_t size, uint32_t crc = 0);
 
 // Writes `image` to `path`. On failure returns false and sets `why`.

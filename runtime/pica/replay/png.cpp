@@ -1,4 +1,7 @@
-// PNG writer and reader for 8-bit RGBA with stored deflate blocks (png.h).
+// PNG writer and reader for 8-bit RGBA with stored deflate blocks (png.h). The PNG and
+// zlib/deflate format facts are marked ASSUMPTION where used: png.h for the CRC-32 and writer or
+// reader layout, and kSignature, kStored, adler32(), raw_size(), chunks(), inflate_stored() and
+// write() below.
 #include "png.h"
 
 #include <stdio.h>
@@ -8,16 +11,25 @@
 namespace png {
 namespace {
 
+// ASSUMPTION: the PNG signature is the 8 bytes 137, 80, 78, 71, 13, 10, 26, 10; no saved page
+// here covers PNG. Flips if a PNG from another implementation (tests/pica/make-png.py) has
+// another signature or rejects this one.
 constexpr uint8_t kSignature[8] = {137, 80, 78, 71, 13, 10, 26, 10};
 constexpr uint32_t kMaxSide = 16384;  // our own bound, so that sizes cannot overflow
-constexpr uint32_t kStored = 65535;   // the largest stored block: LEN is 16 bits
+// ASSUMPTION: a deflate stored block's LEN and NLEN are 16-bit little-endian complements, so the
+// largest stored block holds 65535 bytes; no saved page here covers deflate. Flips if a stored
+// block from Python's zlib (tests/pica/make-png.py at level 0) or another implementation violates
+// this size or header layout.
+constexpr uint32_t kStored = 65535;
 
 uint32_t be32(const uint8_t* p) { return uint32_t(p[0]) << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
 void put_be32(uint8_t* p, uint32_t v) {
   p[0] = uint8_t(v >> 24), p[1] = uint8_t(v >> 16), p[2] = uint8_t(v >> 8), p[3] = uint8_t(v);
 }
 
-// Adler-32 of the uncompressed data, base 65521.
+// ASSUMPTION: zlib's Adler-32 of the uncompressed data is the two sums modulo 65521 (`a` from 1,
+// `b` from 0), returned as b << 16 | a; no saved page here covers zlib. Flips if a stored stream
+// from Python's zlib (tests/pica/make-png.py) has an Adler-32 this function does not match.
 uint32_t adler32(const uint8_t* p, size_t n) {
   uint32_t a = 1, b = 0;
   for (size_t i = 0; i < n; ++i) {
@@ -28,6 +40,9 @@ uint32_t adler32(const uint8_t* p, size_t n) {
 }
 
 // The filtered scanlines: per row a filter type byte 0 (None), then the row's pixels.
+// ASSUMPTION: PNG scanlines are each one filter-type byte followed by the row's pixel bytes, and
+// filter type 0 (None) leaves them unchanged; no saved page here covers PNG. Flips if a PNG from
+// another implementation (tests/pica/make-png.py writes filter 0 rows) has another row layout.
 size_t raw_size(uint32_t w, uint32_t h) { return size_t(h) * (1 + size_t(w) * 4); }
 
 bool chunk(FILE* f, const char type[4], const uint8_t* data, uint32_t size) {
@@ -59,7 +74,13 @@ const char* load(const char* path, uint8_t** file, size_t* size) {
 }
 
 // The chunks: IHDR first, the IDAT data concatenated into `z`, IEND last; ancillary chunks
-// (first letter lower case, 5.4) are skipped, any other critical chunk is refused.
+// (first letter lower case) are skipped, any other critical chunk is refused.
+// ASSUMPTION: a PNG chunk is a big-endian length, 4-byte type, data and CRC over type and data;
+// a type with an upper-case first letter is critical; IHDR is 13 bytes with width, height, bit
+// depth 8, colour type 6 (RGBA) and compression, filter and interlace 0; concatenated IDAT data
+// is the zlib stream and IEND ends the file. No saved page here covers PNG; flips if a PNG from
+// another implementation (tests/pica/make-png.py) has another chunk layout or this reader
+// refuses it.
 const char* chunks(const uint8_t* file, size_t size, uint32_t* w, uint32_t* h, uint8_t* z,
                    size_t* zsize) {
   if (size < 8 || memcmp(file, kSignature, 8) != 0) return "not a PNG file (signature)";
@@ -90,6 +111,12 @@ const char* chunks(const uint8_t* file, size_t size, uint32_t* w, uint32_t* h, u
 
 // The zlib stream: deflate without a preset dictionary, stored blocks only, then Adler-32 of
 // exactly `raw` bytes of scanlines.
+// ASSUMPTION: a zlib stream starts with CMF (low nibble 8, deflate) and FLG such that
+// CMF * 256 + FLG is a multiple of 31 and bit 0x20 is clear (no preset dictionary); each stored
+// deflate block starts with BFINAL in bit 0 and BTYPE 00 in bits 1-2, then little-endian LEN,
+// its complement NLEN and the block's bytes, and a final big-endian Adler-32 follows. No saved
+// page here covers zlib or deflate; flips if a stored stream from Python's zlib
+// (tests/pica/make-png.py) has another header or block layout.
 const char* inflate_stored(const uint8_t* z, size_t zsize, uint8_t* scan, size_t raw) {
   if (zsize < 6 || (z[0] & 0x0F) != 8 || (z[0] * 256 + z[1]) % 31 != 0 || (z[1] & 0x20) != 0)
     return "not a zlib stream of deflate data without a dictionary";
@@ -140,6 +167,10 @@ bool write(const char* path, const Image& image, const char** why) {
   if (w == 0 || h == 0 || w > kMaxSide || h > kMaxSide) return false;
   // The scanlines, then the zlib stream around them: CMF 0x78 (deflate, 32K window), FLG 0x01
   // (CMF * 256 + FLG is a multiple of 31, no dictionary), stored blocks, Adler-32.
+  // ASSUMPTION: this CMF/FLG header, the stored-block header (BFINAL/BTYPE, little-endian LEN
+  // and NLEN) and the big-endian Adler-32 are as this writer emits and inflate_stored() reads;
+  // no saved page here covers zlib/deflate. Flips if another zlib or PNG implementation rejects
+  // the files this writer emits.
   const size_t raw = raw_size(w, h), blocks = (raw + kStored - 1) / kStored;
   const size_t zsize = 2 + raw + 5 * blocks + 4;
   uint8_t* scan = static_cast<uint8_t*>(malloc(raw));
