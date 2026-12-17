@@ -3,7 +3,7 @@
 # one session of two passed a change with title addresses in general code (measured on #35).
 #
 # Usage: sh tools/loop/review-hints.sh <base commit> <commit>
-# Prints six lists in Markdown, each line as `file:line: text`. A line here is a question, not a
+# Prints seven lists in Markdown, each line as `file:line: text`. A line here is a question, not a
 # fault. A list is cut after MAX_HINTS lines (80) and says so.
 set -eu
 
@@ -11,11 +11,14 @@ MAX=${MAX_HINTS:-80}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-# Every added line as <file>:<line>: <text>.
-git diff -U0 --no-renames --no-ext-diff --no-textconv --no-color --no-prefix "$1" "$2" | awk '
+# Every added line as <file>:<line>: <text>, and every removed one with its old line number.
+: >"$tmp/removed"
+git diff -U0 --no-renames --no-ext-diff --no-textconv --no-color --no-prefix "$1" "$2" | awk -v removed="$tmp/removed" '
   /^diff --git / { head = 1; next }
+  head && /^--- / { old = substr($0, 5); next }
   head && /^\+\+\+ / { file = substr($0, 5); next }
-  /^@@ / { head = 0; split($3, at, ","); n = substr(at[1], 2) + 0; next }
+  /^@@ / { head = 0; split($2, at, ","); m = substr(at[1], 2) + 0; split($3, at, ","); n = substr(at[1], 2) + 0; next }
+  !head && /^-/ { printf "%s:%d: %s\n", old, m, substr($0, 2) >removed; m++ }
   !head && /^\+/ { printf "%s:%d: %s\n", file, n, substr($0, 2); n++ }' >"$tmp/added"
 
 list() { # list <title> <question> <file with the lines>
@@ -33,13 +36,38 @@ grep -vE '^(docs/titles/|docs/reference/|runtime/guest/title\.cpp:)' "$tmp/added
 grep -vE '^docs/reference/' "$tmp/added" |
   grep -iE '3dbrew|gbatek|problemkaputt|khronos|arm arm|reference|documented|measured|the (wiki|page|manual|spec)' \
   >"$tmp/sources" || true
-grep -iE 'ocarina|oot3d|zelda|hyrule|\b(oot|usa|jpn)\b|\b(ledger|card|round|roadmap|spike|falsif[a-z]*|overnight|planning) ?[0-9]*\b|§|\([A-Z]?[0-9]{2,3}[a-z]?(-[a-z])?[,)]|\(the note' \
+# `round(x)` and `c(20)` are calls, not a round or a card of the old project. Without them the list
+# went from 132 lines to 28 on #58, #59, #61 and #62 (2026-12-17). Code is not told from comments
+# otherwise: a line alone does not say whether it stands in a longer comment.
+grep -iE 'ocarina|oot3d|zelda|hyrule|\b(oot|usa|jpn)\b|\b(ledger|card|round|roadmap|spike|falsif[a-z]*|overnight|planning)\b([^(]|$)|§|(^|[^A-Za-z0-9_])\([A-Z]?[0-9]{2,3}[a-z]?(-[a-z])?[,)]|\(the note' \
   "$tmp/added" >"$tmp/leftovers" || true
 
 # Page-aligned numbers of eight digits from 0x04000000 to 0x3fffffff: the guest's memory. #43 kept
-# the address another title has for its linear heap, and two reviews passed it.
-grep -E '^(runtime|app|tests|tools)/' "$tmp/added" |
-  grep -E '0x(0[4-9A-Fa-f]|[123][0-9A-Fa-f])[0-9A-Fa-f]{3}000u?l*([^0-9A-Fa-f]|$)' >"$tmp/memory" || true
+# the address another title has for its linear heap, and two reviews passed it. Each number once,
+# where it comes first, with a count of the other lines that hold it.
+{ grep -E '^(runtime|app|tests|tools)/' "$tmp/added" || true; } | awk '
+  { rest = $0; sub(/^[^ ]+: /, "", rest); split("", seen)
+    while (match(rest, /0[xX]0*[0-9A-Fa-f]+/)) {
+      hex = tolower(substr(rest, RSTART, RLENGTH)); rest = substr(rest, RSTART + RLENGTH)
+      if (hex !~ /^0x(0[4-9a-f]|[123][0-9a-f])[0-9a-f][0-9a-f][0-9a-f]000$/ || hex in seen) continue
+      seen[hex] = 1
+      if (!(hex in lines)) { order[++found] = hex; first[hex] = $0 }
+      lines[hex]++ } }
+  END { for (i = 1; i <= found; i++) { hex = order[i]
+          # One line may be the first for several numbers; it is printed once.
+          if (first[hex] in printed) { at = printed[first[hex]]; note[at] = note[at] ", " hex; more[at] += lines[hex] - 1; continue }
+          out[++n] = first[hex]; printed[first[hex]] = n; note[n] = hex; more[n] = lines[hex] - 1 }
+        for (i = 1; i <= n; i++) {
+          sub(/: /, ": [" note[i] (more[i] ? ", " more[i] " more" : "") "] ", out[i]); print out[i] } }' >"$tmp/memory"
+
+# Checks that are gone from tests/. #62 wrote a script anew and lost two guards against a run
+# without a test. A line that stands somewhere in the new tests is only moved.
+grep -E '^tests/' "$tmp/added" | sed -E 's/^[^ ]+: //; s/^[[:space:]]+//; s/[[:space:]]+$//' | sort -u >"$tmp/now" || true
+{ grep -E '^tests/' "$tmp/removed" || true; } |
+  { grep -E 'FAIL|CHECK|ok:|assert|\[ .* -(gt|ge|eq|ne|lt|le) [0-9]+ \]|: [[:space:]]*(expect|check) ' || true; } |
+  awk -v now="$tmp/now" 'BEGIN { while ((getline line < now) > 0) kept[line] = 1 }
+    { text = $0; sub(/^[^ ]+: /, "", text); sub(/^[ \t]+/, "", text); sub(/[ \t]+$/, "", text) }
+    !(text in kept)' >"$tmp/gone"
 
 # An assumption is a claim about the code beside it and about what nobody knows. #51 waited for the
 # maintainer because the first was wrong.
@@ -63,3 +91,5 @@ list "Pages that SOURCES.md does not list" \
   "Save the page with tools/fetch-reference.sh and compare the claim with it, or take the claim out. An address that is no source may stay." "$tmp/unlisted"
 list "Memory addresses and sizes" \
   "Does it hold for every title? Read the page it comes from for a condition, such as a kernel version, and check it against docs/titles/msr.md." "$tmp/memory"
+list "Checks removed from tests/" \
+  "The line numbers are the old ones. Does another check see the same fault now? If not, the check comes back." "$tmp/gone"

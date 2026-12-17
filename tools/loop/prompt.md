@@ -42,6 +42,14 @@ Where one wants to ask somebody, start a subagent, use GitHub or go against
    - a decision or a fact is missing: `/out/outcome` holds `needs-human`,
      `/out/body.md` what you need.
    The files are in English and become public: no bytes from the game.
+
+   What the ticket asks and your work does not bring gets a line in
+   `/out/later.md`: `- #<number>: <what is missing, with file names>`. The
+   number is the open ticket that has to bring it; `/in/tickets.md` lists
+   them. The driver tells that ticket. A word about it in the text of the pull
+   request alone reaches nobody: the parts of four tests were lost that way.
+   When no open ticket fits, do it now, or end as `needs-human` and name it.
+   What the ticket itself keeps out needs no line.
 7. End your last message with one line:
    `LOOP: pr|blocked|needs-human <one sentence>`
 

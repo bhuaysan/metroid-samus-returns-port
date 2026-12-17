@@ -2,7 +2,7 @@
 """Write the maintainer's report on one milestone, in German, from what the driver recorded.
 
 Usage: python3 -I report.py --runs <runs/> --milestone <number> --title <name> --base <branch>
-       --goal <goal> --ended <complete, or why it stopped> [--pr <number>] [--retro <file>]
+       --goal <goal> --ended <complete, or why it stopped> [--pr <number>] [--retro <file>] [--left <file>]
        [--conflicts <pull request>:<tried or next>,...]
 
 It reads runs/*/summary.txt, runs/tickets.json and runs/frontier.tsv and adds nothing of its own:
@@ -59,6 +59,7 @@ def main():
         p.add_argument("--" + name, required=True)
     p.add_argument("--pr", default="")
     p.add_argument("--retro", default="")
+    p.add_argument("--left", default="")
     p.add_argument("--conflicts", default="")
     a = p.parse_args()
 
@@ -77,12 +78,27 @@ def main():
     seconds = sum(int(r.get("seconds", 0)) for r in runs)
     out = [f"# Meilenstein {a.milestone}: {a.title}: {'fertig' if complete else 'angehalten'}", ""]
 
+    # What the last session found missing. Without its file nobody looked.
+    looked = bool(a.left) and os.path.isfile(a.left)
+    missing = looked and any(line.startswith("- ") for line in read(a.left).splitlines())
+    if complete and missing:
+        out += ["**Vor dem Merge lesen:** Es fehlt noch etwas, siehe \"Liegen geblieben\".", ""]
     if complete:
         out += [f"**Was du jetzt tun musst:** Pull-Request #{a.pr} ansehen und nach `main` mergen (als Merge-Commit)."
                 " Danach startest du mit `sh tools/loop/start.sh` den nächsten Meilenstein.", ""]
     else:
         out += [f"**Warum angehalten:** {stopped_because(a.ended)}", "",
                 "Mit `sh tools/loop/start.sh` geht es an derselben Stelle weiter.", ""]
+
+    if complete:
+        out += ["## Liegen geblieben", ""]
+        if missing:
+            out += ["Das hat die letzte Sitzung des Modells gefunden. Kein Ticket hat es gebracht.", "", read(a.left).strip()]
+        elif looked:
+            out.append("Nichts, sagt die letzte Sitzung des Modells.")
+        else:
+            out.append("Das hat niemand geprüft: die letzte Sitzung hat nichts dazu geschrieben.")
+        out.append("")
 
     out += ["## Zahlen", "",
             f"- Tickets: {len(done)} erledigt, {len(left)} offen",

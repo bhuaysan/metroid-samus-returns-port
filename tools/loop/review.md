@@ -21,6 +21,16 @@ Its list of code smells is no reason for `fix`; leave it out.
    `git diff origin/main...HEAD`, file by file when it is long.
 4. Check, each with a command or a place in the code:
    - Does it do everything the ticket asks, and nothing the ticket leaves out?
+     A comment on the ticket can add what an earlier one left for it.
+   - Does the text of the pull request, a commit message or a comment say that
+     something comes later, or belongs to another ticket? Then the list "What
+     it leaves for later" below must name it with an open ticket whose subject
+     it fits (`/in/tickets.md`). If it does not, or the driver finds no ticket
+     for a line, the verdict is `fix`. What the ticket itself keeps out needs
+     no line.
+   - Is a test file shorter than the one it was imported from? Compare the
+     two; every part that is missing is named in that list or kept out by the
+     ticket.
    - Is an address, a name or a number of one game in general code? Title
      facts belong in the title row and in `docs/titles/` only, however well
      the code works with them.

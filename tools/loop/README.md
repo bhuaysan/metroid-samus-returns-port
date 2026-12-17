@@ -21,14 +21,14 @@ folder there with its prompt, its `/out` files and `events.jsonl.gz`.
 | `start.sh` | works through one milestone: `run.sh` with the settings for it, on a computer kept awake |
 | `milestone.sh` | the part of `run.sh` that knows milestones: which one, its branch, its goal, its end |
 | `report.py` | the maintainer's report, in German, from what the driver recorded |
-| `retro.md` | what the last session of a milestone is told: look back and suggest |
+| `retro.md` | what the last session of a milestone is told: look back, suggest, and list what is still left over |
 | `run.sh` | the driver: picks the next `ready` ticket, starts Pi in the sandbox, tests and publishes the result, records the outcome in `runs/` |
 | `sandbox.sh` | runs one command without the home directory, the GitHub token, the model key and, by default, the network |
 | `netproxy.py` | the sandbox's only way out: the hosts of `ALLOWED-HOSTS`, and the model API with the key added outside |
 | `publish-check.py` | refuses text with bytes of the game image before anything becomes public, and binary files that the public reference commit does not have |
 | `prompt.md` | what a working session is told; the ticket follows it |
 | `review.md` | what the reviewer is told; the ticket and the pull request's text follow it |
-| `review-hints.sh` | lists the lines of a change a reviewer must settle: possible addresses, claims with a source, assumptions, pages that are not listed, leftovers |
+| `review-hints.sh` | lists the lines of a change a reviewer must settle: possible addresses, claims with a source, assumptions, pages that are not listed, leftovers, checks removed from `tests/` |
 | `rework.md` | what a repairing session is told; the same and the last review follow it |
 | `release.sh` | gives `ready` to unlabelled open tickets whose `Blocked by` tickets are all closed |
 | `plan.md` | what the planner is told; the files it reads lie in `/in` |
@@ -174,6 +174,19 @@ verdict is `pass`, no protected path changed, the target branch is where it was 
 tests ran, and GitHub accepts it. In every other case the ticket gets
 `needs-human` and the pull request waits. A missing or unclear verdict counts
 as `human`.
+
+What a ticket asks and its work does not bring stands in the session's
+`/out/later.md`, one line `- #<number>: <what is missing>` for each thing, with
+the open ticket that has to bring it. The sessions find the open tickets in
+`/in/tickets.md`. The list goes into the pull request and to the reviewers, who
+give `fix` when something comes later and no line says so. At the merge, by the
+driver or in a milestone by the maintainer, the driver writes it as a comment
+on the later ticket, and so into that ticket's session. A line that no open
+ticket takes keeps the driver from merging. At the end of a milestone the last
+session looks whether everything came, and the report has the answer under
+"Liegen geblieben". In Phase 2 parts of four renderer tests were lost because
+only the text of three pull requests named them (#64). Without a milestone
+nothing is written on the later ticket when the maintainer merges by hand.
 
 Protected paths are the rules (`AGENTS.md` and its like), `ALLOWED-HOSTS`,
 `tools/loop/`, the gate scripts with `tests/run.sh`, `tests/lib.sh` and
