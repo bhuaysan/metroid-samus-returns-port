@@ -11,7 +11,7 @@ enum class ObjKind : uint8_t { arbiter, event, mutex, thread, session, memory_bl
 struct KObject {
   ObjKind kind;
   uint32_t refs = 0;   // open handles, threads waiting on it, and a thread its own until it exits
-  uint32_t a = 0;      // meaning depends on kind: an event's reset type, a memory block's size
+  uint32_t a = 0;      // meaning depends on kind: an event's reset type, a thread's ID, a memory block's size
   uint32_t b = 0;      // an event/thread signalled, a mutex's lock count, a semaphore's count, or
                        //   a memory block's mapped address (0 while unmapped)
   void* p = nullptr;   // a mutex's owner thread object, a thread's GuestThread (null once exited)

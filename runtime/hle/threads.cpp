@@ -111,6 +111,15 @@ constexpr uint64_t kTicksPerSecond = 268111856;
 constexpr uint64_t kTicksPerCall = 268;
 uint64_t g_ticks = 0;
 
+// A thread's ID is stored in KObject::a (GetThreadId, svc_reslimit.cpp): stable for the life of
+// the object, unique among threads, and never 0.
+uint32_t g_next_thread_id = 0;
+uint32_t next_thread_id() {
+  ++g_next_thread_id;
+  if (g_next_thread_id == 0) g_next_thread_id = 1;
+  return g_next_thread_id;
+}
+
 // ns (> 0) as ticks, rounded up: a sleep never ends before the time asked. In two parts, so
 // that no product overflows.
 uint64_t ticks_from_ns(uint64_t ns) {
@@ -348,6 +357,7 @@ void threads_init() {
   pthread_cond_init(&t->turn, nullptr);
   t->object = object_new(ObjKind::thread);
   t->object->p = t;
+  t->object->a = next_thread_id();
   t->priority = kMainPriority;
   t->cpu = &g_cpu;   // hle_init() runs on the main thread
   t->cont = Cont::running;
@@ -519,6 +529,7 @@ void svc_create_thread(GuestCpu* cpu) {
   pthread_cond_init(&t->turn, nullptr);   // before its host thread can wait on it
   t->object = object_new(ObjKind::thread);
   t->object->p = t;
+  t->object->a = next_thread_id();
   t->slot = slot;
   t->priority = priority;
   t->processor = processor;

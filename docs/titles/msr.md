@@ -239,3 +239,19 @@ Values"). The language values are those of 3dbrew "Config Savegame",
 EN 1, FR 2, DE 3, IT 4, ES 5 and NL 8 have a text file of their own. PT 9 has a
 case of its own, but it ends at the English file. RU 10 and every other value
 take the English file too.
+
+## 10. Kernel call sites for WaitSynchronization1 and GetThreadId (`read`)
+
+Read from `build/import/code.elf` at the addresses below.
+
+- WaitSynchronization1 (svc 0x24): the wrapper at `0x002fd720` is `svc #0x24; bx lr`.
+  It is called from `lr` `0x00100409` with `r0` = the handle and `r2-r3` = timeout `-1`
+  (`0xFFFFFFFFFFFFFFFF`). This agrees with 3dbrew "Kernel ABI" row 0x24 (`r0`
+  handle, `r2-r3` s64 timeout, `r0` result); the game reads only `r0`.
+- GetThreadId (svc 0x37): the wrapper `0x0017e338`-`0x0017e34c` saves `r0` on the stack,
+  issues `svc #0x37` with `r1` = the thread handle, then stores the returned `r1` into the
+  saved `r0` and returns `r0`. It is called from `0x00137c6c`, and the caller stores the
+  value at `[r4, #0x24]`. The register contract is therefore `r1` in = handle, `r0` out =
+  result, `r1` out = thread ID. The saved 3dbrew "SVC" page lists
+  `GetThreadId(u32* threadId, Handle thread)`; its "Kernel ABI" page has no 0x37 register
+  row.
