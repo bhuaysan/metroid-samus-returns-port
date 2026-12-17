@@ -1,10 +1,30 @@
-// svc 0x38 GetResourceLimit and 0x3A GetResourceLimitCurrentValues, and 0x35 GetProcessId.
+// svc 0x2B GetProcessInfo, 0x35 GetProcessId, 0x38 GetResourceLimit and
+// 0x3A GetResourceLimitCurrentValues.
 // The arguments and their order are those of 3dbrew "SVC" (https://www.3dbrew.org/wiki/SVC); the
 // registers follow from 3dbrew "Kernel ABI" (https://www.3dbrew.org/wiki/Kernel_ABI): inputs from
 // r0 on in that order, outputs in consecutive registers after the result in r0.
 #include "handles.h"
 
 #include "svc_handlers.h"
+
+// svc 0x2B GetProcessInfo. In: r0 unused, r1 process handle, r2 ProcessInfoType.
+// Out: r0 result, r1 value low word, r2 value high word. Only the current process alias and
+// type 20 are implemented; any other handle or type stops by name.
+void svc_get_process_info(GuestCpu* cpu) {
+  if (cpu->r[1] != kHandleCurrentProcess) {
+    hle_stop("GetProcessInfo handle 0x%08x", unsigned(cpu->r[1]));
+  }
+  if (cpu->r[2] != 20) {
+    hle_stop("GetProcessInfo type %u", unsigned(cpu->r[2]));
+  }
+  // Type 20 returns 0x20000000 - <LINEAR virtual-memory base> in the low word and 0 in the
+  // high word (3dbrew "SVC", section GetProcessInfo). This title asks for kernel release
+  // 0x0234, so its LINEAR base is 0x30000000 (3dbrew "Memory Management"; docs/titles/msr.md,
+  // sections 4 and 8), giving the offset 0x20000000 - 0x30000000 = 0xF0000000.
+  cpu->r[0] = kResultSuccess;
+  cpu->r[1] = 0xF0000000u;
+  cpu->r[2] = 0;
+}
 
 // svc 0x35 GetProcessId. In: r1 process handle. Out: r0 result, r1 the process ID.
 // Only the current process is accepted; any other handle stops by name.
