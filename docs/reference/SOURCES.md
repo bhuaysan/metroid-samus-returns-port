@@ -23,3 +23,4 @@
 - <https://www.3dbrew.org/wiki/IPC> — 2026-12-17 — sha256 0744ef2dd5def487a7aa6390733f7753e117062c8756ab4643200fe13bb86fee
 - <https://www.3dbrew.org/wiki/Services_API> — 2026-12-17 — sha256 aa0a25f19d0abd8d673b2a588882c77a7c44f0e8e379647840c13a78dbd3d7b2
 - <https://www.3dbrew.org/wiki/SRV:GetServiceHandle> — 2026-12-17 — sha256 a1e4283d4e4f61dc9f65afa86773a28029202cd5a7aac96d68125c5275fd27bd
+- <https://www.3dbrew.org/wiki/SRV:EnableNotification> — 2026-12-17 — sha256 7895d8bff89456a0bf36e9bd36296df005f571a603e3f714f416cc4a9fbd6471

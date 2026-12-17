@@ -3,12 +3,15 @@
 // 0x00010002 RegisterClient, 0x00020000 EnableNotification and 0x00050100 GetServiceHandle.
 // GetServiceHandle takes the 8-byte service name in words 1-2 and its length in word 3
 // (3dbrew "SRV:GetServiceHandle", https://www.3dbrew.org/wiki/SRV:GetServiceHandle).
+// EnableNotification replies with the semaphore handle in word 3 after the copy-handle
+// descriptor in word 2 (3dbrew "SRV:EnableNotification",
+// https://www.3dbrew.org/wiki/SRV:EnableNotification).
 // A service name is at most 8 characters (3dbrew "Services API",
 // https://www.3dbrew.org/wiki/Services_API). These pages are listed in
 // docs/reference/SOURCES.md.
-// ASSUMPTION: the reply headers are not on a saved page; each uses the request's command id with
-// one normal word (and one translate word where a handle is returned); flips if a saved page or
-// the game shows other bits.
+// ASSUMPTION: the exact reply header bits are not on a saved page; each reply uses the request's
+// command id with one normal word (and one translate word where a handle is returned); flips if a
+// saved page or the game shows other bits.
 #include "handles.h"
 #include "ipc.h"
 #include "svc_handlers.h"
@@ -62,7 +65,7 @@ void srv_request(uint32_t* cmd) {
       cmd[0] = ipc_header(1, 1, 0);
       cmd[1] = 0;
       return;
-    case 0x00020000: {  // EnableNotification: the reply carries a semaphore handle
+    case 0x00020000: {  // EnableNotification: reply word 2 copy-handle descriptor, word 3 semaphore handle
       // ASSUMPTION: nothing publishes a notification yet, so the semaphore's count (KObject::b)
       // starts at 0 and stays there; a waiter on it blocks; flips if a notification source is
       // added.
