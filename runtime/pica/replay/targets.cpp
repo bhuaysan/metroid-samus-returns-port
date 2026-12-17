@@ -881,7 +881,7 @@ bool Targets::transfer(const pica::Transfer& t, uint32_t src, uint32_t in_bytes,
   // colour's state alone.
   // ASSUMPTION: without the clear a tile-based driver loads the texture's old picture into each
   // tile before the draw, a second fetch per pixel that the clear avoids; flips if a render on
-  // the target devices needs no difference when the clear is taken out.
+  // the target devices shows no difference with the clear taken out.
   const GLfloat none[4] = {0.0f, 0.0f, 0.0f, 0.0f};
   if (ok) glClearBufferfv(GL_COLOR, 0, none);
   if (ok) glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);

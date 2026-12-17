@@ -26,7 +26,10 @@
 
 namespace targets {
 
-// The replay's linear heap: kFcramBytes from physical kFcramPhysical (the start of FCRAM).
+// The replay's linear heap: kFcramBytes from physical kFcramPhysical (the start of FCRAM;
+// https://www.3dbrew.org/wiki/Memory_layout lists FCRAM at 0x20000000 of 0x08000000, and
+// docs/titles/msr.md section 4 gives this title's LINEAR range 0x30000000-0x38000000, the same
+// size).
 constexpr uint32_t kFcramPhysical = 0x20000000, kFcramBytes = 0x08000000;
 
 // Native resolution: render the screens at the RG DS panels' own pixel size. Off (the default),
