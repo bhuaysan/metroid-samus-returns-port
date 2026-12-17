@@ -293,11 +293,12 @@ void ready_pollers() {
 constexpr const char* kStuck = "no guest thread can run: every one is waiting or has ended";
 
 // The end of a run with a frame count: --stop-at-frame stops before --frames' end at the same
-// idle. Called at the idle of a VBlank pair, after g_frames counted it.
+// idle. Called at the entry of idle_vblank(), the first idle after the counted pair, with
+// g_frames the VBlank pairs raised so far.
 void end_if_done() {
-  if (g_stop_at != 0 && g_frames >= g_stop_at)
-    hle_stop("forced at frame %u (test)", unsigned(g_stop_at));
-  if (g_frames_max != 0 && g_frames >= g_frames_max) {
+  if (g_stop_at != 0 && g_frames == g_stop_at)
+    hle_stop("forced at frame %u (test)", unsigned(g_frames));
+  if (g_frames_max != 0 && g_frames == g_frames_max) {
     fprintf(stderr, "dsp: %u audio frames\n", unsigned(g_audio_frames));
     fprintf(stderr, "guest: END after %u frames\n", unsigned(g_frames));
     exit(4);
@@ -361,17 +362,19 @@ void idle_vblank_rest(bool alone, bool timeout) {
 // it woke.
 // timeout: a wake time or timeout falls at this same grid point (hand_over raises VBlank before
 // a tie); idle_vblank_rest wakes the threads due then after the VBlank's own.
+// end_if_done() runs at the entry, after the stuck check and before gsp_vblank(): the first idle
+// after the counted pair ends or stops the run, while that pair's own event, wake and rest finish
+// normally, and audio frames due before this idle are raised first.
 void idle_vblank(uint64_t at, bool alone, bool timeout) {
   if (alone && g_vblank_woken != 0 && !any_polling())
     hle_stop("no guest thread can run: every one is waiting, and the last VBlank ran only the "
              "threads it woke");
-  if (at > g_ticks) g_ticks = at;
+  end_if_done();
   bool pair = false;
   KObject* relay = gsp_vblank(&pair);
   if (pair) {
-    ++g_frames;
+    if (at > g_ticks) g_ticks = at;
     g_vblank_k = next_vblank_index(g_ticks);
-    end_if_done();
   }
   if (relay != nullptr) {
     g_idle = true;
@@ -379,6 +382,7 @@ void idle_vblank(uint64_t at, bool alone, bool timeout) {
     wake_waiters(relay);
     g_idle = false;
   }
+  if (pair) ++g_frames;
   for (GuestThread* t : g_threads)   // none was ready before: every ready one was woken now
     if (t != nullptr && t->ready) g_vblank_woken |= 1u << t->slot;
   idle_vblank_rest(alone, timeout);
@@ -432,7 +436,9 @@ void hand_over_rest() {
       if (vblank != UINT64_MAX && (audio == UINT64_MAX || vblank <= audio)) {
         idle_vblank(vblank, true, false);
       } else {
-        idle_audio(audio, true);
+        // Only an audio frame with no VBlank possible is the audio-only case: with a VBlank
+        // possible, a later pair can still wake a thread (idle_audio(.., false)).
+        idle_audio(audio, !vblank_on);
         if (!vblank_on) g_vblank_k = next_vblank_index(g_ticks);
       }
       continue;
