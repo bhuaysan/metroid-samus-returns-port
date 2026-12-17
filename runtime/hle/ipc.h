@@ -20,9 +20,9 @@ enum ServiceId : uint32_t {
   kServiceErrF = 11,   // the port err:f, reached by ConnectToPort (ipc_err.cpp)
 };
 
-// VRAM, mapped read-only for the game; only GSP writes it (ipc_gsp.cpp gsp_vram_map, RequestDMA).
-// 3dbrew "Memory layout" (https://www.3dbrew.org/wiki/Memory_layout): 0x1F000000, 0x600000
-// bytes.
+// VRAM, mapped read-only under the ASSUMPTION in ipc_gsp.cpp; only GSP writes it (ipc_gsp.cpp
+// gsp_vram_map, RequestDMA). 3dbrew "Memory layout"
+// (https://www.3dbrew.org/wiki/Memory_layout): 0x1F000000, 0x600000 bytes.
 constexpr uint32_t kVram = 0x1F000000, kVramSize = 0x600000;
 
 constexpr uint32_t ipc_header(uint32_t command, uint32_t normal, uint32_t translate) {
@@ -79,7 +79,8 @@ KObject* apt_notify(uint32_t notification);
 // parameter received, none is queued, and no HOME or sleep transition is on its way. The app's
 // events wait while it is false; the script's lines do not.
 bool apt_can_notify();
-// VRAM, mapped read-only for the game and registered; called once by hle_init().
+// VRAM, mapped read-only under the ASSUMPTION in ipc_gsp.cpp and registered; called once by
+// hle_init().
 void gsp_vram_map();
 
 // The guest's --romfs argument, "<file>:<offset>:<size>" (`romtool romfs-range` prints it):
