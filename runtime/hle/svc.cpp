@@ -7,7 +7,9 @@
 #include <stdlib.h>
 
 #include "../guest/guest.h"
+#include "ipc.h"
 #include "svc_handlers.h"
+#include "threads.h"
 
 void hle_init() {
   // The configuration page and the shared page are writable while this runs.
@@ -29,6 +31,8 @@ void hle_init() {
   dt[2] = 0;  // tick at update: the virtual clock's start
   dt[3] = 0;
   dt[4] = 0x0FFB0FF0;  // 268,111,856: the tick rate, the divisor the reader uses
+  gsp_vram_map();
+  threads_init();
 }
 
 void hle_stop(const char* format, ...) {
@@ -66,6 +70,17 @@ void svc_output_debug_string(GuestCpu* cpu) {
   fprintf(stderr, "debug: %.*s\n", int(length), reinterpret_cast<const char*>(text));
 }
 
+// svc 0x28 GetSystemTick. In: nothing. Out: r0 ticks low, r1 ticks high, no result code.
+// "the total CPU ticks elapsed since the CPU was powered-on" (3dbrew "SVC",
+// https://www.3dbrew.org/wiki/SVC); the counter runs at 268,111,856 Hz on an original 3DS
+// (3dbrew "Hardware", https://www.3dbrew.org/wiki/Hardware). The count is virtual, not host
+// time; threads.cpp keeps it.
+void svc_get_system_tick(GuestCpu* cpu) {
+  const uint64_t ticks = threads_system_tick();
+  cpu->r[0] = uint32_t(ticks);
+  cpu->r[1] = uint32_t(ticks >> 32);
+}
+
 namespace {
 struct Entry {
   const char* name;
@@ -79,8 +94,7 @@ const Entry kSvc[0x80] = {
 #undef SVC_TODO
 };
 
-void svc_line(uint32_t svc, const GuestCpu* cpu) {
-  const char* name = svc < 0x80 && kSvc[svc].name ? kSvc[svc].name : "unknown";
+void svc_line(uint32_t svc, const char* name, const GuestCpu* cpu) {
   fprintf(stderr, "svc 0x%02x %s r0=%08x r1=%08x r2=%08x r3=%08x r4=%08x lr=%08x site=%08x\n",
           unsigned(svc), name, unsigned(cpu->r[0]), unsigned(cpu->r[1]), unsigned(cpu->r[2]),
           unsigned(cpu->r[3]), unsigned(cpu->r[4]), unsigned(cpu->lr), unsigned(cpu->svc_site));
@@ -88,14 +102,17 @@ void svc_line(uint32_t svc, const GuestCpu* cpu) {
 }  // namespace
 
 extern "C" void svc_dispatch(GuestCpu* cpu) {
-  const Entry& e = kSvc[cpu->svc & 0x7Fu];
-  const char* name = cpu->svc < 0x80 && e.name ? e.name : "unknown";
-  svc_line(cpu->svc, cpu);
-  if (cpu->svc >= 0x80 || e.handler == nullptr) {
+  static const Entry kPollYield = {"PollYield", [](GuestCpu*) { threads_poll_yield(); }};
+  const Entry& e = cpu->svc == kSvcPollYield ? kPollYield : kSvc[cpu->svc & 0x7Fu];
+  const char* name = (cpu->svc < 0x80 || cpu->svc == kSvcPollYield) && e.name ? e.name : "unknown";
+  svc_line(cpu->svc, name, cpu);
+  if ((cpu->svc >= 0x80 && cpu->svc != kSvcPollYield) || e.handler == nullptr) {
     // Stop instead of guessing a return value: a wrong answer here surfaces thousands of
     // instructions later as a crash nobody can trace back.
     hle_stop("unimplemented svc 0x%02x %s at site 0x%08x", unsigned(cpu->svc), name,
              unsigned(cpu->svc_site));
   }
+  threads_clock_step();   // every call moves the virtual clock and wakes due sleepers
   e.handler(cpu);
+  threads_preempt();   // a higher-priority thread made ready by this call runs first
 }
