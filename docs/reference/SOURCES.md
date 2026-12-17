@@ -68,3 +68,7 @@
 - <https://www.3dbrew.org/wiki/APT:ReceiveParameter> — 2026-12-17 — sha256 e0a92b96aa5a06c31a52ad0193d5f3cb571da136af0f6eb8e5cd66df9b255615
 - <https://www.3dbrew.org/wiki/APT:GlanceParameter> — 2026-12-17 — sha256 edfa8adcf7ddd12399880cb89b19f8ecf5d49a18deb7cf61161d0d44b0699f93
 - <https://www.3dbrew.org/wiki/APT:AppletUtility> — 2026-12-17 — sha256 795c8e8556f115dd2bfcf5a2d22b410d39852751c90a7d0b01fef296178890f6
+- <https://www.3dbrew.org/wiki/NDM_Services> — 2026-12-17 — sha256 5664958e34adadf0e6e6ac58ddf0850e11fb02f2795b50aae64a41c0b227fd47
+- <https://www.3dbrew.org/wiki/NDMU:OverrideDefaultDaemons> — 2026-12-17 — sha256 66a7360e91d952a17ea6e8452347163b2429622f17b3c0e81b777049e2ec90c2
+- <https://www.3dbrew.org/wiki/NDMU:SuspendDaemons> — 2026-12-17 — sha256 a4a77790c2a282bd0a2d3eb75ff4906b71bbd7a16dbf91c0ff32b3d60f834d5c
+- <https://www.3dbrew.org/wiki/NDMU:SuspendScheduler> — 2026-12-17 — sha256 7c9a4a0e0d10540e9a0d8b107a69b0f97ad4d1bb1b349704d524e5413b152749
