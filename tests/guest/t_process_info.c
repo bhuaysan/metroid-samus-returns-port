@@ -1,8 +1,9 @@
 #include "guest_test.h"
 
 // svc 0x2B GetProcessInfo for the current process and type 20: the LINEAR virtual-memory
-// offset is 0x20000000 - 0x30000000 = 0xF0000000 in the low word and 0 in the high word, every
-// time (3dbrew "SVC"; this title's LINEAR base in docs/titles/msr.md, sections 4 and 8).
+// offset is 0x20000000 - 0x30000000 = 0xF0000000 in the low word (3dbrew "SVC", section
+// GetProcessInfo; this title's LINEAR base in docs/titles/msr.md, sections 4 and 8). The high
+// word is 0 (ASSUMPTION: the 32-bit offset is zero-extended; see svc_reslimit.cpp), every time.
 void test_main(void) {
   struct Regs a = {{0, 0xFFFF8001u, 0x14u, 0, 0, 0}};
   svc_call(0x2B, &a);

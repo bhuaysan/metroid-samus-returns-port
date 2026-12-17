@@ -17,10 +17,12 @@ void svc_get_process_info(GuestCpu* cpu) {
   if (cpu->r[2] != 20) {
     hle_stop("GetProcessInfo type %u", unsigned(cpu->r[2]));
   }
-  // Type 20 returns 0x20000000 - <LINEAR virtual-memory base> in the low word and 0 in the
-  // high word (3dbrew "SVC", section GetProcessInfo). This title asks for kernel release
-  // 0x0234, so its LINEAR base is 0x30000000 (3dbrew "Memory Management"; docs/titles/msr.md,
-  // sections 4 and 8), giving the offset 0x20000000 - 0x30000000 = 0xF0000000.
+  // Type 20 returns 0x20000000 - <LINEAR virtual-memory base> in the low word (3dbrew "SVC",
+  // section GetProcessInfo). This title asks for kernel release 0x0234, so its LINEAR base is
+  // 0x30000000 (3dbrew "Memory Management"; docs/titles/msr.md, sections 4 and 8), giving the
+  // offset 0x20000000 - 0x30000000 = 0xF0000000.
+  // ASSUMPTION: the 32-bit offset is zero-extended to the 64-bit output, so the high word is 0;
+  // flips if a saved page or device observation shows otherwise.
   cpu->r[0] = kResultSuccess;
   cpu->r[1] = 0xF0000000u;
   cpu->r[2] = 0;
