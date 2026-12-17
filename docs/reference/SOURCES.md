@@ -72,3 +72,4 @@
 - <https://www.3dbrew.org/wiki/NDMU:OverrideDefaultDaemons> — 2026-12-17 — sha256 66a7360e91d952a17ea6e8452347163b2429622f17b3c0e81b777049e2ec90c2
 - <https://www.3dbrew.org/wiki/NDMU:SuspendDaemons> — 2026-12-17 — sha256 a4a77790c2a282bd0a2d3eb75ff4906b71bbd7a16dbf91c0ff32b3d60f834d5c
 - <https://www.3dbrew.org/wiki/NDMU:SuspendScheduler> — 2026-12-17 — sha256 7c9a4a0e0d10540e9a0d8b107a69b0f97ad4d1bb1b349704d524e5413b152749
+- <https://www.3dbrew.org/wiki/APT:ReplySleepQuery> — 2026-12-17 — sha256 498df4f73e912847ff47679a4a41dea15cb1e1d1fb1add7d8ddd9bbdd27c9e81
