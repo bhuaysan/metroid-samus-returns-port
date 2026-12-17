@@ -1,8 +1,9 @@
-// guest <code.elf> [--romfs <file>[:<offset>:<size>]]
+// guest <code.elf> [--romfs <file>[:<offset>:<size>]] [--save-dir <dir>]
 //
 // Loads the decoded 3DS program and runs it natively. --romfs names the RomFS level-3 image:
 // a bare file path is the whole file, or <file>:<offset>:<size> a range inside it; without it,
-// opening the RomFS stops. Every line this process prints about
+// opening the RomFS stops. --save-dir names the host directory of the SaveData archive;
+// "build/save" when none is given. Every line this process prints about
 // itself starts with "guest: "; the exit code says how the run ended:
 //   0  the program called ExitProcess
 //   2  the image could not be loaded or patched, or an option was refused
@@ -70,31 +71,50 @@ int main(int argc, char** argv) {
   setvbuf(stderr, nullptr, _IOLBF, 0);
   const char* why = "";
   const char* romfs_spec = nullptr;
+  const char* save_dir_spec = nullptr;
   bool usage = argc < 2;
   for (int i = 2; !usage && i < argc;) {
-    if (strcmp(argv[i], "--romfs") != 0) {
+    if (strcmp(argv[i], "--romfs") == 0) {
+      if (romfs_spec != nullptr) {
+        fprintf(stderr, "guest: FAIL romfs: duplicate --romfs\n");
+        usage = true;
+        break;
+      }
+      if (i + 1 >= argc) {
+        fprintf(stderr, "guest: FAIL romfs: missing value\n");
+        usage = true;
+        break;
+      }
+      romfs_spec = argv[i + 1];
+      i += 2;
+    } else if (strcmp(argv[i], "--save-dir") == 0) {
+      if (save_dir_spec != nullptr) {
+        fprintf(stderr, "guest: FAIL save-dir: duplicate --save-dir\n");
+        usage = true;
+        break;
+      }
+      if (i + 1 >= argc) {
+        fprintf(stderr, "guest: FAIL save-dir: missing value\n");
+        usage = true;
+        break;
+      }
+      save_dir_spec = argv[i + 1];
+      i += 2;
+    } else {
       usage = true;
       break;
     }
-    if (romfs_spec != nullptr) {
-      fprintf(stderr, "guest: FAIL romfs: duplicate --romfs\n");
-      usage = true;
-      break;
-    }
-    if (i + 1 >= argc) {
-      fprintf(stderr, "guest: FAIL romfs: missing value\n");
-      usage = true;
-      break;
-    }
-    romfs_spec = argv[i + 1];
-    i += 2;
   }
   if (usage) {
-    fprintf(stderr, "usage: guest <code.elf> [--romfs <file>[:<offset>:<size>]]\n");
+    fprintf(stderr, "usage: guest <code.elf> [--romfs <file>[:<offset>:<size>]] [--save-dir <dir>]\n");
     return 2;
   }
   if (romfs_spec != nullptr && !fs_romfs_set(romfs_spec, &why)) {
     fprintf(stderr, "guest: FAIL romfs: %s\n", why);
+    return 2;
+  }
+  if (!fs_save_dir_set(save_dir_spec != nullptr ? save_dir_spec : "build/save", &why)) {
+    fprintf(stderr, "guest: FAIL save-dir: %s\n", why);
     return 2;
   }
   Image image;

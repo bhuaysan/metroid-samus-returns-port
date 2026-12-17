@@ -82,3 +82,10 @@
 - <https://www.3dbrew.org/wiki/FS:OpenFileDirectly> — 2026-12-17 — sha256 0061803d29cd700def1ae51624f0ec17ec533f07a5f6a81ecc2baec9e44dfde8
 - <https://www.3dbrew.org/wiki/FSFile:Read> — 2026-12-17 — sha256 d92de8c4e9b98e8674d77f2b105f2b4b5d624635c7c749d96aeb393635b065cc
 - <https://www.3dbrew.org/wiki/FSFile:Close> — 2026-12-17 — sha256 cb6db1a20cd01c01fd570a0df48b736e8fb3cd61be723288d4ec655f2ecaf6bd
+- <https://www.3dbrew.org/wiki/FS:OpenArchive> — 2026-12-17 — sha256 bddce15cf3b83d6ac6660768a7a383a6031b81a1d31dddb28344871110694160
+- <https://www.3dbrew.org/wiki/FS:CloseArchive> — 2026-12-17 — sha256 8263a48f62d122dc722039faa144d409f23b6112717bbc64205700ff1aece5c1
+- <https://www.3dbrew.org/wiki/FS:OpenFile> — 2026-12-17 — sha256 c1c3482bbcfb24f2d29106bcf9b355dcc169362e61b2ed19bb4d1ab02a848e45
+- <https://www.3dbrew.org/wiki/FS:DeleteFile> — 2026-12-17 — sha256 9d3306a9b4e9150e814eabc8668e06c02605474951ede2b8b5d8b81e6db3848b
+- <https://www.3dbrew.org/wiki/FS:ControlArchive> — 2026-12-17 — sha256 08af77d7ff4ac26140d8c71e5f7131b8d31628ec7bb323602a908f24ed84481d
+- <https://www.3dbrew.org/wiki/FSFile:Write> — 2026-12-17 — sha256 6d8be254995b224c52c9e455f65f8bcefcfb55dbdf16dcec5aae941d962672d9
+- <https://www.3dbrew.org/wiki/FSFile:SetSize> — 2026-12-17 — sha256 16c4e1ee3e15500aec27102ec39126fc98f4279c0ac253b88da4fa6006cb5fd1
