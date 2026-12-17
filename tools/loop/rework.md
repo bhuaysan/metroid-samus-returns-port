@@ -20,7 +20,11 @@ Where one wants to ask somebody, start a subagent, use GitHub or go against
    for it: show in the text of the pull request why, with a command or a
    source. For a fault in behaviour write the failing test first (skill
    `tdd`); for one whose cause is not clear use the skill `diagnosing-bugs`.
-4. Run the checks the ticket names, then `sh tools/preflight.sh`.
+4. Run the checks the ticket names, then, with everything committed,
+   `sh tools/preflight.sh --since origin/main`; the full stage is the
+   driver's, after you. Settle every line of your repair that
+   `sh tools/loop/review-hints.sh origin/main HEAD` prints: a new comment must
+   be as true as what it repairs.
 5. End with files in `/out`:
    - repaired and committed: `/out/outcome` holds `pr`, `/out/title` the
      title and `/out/body.md` the complete new text of the pull request, in

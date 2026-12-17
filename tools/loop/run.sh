@@ -20,7 +20,7 @@
 #   MAX_BLOCKED_IN_A_ROW=5    stop after this many tickets in a row without a passed review
 #   MERGE=0                   1: merge what passed the review and touches no protected path;
 #                             with MILESTONE the default is 1
-#   MAX_REWORK=2              repair sessions per ticket
+#   MAX_REWORK=3              repair sessions per ticket
 #   REVIEW_PASSES=2           reviewers that must pass the same commits, each without the other's word
 #   PLAN=1                    0: do not start the game and do not write new tickets
 #   PLAY_SECONDS=60           seconds the game may run
@@ -53,7 +53,7 @@ CHECK_TIMEOUT=${CHECK_TIMEOUT:-1800}
 MILESTONE=${MILESTONE:-}
 MERGE=${MERGE:-${MILESTONE:+1}}
 MERGE=${MERGE:-0}
-MAX_REWORK=${MAX_REWORK:-2}
+MAX_REWORK=${MAX_REWORK:-3}
 REVIEW_PASSES=${REVIEW_PASSES:-2}
 REVIEW_TIMEOUT=${REVIEW_TIMEOUT:-1800}
 PI_ARGS=${PI_ARGS:-}
@@ -352,7 +352,8 @@ ticket_and_text() {
 review() {
   verdict="" reviews=0 passes=0
   : >"$run/review.md"
-  : >"$run/faults.md"
+  # renew puts the points of the last run there.
+  [ -f "$run/faults.md" ] || : >"$run/faults.md"
   while :; do
     reviews=$((reviews + 1))
     new_tree "review-$reviews" "$tested"
@@ -415,15 +416,16 @@ protected() {
       *AGENTS.md|*AGENTS.override.md|*CLAUDE.md|.pi/*|.agents/*|.github/*|.gitignore|.gitattributes|\
       docs/reference/ALLOWED-HOSTS|tools/loop/*|tools/preflight.sh|tools/guard-repo.sh|\
       tools/install-hooks.sh|tools/test-areas.sh|tools/fetch-reference.sh|\
-      tests/run.sh|tests/lib.sh|tests/tools/*) printf '%s\n' "$file" ;;
+      tests/run.sh|tests/lib.sh|tests/tools/*|tests/loop/*) printf '%s\n' "$file" ;;
     esac
   done
   git diff --no-renames --diff-filter=D --name-only "$base" "$tested" -- tests |
     sed 's/$/ (deleted)/'
 }
 
-# publish: push $tested, open the pull request, post the review and, when everything allows it,
-# merge. Sets `pr`, `merged` and, when it is the maintainer's turn, label=needs-human.
+# publish: push $tested, open the pull request or bring the one in $pr up to date, post the review
+# and, when everything allows it, merge. Sets `pr`, `merged` and, when it is the maintainer's turn,
+# label=needs-human. With hold=yes the maintainer merges whatever the verdict is.
 publish() {
   sha=$(git rev-parse "$tested")
   guarded=$(protected)
@@ -440,16 +442,22 @@ publish() {
   # The commits that go out were tested in accept().
   retried git push -q --no-verify origin "$tested:refs/heads/$branch" >"$run/push.log" 2>&1 ||
     die "git push failed, see $run/push.log"
-  gh pr create --head "$branch" --base "${BASE#origin/}" --title "$(cat "$run/pr-title.txt")" \
-    --body-file "$run/pr-body.md" >"$run/pr.log" 2>&1 || die "gh pr create failed, see $run/pr.log"
-  pr=$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // empty')
-  [ -n "$pr" ] || die "no open pull request for $branch after gh pr create"
+  if [ -n "$pr" ]; then
+    gh pr edit "$pr" --title "$(cat "$run/pr-title.txt")" --body-file "$run/pr-body.md" >"$run/pr.log" 2>&1 ||
+      die "gh pr edit failed, see $run/pr.log"
+  else
+    gh pr create --head "$branch" --base "${BASE#origin/}" --title "$(cat "$run/pr-title.txt")" \
+      --body-file "$run/pr-body.md" >"$run/pr.log" 2>&1 || die "gh pr create failed, see $run/pr.log"
+    pr=$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // empty')
+    [ -n "$pr" ] || die "no open pull request for $branch after gh pr create"
+  fi
 
   # Who merges. Every way that is not a clear yes leaves the merge to the maintainer.
   retried git fetch origin >>"$run/fetch.log" 2>&1 || die "git fetch origin failed, see $run/fetch.log"
   label=""
   if [ "$verdict" != pass ]; then label=needs-human note="The maintainer decides."
   elif [ -n "$guarded" ]; then label=needs-human note="The maintainer merges: protected files changed."
+  elif [ "$hold" = yes ]; then label=needs-human note="The maintainer merges: an earlier review asked for a decision."
   elif [ "$MERGE" != 1 ]; then note="The maintainer merges: the loop's merge switch is off."
   elif [ "$(git rev-parse "refs/remotes/$BASE")" != "$base" ]; then
     label=needs-human note="The maintainer merges: $BASE moved since the tests ran."
@@ -483,6 +491,33 @@ usage_lines() {
          line = line sprintf("session %s seconds %s exit %s turns %s cost %s\n", $1, $2, $3, $4, $8) }
        END { printf "seconds %d\nturns %d\ninput_tokens %d\noutput_tokens %d\ncache_read_tokens %d\ncost %.6g\n%s", s, t, i, o, c, d, line }' \
     "$run/sessions.txt"
+}
+
+# record: the run's summary. `hold` is written only when it is set, for the next renew.
+record() {
+  { [ -z "$mile" ] || printf 'milestone %s\n' "$mile"
+    printf 'ticket %s\nbranch %s\noutcome %s\nverdict %s\nverdicts %s\nrework %s\nprotected %s\nmerged %s\n' \
+      "$number" "$branch" "$outcome" "$verdict" "${verdicts:-none}" "$rounds" \
+      "$([ -n "$guarded" ] && echo yes || echo no)" "$merged"
+    [ -z "$hold" ] || printf 'hold %s\n' "$hold"
+    usage_lines
+  } >"$run/summary.txt"
+  say "ticket #$number: $outcome, verdict $verdict, merged $merged"
+}
+
+# write_ticket: the ticket's text and the owner's comments; a comment by anyone else is left out.
+write_ticket() {
+  { printf '# Ticket #%s: %s\n\n' "$number" "$title"
+    gh issue view "$number" --json body,comments |
+      jq -r --arg owner "$OWNER" '.body, (.comments[]? | select(.author.login == $owner) | "\n## Comment\n\n" + .body)'
+  } >"$run/ticket.md"
+}
+
+# clean_up: after a push the clones and the loop's refs go; they hold a build each.
+clean_up() {
+  for other in "$TREES/$id"/*/; do copy_pages "${other%/}" "$ROOT"; done
+  rm -rf "${TREES:?}/$id"
+  git for-each-ref --format='delete %(refname)' "refs/loop/$id/" | git update-ref --stdin
 }
 
 # start_run <what>: the folder and the names of one run of the driver, a ticket's or its own.
@@ -684,6 +719,9 @@ while :; do
     MILE=$mile sh "$ROOT/tools/loop/release.sh" || die "release.sh failed"
   fi
   ticket=$(next_ticket)
+  if [ -n "$mile" ] && [ "$DRY_RUN" = 0 ] && [ -z "$ticket" ] && renew; then
+    done_count=$((done_count + 1)); continue
+  fi
   if [ "$DRY_RUN" = 0 ] && [ "$PLAN" = 1 ]; then
     # A milestone whose goal is its tickets does not depend on how far the game gets.
     if [ -z "$mile" ] || [ -n "$goal_line" ]; then play; fi
@@ -735,13 +773,8 @@ while :; do
   active=$number
   gh issue edit "$number" --add-label in-progress --remove-label ready >/dev/null
 
-  # The ticket's text and the owner's comments; a comment by anyone else is left out.
-  { printf '# Ticket #%s: %s\n\n' "$number" "$title"
-    gh issue view "$number" --json body,comments |
-      jq -r --arg owner "$OWNER" '.body, (.comments[]? | select(.author.login == $owner) | "\n## Comment\n\n" + .body)'
-  } >"$run/ticket.md"
-
-  sessions=0 verdicts="" verdict=none rounds=0 pr="" merged=no why="" label="" guarded=""
+  write_ticket
+  sessions=0 verdicts="" verdict=none rounds=0 pr="" merged=no why="" label="" guarded="" hold=""
   : >"$run/sessions.txt"
   new_tree work "refs/remotes/$BASE"
   cat "$TEXTS/prompt.md" "$run/ticket.md" >"$run/prompt.txt"
@@ -762,14 +795,11 @@ while :; do
 
   if [ -n "$pr" ]; then
     outcome="pr #$pr"
-    # The clones hold a build each; the commits are pushed.
-    for other in "$TREES/$id"/*/; do copy_pages "${other%/}" "$ROOT"; done
-    rm -rf "${TREES:?}/$id"
+    clean_up
     if [ "$merged" = yes ]; then gh issue edit "$number" --remove-label in-progress >/dev/null
     elif [ -n "$label" ]; then
       gh issue edit "$number" --add-label "$label" --remove-label in-progress >/dev/null
     fi
-    git for-each-ref --format='delete %(refname)' "refs/loop/$id/" | git update-ref --stdin
   else
     outcome=$label
     [ -z "$why" ] || printf '%s\n' "$why" >"$run/comment.md"
@@ -779,13 +809,7 @@ while :; do
   active=""
   if [ "$verdict" = pass ]; then blocked_row=0; else blocked_row=$((blocked_row + 1)); fi
 
-  { [ -z "$mile" ] || printf 'milestone %s\n' "$mile"
-    printf 'ticket %s\nbranch %s\noutcome %s\nverdict %s\nverdicts %s\nrework %s\nprotected %s\nmerged %s\n' \
-      "$number" "$branch" "$outcome" "$verdict" "${verdicts:-none}" "$rounds" \
-      "$([ -n "$guarded" ] && echo yes || echo no)" "$merged"
-    usage_lines
-  } >"$run/summary.txt"
-  say "ticket #$number: $outcome, verdict $verdict, merged $merged"
+  record
 
   done_count=$((done_count + 1))
   if [ "$blocked_row" -ge "$MAX_BLOCKED_IN_A_ROW" ]; then

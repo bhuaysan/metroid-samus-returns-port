@@ -64,6 +64,8 @@ this form, in English:
     `cmake --build build && sh tests/run.sh guest`, with no skipped tests.
 
 State only what you looked up in this session. Do not invent a file, a test
-or a fact; where the source is unclear, say so in the ticket. The tickets
+or a fact; where the source is unclear, say so in the ticket. Name a page only
+for what a sentence on it says. What you concluded from it is an assumption:
+call it one, or the session writes it into the code as a fact. The tickets
 become public: no bytes from the game.
 

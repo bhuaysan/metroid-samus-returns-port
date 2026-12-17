@@ -114,7 +114,7 @@ def main():
         print(f"https://github.com/owner/repo/issues/{n}")
     elif call == "pr list":
         want = one("--state", "open").upper()
-        answer([{**p, "headRefName": p["head"]} for p in sorted(s["prs"], key=lambda p: -p["number"])
+        answer([{**p, "headRefName": p["head"], "author": {"login": "owner"}, "isCrossRepository": False} for p in sorted(s["prs"], key=lambda p: -p["number"])
                 if want in ("ALL", p["state"]) and one("--head", p["head"]) == p["head"] and one("--base", p["base"]) == p["base"]], o)
     elif call == "pr create":
         git("rev-parse", f"refs/heads/{one('--head')}")
@@ -123,7 +123,7 @@ def main():
     elif call == "pr comment":
         find("prs")["comments"].append(body())
     elif call == "pr edit":
-        find("prs")["body"] = body()
+        find("prs").update({"body": body(), "title": one("--title", find("prs")["title"])})
     elif call == "pr merge":
         p = find("prs")
         if one("--match-head-commit", "") not in ("", git("rev-parse", f"refs/heads/{p['head']}")):

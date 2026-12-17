@@ -13,7 +13,7 @@
 # (the driver, the prelude, preflight, the hooks, this file, the guard, CMakeLists.txt), runs
 # every area. A rule lists every area that reads the path.
 set -eu
-ALL="romtool pica boundary guest tools"  # tests/run.sh's order (tests/tools checks)
+ALL="romtool pica boundary guest loop tools"  # tests/run.sh's order (tests/tools checks)
 case "${1:-}" in
   --all) echo "$ALL"; exit 0 ;;
   "") ;;
@@ -41,6 +41,7 @@ while IFS= read -r p || [ -n "$p" ]; do
     runtime/shared/*|tests/boundary/*|app/jni/input.h) add boundary ;;
     runtime/guest/*|runtime/hle/*|tests/guest/*|tools/build-guest.sh|tools/run-guest.sh) add guest ;;
     runtime/pica/*|tests/pica/*|tools/gen-pica-names.py) add pica ;;
+    tests/loop/*|tools/loop/*) add loop ;;
     tests/tools/*|tools/*) add tools ;;
     *) everything=1 ;;
   esac
