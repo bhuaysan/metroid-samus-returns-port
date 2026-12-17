@@ -20,8 +20,8 @@
 
 namespace {
 
-// The services GetServiceHandle answers. No service is implemented in this import: each service
-// ticket adds its entry and handler. A null name ends the table.
+// The services GetServiceHandle answers; each service ticket adds its entry and handler. A null
+// name ends the table.
 struct ServiceEntry {
   const char* name;
   uint32_t length;
@@ -29,6 +29,7 @@ struct ServiceEntry {
 };
 
 constexpr ServiceEntry kServices[] = {
+    {"APT:A", 5, kServiceAptU},
     {nullptr, 0, kServiceSrv},
 };
 
@@ -39,7 +40,7 @@ const char* service_name(uint32_t id) {
     case kServiceSrv:
       return "srv:";
     case kServiceAptU:
-      return "APT:U";
+      return "APT:A";
     case kServiceFsUser:
       return "fs:USER";
     case kServiceGsp:

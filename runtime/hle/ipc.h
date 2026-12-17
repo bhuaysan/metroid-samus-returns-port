@@ -29,9 +29,9 @@ constexpr uint32_t ipc_header(uint32_t command, uint32_t normal, uint32_t transl
   return (command << 16) | (normal << 6) | translate;
 }
 
-const char* service_name(uint32_t id);     // "srv:", "APT:U", ... for messages
+const char* service_name(uint32_t id);     // "srv:", "APT:A", ... for messages
 void srv_request(uint32_t* cmd);           // the service manager; ipc_srv.cpp
-void apt_request(uint32_t* cmd);           // the applet manager APT:U; ipc_apt.cpp
+void apt_request(uint32_t* cmd);           // the applet manager APT:A; ipc_apt.cpp
 void fs_request(uint32_t* cmd);            // the file system fs:USER; ipc_fs.cpp
 void gsp_request(uint32_t* cmd);           // the graphics service gsp::Gpu; ipc_gsp.cpp
 void dsp_request(uint32_t* cmd);           // the audio service dsp::DSP; ipc_dsp.cpp
