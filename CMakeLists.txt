@@ -53,6 +53,42 @@ foreach(src ${PICA_TESTS})
                         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/pica")
 endforeach()
 
+# pica-replay's GL layer: the headless GLES context, PNG writer/reader and call log. Host
+# only, 64-bit. Its one outside dependency is the system's Mesa EGL and GLES 3.2, found through
+# pkg-config: a host without them fails here, by name, not in a test.
+find_package(PkgConfig REQUIRED)
+find_package(Threads REQUIRED)
+pkg_check_modules(MESA_GLES REQUIRED IMPORTED_TARGET egl glesv2)
+add_library(pica_gl STATIC runtime/pica/replay/png.cpp runtime/pica/replay/egl.cpp
+            runtime/pica/replay/profile.cpp runtime/pica/replay/calls.cpp
+            runtime/pica/replay/glcompat.cpp runtime/pica/replay/targets.cpp
+            runtime/pica/replay/textures.cpp runtime/pica/replay/vshader.cpp
+            runtime/pica/replay/fshader.cpp runtime/pica/replay/pairlink.cpp
+            runtime/pica/replay/pipeline.cpp)
+target_include_directories(pica_gl PUBLIC runtime/pica/replay)
+target_link_libraries(pica_gl PUBLIC pica PkgConfig::MESA_GLES Threads::Threads)
+target_compile_options(pica_gl PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+# pica-replay: the host tool for runtime/pica's GL path (replay, clear, frames, digest, compare).
+add_executable(pica-replay runtime/pica/replay/main.cpp runtime/pica/replay/replay.cpp)
+target_link_libraries(pica-replay PRIVATE pica_gl)
+target_compile_options(pica-replay PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+set_target_properties(pica-replay PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+# The GL tests, tests/pica/g_*.cpp, are built as build/pica/g_<name> and run like the t_ tests.
+file(GLOB PICA_GL_TESTS CONFIGURE_DEPENDS tests/pica/g_*.cpp)
+foreach(src ${PICA_GL_TESTS})
+  get_filename_component(name ${src} NAME_WE)
+  add_executable(pica_${name} ${src})
+  # g_session drives the replay's session (replay.h) and g_leftout the player's mode; both live
+  # in replay.cpp.
+  if(name STREQUAL "g_session" OR name STREQUAL "g_leftout")
+    target_sources(pica_${name} PRIVATE runtime/pica/replay/replay.cpp)
+  endif()
+  target_link_libraries(pica_${name} PRIVATE pica_gl)
+  target_compile_options(pica_${name} PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+  set_target_properties(pica_${name} PROPERTIES OUTPUT_NAME ${name}
+                        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/pica")
+endforeach()
+
 # Optional guest target. With tools/build-guest.sh and an NDK compiler present,
 # build/guest/guest is part of ALL; without either one the target is simply absent, so the
 # host-only build stays green.
