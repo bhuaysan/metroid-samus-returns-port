@@ -5,7 +5,7 @@ ticket and without your knowledge, will do what you write.
 You are in a sandbox, on a throwaway checkout of `main`. You change nothing
 in the repository; only your files in `/out` are read. You may build and run
 everything, the game too:
-`sh tools/build-guest.sh && sh tools/run-guest.sh build/import/code.elf 60`
+`sh tools/loop/play.sh`, which starts it as the last run was started
 
 What you have:
 - `/in/stop.txt`: the line that ended the last run of the game on `main`;

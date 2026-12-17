@@ -12,7 +12,7 @@ unset GIT_INDEX_FILE GIT_DIR GIT_WORK_TREE GIT_PREFIX
 LP=$FIX/loop; rm -rf "$LP"; mkdir -p "$LP/stub" "$LP/states" "$LP/repo/tools/loop" "$LP/import"
 cp tools/loop/run.sh tools/loop/release.sh tools/loop/prompt.md tools/loop/review.md \
   tools/loop/rework.md tools/loop/review-hints.sh tools/loop/publish-check.py \
-  tools/loop/plan.md tools/loop/plan-check.py tools/loop/stop-line.sh tools/loop/milestone.sh \
+  tools/loop/plan.md tools/loop/plan-check.py tools/loop/stop-line.sh tools/loop/play.sh tools/loop/milestone.sh \
   tools/loop/report.py tools/loop/retro.md tools/loop/start.sh "$LP/repo/tools/loop/"
 for s in tdd diagnosing-bugs codebase-design code-review to-tickets retro writing-for-agents; do
   mkdir -p "$LP/skills/$s"; echo "The skill $s" >"$LP/skills/$s/SKILL.md"
@@ -65,10 +65,12 @@ case "$1" in
       esac
       if [ -n "${FAKE_EVENTS:-}" ]; then cat "$FAKE_EVENTS"; fi ;;
   git) shift 5; exec git bundle create -q "$OUT/branch.bundle" "$@" ;;
-  sh) if [ "$2" = -c ]; then  # the game
-        echo x >>"$FAKE_LOG/plays"
+  sh) if [ "$2" = -c ]; then  # the game: play.sh's text, its name, the seconds and the frames
+        echo "$5 $6" >>"$FAKE_LOG/plays"
         [ ! -f next-stop ] || FAKE_STOP=$(cat next-stop)
+        FAKE_STOP=${FAKE_END:-${FAKE_STOP:-}}  # FAKE_END: whatever the checkout holds
         printf '%s\n' "${FAKE_BUILD:-GUEST BUILD: PASS build/guest/guest}" "guest: enter" "${FAKE_STOP:-}"
+        case "${FAKE_STOP:-}" in "guest: END "*) exit 4 ;; esac
         exit 3
       fi
       git log -1 --format=%s >>"$FAKE_LOG/preflight"
@@ -590,6 +592,17 @@ check "and says so before it starts a session" \
   sh -c 'case "$1" in *"STOP no progress: 3 more states"*) [ ! -s "$2/sandbox" ] ;; *) exit 1 ;; esac' _ "$LAST_OUT" "$LP/stall"
 expect 0 "one state less goes on" loop_run nostall PLAN=1 STALL_LIMIT=4 FAKE_TICKETS="$LP/covered.json" \
   FAKE_STOP=x FAKE_PLAN="$LP/plan-covered" FAKE_READY="$(ready 45 'Work')" FAKE_SESSION="$LP/session-pr"
+for i in 1 2 3; do printf 'c%s\tt\tguest: END after 1800 frames\n' "$i"; done >"$LP/repo/runs/frontier.tsv"
+printf '%s\tt\tguest: END after 1800 frames\n' "$main_now" >>"$LP/repo/runs/frontier.tsv"
+expect 0 "a game that runs to its end does not count as no progress" loop_run ends PLAN=1 STALL_LIMIT=3 \
+  FAKE_TICKETS="$LP/covered.json" FAKE_PLAN="$LP/plan-covered" FAKE_READY="$(ready 45 'Work')" FAKE_SESSION="$LP/session-pr"
+check "and is not played again" test ! -s "$LP/ends/plays"
+expect 0 "the loop runs with another number of frames" loop_run frames PLAN=1 PLAY_FRAMES=600 PLAY_SECONDS=90 \
+  FAKE_STOP="guest: END after 600 frames" FAKE_TICKETS="$LP/covered.json" FAKE_PLAN="$LP/plan-covered" \
+  FAKE_READY="$(ready 45 'Work')" FAKE_SESSION="$LP/session-pr"
+check "then the same main is played again, with that number and the seconds" \
+  sh -c '[ "$(cat "$1/plays")" = "90 600" ] && [ "$(tail -n 1 "$2" | cut -f3)" = "guest: END after 600 frames" ]' \
+  _ "$LP/frames" "$LP/repo/runs/frontier.tsv"
 rm -f "$LP/repo/runs/"*.tsv
 expect 1 "the loop stops when main does not build" loop_run nobuild PLAN=1 FAKE_BUILD="GUEST BUILD: FAIL" \
   FAKE_TICKETS="$LP/covered.json" FAKE_READY="$(ready 46 'Work')"
@@ -730,6 +743,21 @@ check "and says what is missing" sh -c 'case "$1" in *"has no line '"'Goal: ...'
 expect 1 "nor one that does not exist" mile none 9
 expect 2 "start.sh refuses an argument that is no number" mile word 7x
 
+# A goal that is a number of frames.
+jq '.milestones |= map(if .number == 3 then .description = "Goal: the run ends with /^guest: END after 1800 frames$/" else . end)
+  | .issues += [.issues[0] | .number = 81 | .title = "A service" | .milestone = {number:3} | .state = "OPEN" | .labels = [{name:"ready"}]]' \
+  "$MS/gh/state.json" >"$MS/state.new" && cp "$MS/gh/state.json" "$MS/state.old" && mv "$MS/state.new" "$MS/gh/state.json"
+expect 1 "a goal with another number of frames than the run stops the loop" mile otherframes 3 \
+  PLAY_FRAMES=600 FAKE_END="guest: END after 600 frames"
+check "and it says which setting does not fit, before a session starts" \
+  sh -c 'case "$1" in *"PLAY_FRAMES=600 does not fit it"*) [ ! -s "$2/bases" ] && [ ! -e "$2/plans" ] ;; *) exit 1 ;; esac' \
+  _ "$LAST_OUT" "$MS/log/otherframes"
+expect 0 "with the number of the goal the milestone is worked to its end" mile frames 3 FAKE_END="guest: END after 1800 frames"
+check "and its pull request says the goal is reached" \
+  state '[.prs[] | select(.base == "main" and .state == "OPEN" and (.head | startswith("milestone/3-")))]
+    | length == 1 and (.[0].body | contains("The game ends with `guest: END after 1800 frames`"))'
+check "nothing was planned for it" test ! -e "$MS/log/frames/plans"
+
 # A driver that died: one ticket in progress with a pull request, one without. And a stop by hand.
 jq '.milestones += [{number:4,title:"Crash",state:"open",description:"Goal: tickets"}]
   | .issues += [.issues[0] | .number = 91, .number = 92 | .milestone = {number:4} | .labels = [{name:"in-progress"}]]
@@ -853,6 +881,40 @@ stop_line() { printf '%b' "$1" >"$LP/run.log"; sh tools/loop/stop-line.sh "$LP/r
 check "stop-line cuts the call site" test "$(stop_line "a\n$ARB\n" 3)" = "guest: STOP unimplemented svc 0x21 CreateAddressArbiter"
 check "stop-line cuts the frame" test "$(stop_line "pica: STOP blend 7 frame 12\n" 3)" = "pica: STOP blend 7"
 check "stop-line names a run without a STOP line" test "$(stop_line "guest: enter\n" 137)" = "no STOP line, exit 137: guest: enter"
+
+check "stop-line gives the END line of a run that did all its frames" \
+  test "$(stop_line "guest: enter\ndsp: 9 audio frames\nguest: END after 1800 frames\n" 4)" = "guest: END after 1800 frames"
+check "a STOP line counts more than an END line" \
+  test "$(stop_line "guest: STOP blend 7\nguest: END after 1800 frames\n" 4)" = "guest: STOP blend 7"
+check "an END line with another exit code is no good end" \
+  test "$(stop_line "guest: END after 1800 frames\n" 139)" = "no STOP line, exit 139: guest: END after 1800 frames"
+
+# play.sh in a checkout of stand-ins: the guest gets an option only when its source has it.
+PG=$LP/play; mkdir -p "$PG/tools" "$PG/runtime/guest" "$PG/tmp"
+echo 'echo "GUEST BUILD: PASS"; exit "${FAKE_BUILD_EXIT:-0}"' >"$PG/tools/build-guest.sh"
+cat >"$PG/tools/run-guest.sh" <<'S'
+printf '%s\n' "$*"
+for a in "$@"; do save=$a; done
+[ "${save#"$TMPDIR"}" = "$save" ] || { [ -d "$save" ] && [ -z "$(ls -A "$save")" ] && echo "empty save folder"; echo x >"$save/file"; }
+exit 4
+S
+played() { # played <guest source> [arguments of play.sh]: what the game was started with, and the exit code
+  printf '%s\n' "$1" >"$PG/runtime/guest/main.cpp"; shift
+  (cd "$PG"; rc=0; TMPDIR="$PG/tmp" sh "$OLDPWD/tools/loop/play.sh" "$@" || rc=$?; echo "exit $rc") | sed "s|$PG/tmp/[^ ]*|SAVE|"
+}
+check "play.sh gives no option the guest does not know" \
+  test "$(played 'int main() {}  // --frames comes later')" = "GUEST BUILD: PASS
+build/import/code.elf 600 build/guest/guest
+exit 4"
+check "it gives the frames once the guest can count them" \
+  test "$(played 'strcmp(argv[i], "--frames")' 90 700 | sed -n 2p)" = "build/import/code.elf 90 build/guest/guest --frames 700"
+check "and the files and a new save folder, which is gone after the run" \
+  sh -c '[ "$1" = "build/import/code.elf 600 build/guest/guest --frames 1800 --romfs build/import/romfs.bin --save-dir SAVE
+empty save folder
+exit 4" ] && [ -z "$(ls -A "$2")" ]' _ "$(played '"--save-dir" "--romfs" "--frames"' | sed 1d)" "$PG/tmp"
+check "a guest that does not build is not started" \
+  test "$(FAKE_BUILD_EXIT=1 played '"--frames"')" = "GUEST BUILD: PASS
+exit 1"
 
 printf 'CLOSED\n' >"$LP/states/1"
 printf 'CLOSED\n' >"$LP/states/2"

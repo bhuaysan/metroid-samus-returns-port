@@ -23,7 +23,9 @@
 #   MAX_REWORK=3              repair sessions per ticket
 #   REVIEW_PASSES=2           reviewers that must pass the same commits, each without the other's word
 #   PLAN=1                    0: do not start the game and do not write new tickets
-#   PLAY_SECONDS=60           seconds the game may run
+#   PLAY_SECONDS=600          seconds the game may run; one that hangs costs them once per state of main
+#   PLAY_FRAMES=1800          frames after which the game ends by itself, once the guest can count them;
+#                             a milestone's goal names the same number
 #   STALL_LIMIT=10            stop after this many new states of main that end the game at the same
 #                             line; 0: never
 #   MAP_TICKET=28             the import map; it names everything, so it covers nothing
@@ -45,7 +47,8 @@ DRY_RUN=${DRY_RUN:-1}
 MAX_TICKETS=${MAX_TICKETS:-10}
 MAX_BLOCKED_IN_A_ROW=${MAX_BLOCKED_IN_A_ROW:-5}
 PLAN=${PLAN:-1}
-PLAY_SECONDS=${PLAY_SECONDS:-60}
+PLAY_SECONDS=${PLAY_SECONDS:-600}
+PLAY_FRAMES=${PLAY_FRAMES:-1800}
 STALL_LIMIT=${STALL_LIMIT:-10}
 MAP_TICKET=${MAP_TICKET:-28}
 SESSION_TIMEOUT=${SESSION_TIMEOUT:-3600}
@@ -81,7 +84,7 @@ done
 case "$MERGE" in 0|1) ;; *) die "MERGE is 0 or 1, not '$MERGE'" ;; esac
 for file in "$TEXTS/prompt.md" "$TEXTS/review.md" "$TEXTS/rework.md" "$TEXTS/review-hints.sh" \
   "$TEXTS/milestone.sh" "$TEXTS/report.py" "$TEXTS/retro.md" \
-  "$TEXTS/plan.md" "$TEXTS/plan-check.py" "$TEXTS/stop-line.sh" "$SANDBOX" "$ROOT/tools/loop/release.sh" "$ROOT/tools/loop/publish-check.py"; do
+  "$TEXTS/plan.md" "$TEXTS/plan-check.py" "$TEXTS/stop-line.sh" "$TEXTS/play.sh" "$SANDBOX" "$ROOT/tools/loop/release.sh" "$ROOT/tools/loop/publish-check.py"; do
   [ -f "$file" ] || die "missing file: $file"
 done
 
@@ -591,18 +594,23 @@ start_run() {
 
 # play: start the game on the main branch, unless that was done for this commit. Sets `stop`, the
 # line that ended it. runs/frontier.tsv keeps one line per commit: <commit> <date> <line> <branch>.
+# A run that ended after another number of frames than PLAY_FRAMES is done again.
 play() {
   main=$(git rev-parse "refs/remotes/$BASE")
   [ -f "$RUNS/frontier.tsv" ] || : >"$RUNS/frontier.tsv"
-  if [ "$(tail -n 1 "$RUNS/frontier.tsv" | cut -f1)" != "$main" ]; then
+  case "$(tail -n 1 "$RUNS/frontier.tsv" | cut -f1,3)" in
+    "$main	guest: END after $PLAY_FRAMES frames") known=1 ;;
+    "$main	guest: END "*) known=0 ;;
+    "$main	"*) known=1 ;;
+    *) known=0 ;;
+  esac
+  if [ "$known" = 0 ]; then
     start_run play
     mkdir -p "$run" "$TREES/$id"
     branch=play
     new_tree main "refs/remotes/$BASE"
     played=0
-    # shellcheck disable=SC2016
-    with_sources "$CHECK_TIMEOUT" "$tree" -- sh -c \
-      'sh tools/build-guest.sh && exec sh tools/run-guest.sh build/import/code.elf "$1"' play "$PLAY_SECONDS" \
+    with_sources "$CHECK_TIMEOUT" "$tree" -- sh -c "$(cat "$TEXTS/play.sh")" play "$PLAY_SECONDS" "$PLAY_FRAMES" \
       >"$run/run.log" 2>&1 || played=$?
     grep -q '^GUEST BUILD: PASS' "$run/run.log" || die "$BASE does not build, see $run/run.log"
     sh "$TEXTS/stop-line.sh" "$run/run.log" "$played" >"$run/stop.txt"
@@ -613,6 +621,8 @@ play() {
   stop=$(tail -n 1 "$RUNS/frontier.tsv" | cut -f3)
   say "the game on $BASE ends with: $stop"
   same=$(awk -F '\t' '{ if ($3 == last) n++; else n = 0; last = $3 } END { print n + 0 }' "$RUNS/frontier.tsv")
+  # A game that runs to its end has nothing left to get past.
+  case "$stop" in "guest: END "*) same=0 ;; esac
   if [ "$STALL_LIMIT" -gt 0 ] && [ "$same" -ge "$STALL_LIMIT" ]; then
     die "no progress: $same more states of $BASE ended the game at the same line (STALL_LIMIT=$STALL_LIMIT)"
   fi
@@ -784,6 +794,9 @@ while :; do
   if [ "$DRY_RUN" = 0 ] && [ "$PLAN" = 1 ]; then
     # A milestone whose goal is its tickets does not depend on how far the game gets.
     if [ -z "$mile" ] || [ -n "$goal_line" ]; then play; fi
+    case "$stop" in "guest: END "*)
+      goal_reached || die "the game ran to its end, but the goal is $goal_line: PLAY_FRAMES=$PLAY_FRAMES does not fit it" ;;
+    esac
     all_tickets
     if [ -n "$mile" ] && complete; then finish; break; fi
     # One plan per state of main and line: the same question gives no better answer.
