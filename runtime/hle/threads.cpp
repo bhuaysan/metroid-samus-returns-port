@@ -247,7 +247,8 @@ void wait_for_turn(GuestThread* t) {
     // Only the new owner is signalled (hand_over), so this is a spurious wake-up (on bionic a
     // signal that interrupts the futex wait returns 0) or a hand-over that signalled the wrong
     // thread. Either way the loop waits again and the run is unchanged, so it is no failure: it
-    // is noted once, without FAIL.
+    // is noted once, without FAIL, and tests/guest/run.sh refuses any test log with this line,
+    // which a wrong signal on every hand-over cannot avoid.
     if (g_owner != t && !g_woke_other) {
       g_woke_other = true;
       fprintf(stderr, "guest: hand-over: slot %u woke while slot %u owns the lock; it waits again\n",

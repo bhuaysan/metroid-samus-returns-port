@@ -64,7 +64,8 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
       echo "FAIL: guest patch without title ranges (exit $g5):"; cat "$FIX/guest-thumb-ranges-no-ranges.txt"; fail=1
     fi
     # The C tests (tests/guest/guest_test.h). Each must end with PASS("<name>"), print no
-    # FAIL and reach no STOP.
+    # FAIL, reach no STOP and print no "guest: hand-over:" line (a hand-over must wake only
+    # the new owner; a non-owner wake-up is reported but is not a FAIL inside the guest).
     rm -f "$FIX"/guest-t_*.rc
     export FIX
     for src in tests/guest/t_*.c; do
@@ -74,7 +75,7 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
       short=${tname#t_}
       grc=$(cat "$FIX/guest-$tname.rc" 2>/dev/null || echo missing)
       if [ "$grc" -eq 0 ] && grep -q "^debug: PASS $short\$" "$FIX/guest-$tname.txt" &&
-         ! grep -q 'FAIL\|STOP' "$FIX/guest-$tname.txt"; then
+         ! grep -q 'FAIL\|STOP\|^guest: hand-over:' "$FIX/guest-$tname.txt"; then
         echo "ok:   guest test $short"
       else
         echo "FAIL: guest test $short (exit $grc):"; grep -v '^svc ' "$FIX/guest-$tname.txt" | tail -8; fail=1

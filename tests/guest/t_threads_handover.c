@@ -7,7 +7,8 @@
 // order is the scheduler's (3dbrew "Multi-threading",
 // https://www.3dbrew.org/wiki/Multi-threading: the highest-priority ready thread runs, one at a
 // time). A hand-over wakes only the new owner (runtime/hle/threads.cpp hand_over); a thread
-// woken that is not the owner prints "guest: hand-over: ..." there.
+// woken that is not the owner prints "guest: hand-over: ..." there, which tests/guest/run.sh
+// refuses in every guest test log.
 #define ROUNDS 20
 #define WORKERS 3
 #define SLEEPS 4
