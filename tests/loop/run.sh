@@ -58,7 +58,8 @@ case "$1" in
           v=$(echo "${FAKE_VERDICTS:-pass}" | cut -d ' ' -f "$n")
           if [ -n "$v" ] && [ "$v" != silent ]; then echo "$v" >"$OUT/verdict"; echo "Reason $n" >"$OUT/review.md"; fi ;;
         *-rework/out) sh "$FAKE_REWORK" ;;
-        *-retro/out) ls -R "$IN" >"$FAKE_LOG/in-retro"; echo "Vorschlag eins" >"$OUT/retro.md" ;;
+        *-retro/out) ls -R "$IN" >"$FAKE_LOG/in-retro"; echo "Vorschlag eins" >"$OUT/retro.md"
+          [ -z "${FAKE_LEFT:-}" ] || printf '%s\n' "$FAKE_LEFT" >"$OUT/left.md" ;;
         *-plan/out) echo x >>"$FAKE_LOG/plans"; sh "$FAKE_PLAN" ;;
         *) if [ -n "${FAKE_SESSION:-}" ]; then sh "$FAKE_SESSION"; fi ;;
       esac
@@ -91,7 +92,7 @@ case "${1:-} ${2:-}" in
       *"number,title,author,labels,milestone"*)
         if [ -s "$FAKE_LOG/created" ]; then printf '%s\n' "${FAKE_READY_AFTER:-[]}"
         else printf '%s\n' "${FAKE_READY:-[]}"; fi ;;
-      *"--state all"*) cat "$FAKE_TICKETS" ;;
+      *"--state all"*) if [ -n "${FAKE_TICKETS:-}" ]; then cat "$FAKE_TICKETS"; else echo '[]'; fi ;;
       *"number,body,labels,author,milestone"*)
         if [ -n "${FAKE_ISSUES_JSON:-}" ]; then cat "$FAKE_ISSUES_JSON"; else printf '[]\n'; fi ;;
       *) echo "fake gh: unexpected issue list: $*" >&2; exit 1 ;;
@@ -137,6 +138,7 @@ LP_MAIN=$(git -C "$LP/repo" rev-parse HEAD)
 echo remote-base >"$LP/repo/remote-base.txt"
 echo rules >"$LP/repo/AGENTS.md"
 mkdir -p "$LP/repo/tests/area"; echo old >"$LP/repo/tests/area/t_old.c"
+printf '%s\n' 'echo old' '[ "$a" -gt 0 ] || exit 1' '[ "$b" -gt 0 ] || exit 1' 'echo "FAIL: gone"' >"$LP/repo/tests/area/run.sh"
 git -C "$LP/repo" add remote-base.txt AGENTS.md tests
 git -C "$LP/repo" commit -q -m remote-base
 git -C "$LP/repo" update-ref refs/remotes/origin/main HEAD
@@ -251,6 +253,12 @@ constexpr unsigned kHeap = 0x14000000, kMask = 0x0FFF0FFF;
 // ASSUMPTION: the count is one; flips if a page says two (https://example.org/wiki/Listed).
 // 3dbrew "Other" (https://example.org/wiki/Other#part).
 C
+cat >runtime/y.cpp <<'C'
+  code = {c(20), rnd(256), int(round(x))};
+  // scale_of(240, rows) is round(k x); see card (074-a).
+constexpr unsigned kAgain = 0x14000000, kOther = 0x18010000;
+C
+printf '%s\n' 'echo new' '  [ "$b" -gt 0 ] || exit 1' >tests/area/run.sh
 mkdir -p docs/reference; echo "- <https://example.org/wiki/Listed> - sha256 0" >docs/reference/SOURCES.md
 echo "site 0x00123458" >docs/titles/t.md
 git add -A
@@ -258,11 +266,18 @@ S
 cat "$LP/session-pr" >>"$LP/session-hints"
 expect 0 "the loop runs a change with suspicious lines" \
   loop_run hints FAKE_READY="$(ready 37 'Hints')" FAKE_SESSION="$LP/session-hints"
+check "a call such as c(20) or round(x) is no leftover, a card in a comment beside one is" \
+  sh -c 'grep -q "imported project (2)" "$1" && ! grep -q "runtime/y.cpp:1:" "$1" && grep -q "runtime/y.cpp:2: " "$1"' \
+  _ "$(last_run 37)/2-review/prompt.txt"
+check "a guard taken out of a test is listed with its old line; one that only moved is not" \
+  sh -c 'grep -q "Checks removed from tests/ (2)" "$1" && grep -q "tests/area/run.sh:2: \[ .\$a. -gt 0 \]" "$1" &&
+    grep -q "tests/area/run.sh:4: echo .FAIL: gone" "$1" && ! grep -q "tests/area/run.sh:3: \[" "$1"' _ "$(last_run 37)/2-review/prompt.txt"
 check "the reviewer gets the address, the source and the leftover, with file and line" \
   sh -c 'grep -q "runtime/x.cpp:1: constexpr" "$1" && grep -q "runtime/x.cpp:2: // The names" "$1" &&
     grep -q "runtime/x.cpp:3: // As round" "$1" && grep -q "addresses of a game (1)" "$1"' _ "$(last_run 37)/2-review/prompt.txt"
-check "and the memory address, but no mask or small size" \
-  sh -c 'grep -q "runtime/x.cpp:5: constexpr" "$1" && grep -q "Memory addresses and sizes (1)" "$1"' \
+check "and each memory address once, with the count of its other lines, but no mask or small size" \
+  sh -c 'grep -q "runtime/x.cpp:5: \[0x14000000, 1 more\] constexpr" "$1" && grep -q "runtime/y.cpp:3: \[0x18010000\] constexpr" "$1" &&
+    grep -q "Memory addresses and sizes (2)" "$1"' \
   _ "$(last_run 37)/2-review/prompt.txt"
 
 check "and the assumption, and the page that is not listed, but not the one that is" \
@@ -332,6 +347,49 @@ echo 'echo red >red.txt; git add red.txt; git commit -qm Red; echo pr >"$OUT/out
 reviewed redfix 25 MERGE=1 FAKE_VERDICTS="fix pass" FAKE_REWORK="$LP/rework-red" FAKE_RED=Red
 check "a repair that is not green is not pushed; the tested commits before it are" \
   sh -c '[ "$(cat "$1/pushed")" = "Add the work" ] && ! grep -q "pr merge" "$1/gh"' _ "$LP/redfix"
+
+# What a ticket leaves for later. Open here: 60 and the import map 28; 61 is closed.
+for t in "60 OPEN" "61 CLOSED" "28 OPEN" "62 OPEN" "63 OPEN" "64 OPEN" "65 OPEN" "66 OPEN"; do
+  jq -n --argjson n "${t% *}" --arg s "${t#* }" '{number:$n,title:"Ticket \($n)",body:"",state:$s,author:{login:"owner"},labels:[],milestone:null}'
+done | jq -s . >"$LP/later.json"
+# leaves <case> <ticket> <text of later.md> <VAR=value...>
+leaves() {
+  printf '%s\n' "$3" >"$LP/later-$1"
+  { cat "$LP/session-pr"; echo 'cp "$IN/tickets.md" "$FAKE_LOG/in-tickets"'; echo "cp '$LP/later-$1' \"\$OUT/later.md\""; } >"$LP/session-$1"
+  c=$1 t=$2; shift 3
+  reviewed "$c" "$t" MERGE=1 FAKE_TICKETS="$LP/later.json" FAKE_SESSION="$LP/session-$c" "$@"
+}
+leaves later 62 "- #60: the pipeline part of g_x.cpp"
+check "a session gets the open tickets, without its own and the import map" \
+  sh -c '[ "$(tr "\n" , <"$1/in-tickets")" = "- #60 Ticket 60,- #63 Ticket 63,- #64 Ticket 64,- #65 Ticket 65,- #66 Ticket 66," ]' _ "$LP/later"
+check "what it leaves for later reaches the reviewer, the pull request and, after the merge, the later ticket" \
+  sh -c 'grep -q "^- #60: the pipeline part" "$1/2-review/prompt.txt" && grep -q "^## Left for later" "$2/public" && grep -q "pr merge" "$2/gh" &&
+    grep -q "issue comment 60 " "$2/gh" && grep -q "Left for this ticket by #62 (pull request #41)" "$2/public" &&
+    ! grep -q "driver finds no open ticket" "$1/2-review/prompt.txt"' _ "$R" "$LP/later"
+for bad in "#61: closed" "#28: the import map" "#64: itself" "#999: unknown" "something without a ticket"; do
+  rm -f "$LP/repo/runs/handed.txt"
+  leaves nolater 64 "- $bad"
+  check "'$bad' is named to the reviewer, and the driver does not merge it" \
+    sh -c 'grep -A2 "driver finds no open ticket" "$1/2-review/prompt.txt" | grep -q "^    - $3" && ! grep -q "pr merge\|issue comment" "$2/gh" &&
+      grep -q "no open ticket takes" "$2/public" && grep -q "issue edit 64 --add-label needs-human" "$2/gh"' _ "$R" "$LP/nolater" "$bad"
+done
+rm -f "$LP/repo/runs/handed.txt"
+leaves keeplater 65 "- #60: part A" FAKE_VERDICTS="fix pass pass"
+check "a repair without a list keeps the one there is" \
+  sh -c 'grep -q "^- #60: part A" "$1/3-rework/prompt.txt" && grep -q "issue comment 60 " "$2/gh"' _ "$R" "$LP/keeplater"
+rm -f "$LP/repo/runs/handed.txt"
+{ cat "$LP/rework"; echo ': >"$OUT/later.md"'; } >"$LP/rework-empty"
+leaves nonelater 66 "- #60: part A" FAKE_VERDICTS="fix pass pass" FAKE_REWORK="$LP/rework-empty"
+check "an empty list empties it" \
+  sh -c 'grep -q "Nothing, says the session" "$1/4-review/prompt.txt" && ! grep -q "issue comment" "$2/gh" && grep -q "pr merge" "$2/gh"' _ "$R" "$LP/nonelater"
+leaves leaklater 63 "- #60: $IMAGE_WORDS"
+check "a list with bytes of the image is not pushed" no_pr leaklater
+{ cat "$LP/session-pr"; echo "printf '%s\n' Text '' '- $IMAGE_WORDS' >\"\$OUT/body.md\""; } >"$LP/session-leaklist"
+reviewed leaklist 67 FAKE_SESSION="$LP/session-leaklist"
+check "nor is a text with them in a list" no_pr leaklist
+{ cat "$LP/session-pr"; echo "git commit -q --allow-empty -m Subject -m '- $IMAGE_WORDS'"; } >"$LP/session-leakmsg"
+reviewed leakmsg 68 FAKE_SESSION="$LP/session-leakmsg"
+check "nor a commit message" no_pr leakmsg
 
 # protect <case> <ticket> <shell text>: a session that also does <shell text> before its commit.
 protect() {
@@ -745,6 +803,34 @@ check "rewritten commits are not pushed" \
   sh -c '[ "$(git -C "$1" log -1 --format=%s "$(git -C "$1" branch --list "agent/141-*" --format="%(refname:short)")")" = "Work on 141" ]' _ "$MS/gh/origin.git"
 clash 15 FAKE_VERDICTS="fix pass pass" MAX_TICKETS=2
 check "a conflict the loop had no turn for is named in the report" grep -q "beim nächsten Start selbst" "$(report_of 15)"
+
+# Two tickets: the first leaves something for the second. Once the driver merges it, once the
+# maintainer does, and the last session says what is still missing.
+cat >"$MS/leave" <<'S'
+n=$(git branch --show-current | sed 's/agent\/\([0-9]*\)-.*/\1/')
+echo "$n" >"leave-$n.txt"; git add .; git commit -q -m "Work on $n"
+echo pr >"$OUT/outcome"; echo "Title $n" >"$OUT/title"; echo "Text of $n" >"$OUT/body.md"
+case "$n" in *1) echo "- #${n%1}2: the other half of t_x.cpp" >"$OUT/later.md" ;; esac
+S
+told() { state ".issues[] | select(.number == $1) | [.comments[] | select(.body | contains(\"the other half of t_x.cpp\"))] | length == $2"; }
+clash 16 FAKE_SESSION="$MS/leave" FAKE_LEFT="- die Hälfte von t_x.cpp (#161)"
+check "the later ticket is told once, before its session starts" told 162 1
+check "and its session reads it" \
+  sh -c 'grep -q "Left for this ticket by #161" "$1/1-work/prompt.txt" && grep -q "the other half of t_x.cpp" "$1/1-work/prompt.txt"' \
+  _ "$(ls -d "$MS/repo/runs/"*-162 | tail -n 1)"
+check "the last session gets the lists and the texts of the pull requests" \
+  sh -c 'grep -q "later.md" "$1" && grep -q "pr-text.md" "$1"' _ "$MS/log/clash16/in-retro"
+check "the report shows what it found missing, and warns before the merge" \
+  sh -c 'grep -q "^- die Hälfte von t_x.cpp (#161)" "$1" && grep -q "Vor dem Merge lesen" "$1"' _ "$(report_of 16)"
+check "a report without its answer says that nobody looked" \
+  sh -c 'grep -q "Das hat niemand geprüft" "$1" && ! grep -q "Vor dem Merge lesen" "$1"' _ "$(report_of 11)"
+clash 17 FAKE_SESSION="$MS/leave" FAKE_VERDICTS="human" MAX_TICKETS=1 FAKE_LEFT="Es fehlt nichts."
+check "before the merge the later ticket is not told" told 172 0
+FAKE_GH=$MS/gh "$MS/bin/gh" pr merge "$(jq '.prs[] | select(.head | startswith("agent/171")) | .number' "$MS/gh/state.json")" --squash
+expect 0 "the next start finds the maintainer's merge" mile clash17 17 FAKE_SESSION="$MS/leave" FAKE_LEFT="Es fehlt nichts."
+check "then it is told, once" told 172 1
+check "and the report says that nothing is missing" \
+  sh -c 'grep -q "Nichts, sagt die letzte Sitzung" "$1" && ! grep -q "Vor dem Merge lesen" "$1"' _ "$(report_of 17)"
 
 # plan-check.py on its own: each refusal.
 mkdir -p "$LP/p"

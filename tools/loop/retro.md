@@ -8,8 +8,9 @@ names the skill `writing-for-agents`, read that one's `SKILL.md`.
 
 You are in a sandbox, on a throwaway checkout. What you have:
 - `/in/report.md`: the outcome, the cost and the repairs of every ticket;
-- `/in/runs/<run>/`: for each run `summary.txt`, `review.md` with the
-  reviewers' words, `comment.md` with the reason of a ticket that stopped, and
+- `/in/runs/<run>/`: for each run `summary.txt`, `pr-text.md`, the text of its
+  pull request, `later.md`, what it left for another ticket, `review.md` with
+  the reviewers' words, `comment.md` with the reason of a ticket that stopped, and
   each session's `<n>-<kind>.events.jsonl.gz`;
 - the repository with `AGENTS.md`, `tools/loop/` and `docs/titles/msr.md`.
 
@@ -24,5 +25,14 @@ You are in a sandbox, on a throwaway checkout. What you have:
    tickets' numbers, what to change and in which file, and how one would see
    that it helped. Write fewer when fewer are clear, and say so when there is
    none.
+
+4. Find what is still left over. Take every line of every `later.md`, and
+   every place in a `pr-text.md` that says something comes later, stays out or
+   belongs to another ticket. Look in the checkout whether it is there now;
+   that a ticket is closed proves nothing. Write `/out/left.md`, in German:
+   for each thing that is missing one line
+   `- <what is missing, with file names> (#<ticket that left it>)`. When
+   nothing is missing, write one line that says so and begins with no `-`.
+   What a ticket kept out for good is not missing.
 
 State only what you found in these files.

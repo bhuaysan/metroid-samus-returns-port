@@ -33,3 +33,10 @@ Where one wants to ask somebody, start a subagent, use GitHub or go against
      `/out/body.md` what you tried or what you need.
    The files are in English and become public: no bytes from the game.
 
+   The list "What it leaves for later" below stays as it is unless you write
+   `/out/later.md`, the complete new list: one line
+   `- #<number>: <what is missing>` for each thing the ticket asks and the
+   work does not bring, with the open ticket from `/in/tickets.md` that has to
+   bring it. An empty file says that nothing is left. When no open ticket
+   fits, do it now, or end as `needs-human`.
+

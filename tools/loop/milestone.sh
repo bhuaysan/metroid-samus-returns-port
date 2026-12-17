@@ -93,6 +93,7 @@ enter_milestone() {
 # pull request, so a ticket that was opened again stays open.
 close_ticket() {
   if grep -qx "$2" "$RUNS/settled.txt" 2>/dev/null; then return 0; fi
+  hand_on "$1" "$2"
   gh issue close "$1" --comment "Merged into \`$mile_branch\` with #$2." >/dev/null || die "cannot close #$1"
   for l in in-progress needs-human; do gh issue edit "$1" --remove-label "$l" >/dev/null 2>&1 || true; done
   echo "$2" >>"$RUNS/settled.txt"
@@ -176,6 +177,7 @@ renew() {
     : >"$run/sessions.txt"
     write_ticket || die "cannot read ticket #$number"
     cp "$from/pr-title.txt" "$from/pr-text.md" "$run/"
+    [ ! -f "$from/later.md" ] || cp "$from/later.md" "$run/"
     sessions=0 verdicts="" verdict=none rounds=1 merged=no why="" label="" guarded="" hold=""
     entry=$(ls "$from"/*-review/entry.md 2>/dev/null | sort -V | tail -n 1)
     case "$(sed -n 's/^verdicts //p' "$from/summary.txt")" in
@@ -283,7 +285,7 @@ finish() {
     grep -qx "milestone $mile" "$one" || continue
     from=${one%/summary.txt}; to="$run/in/runs/${from##*/}"
     mkdir -p "$to"
-    for f in "$from"/summary.txt "$from"/review.md "$from"/comment.md "$from"/refused.log; do [ ! -f "$f" ] || cp "$f" "$to/"; done
+    for f in "$from"/summary.txt "$from"/pr-text.md "$from"/later.md "$from"/review.md "$from"/comment.md "$from"/refused.log; do [ ! -f "$f" ] || cp "$f" "$to/"; done
     for f in "$from"/*/events.jsonl.gz; do
       [ ! -f "$f" ] || { s=${f%/events.jsonl.gz}; cp "$f" "$to/${s##*/}.events.jsonl.gz"; }
     done
@@ -291,6 +293,8 @@ finish() {
   cp "$TEXTS/retro.md" "$run/prompt.txt"
   session retro "$SESSION_TIMEOUT" "$PI_ARGS"
   take retro.md 30000 >"$run/retro.md"
+  # Without the file nobody looked, and the report says so.
+  [ ! -f "$out/left.md" ] || take left.md 10000 >"$run/left.md"
   { printf 'finish %s\nmilestone %s\n' "$(git rev-parse --short "$tip")" "$mile"; usage_lines; } >"$run/summary.txt"
   rm -rf "${TREES:?}/$id"
 }
@@ -300,5 +304,5 @@ report() {
   mkdir -p "$RUNS/reports"
   report="$RUNS/reports/$started-milestone-$mile.md"
   python3 -I "$TEXTS/report.py" --runs "$RUNS" --milestone "$mile" --title "$mile_title" --base "$BASE" \
-    --goal "$goal" --ended "$ended" --pr "${mile_pr:-}" --retro "${run:-}/retro.md" --conflicts "$(conflict_list)" >"$report.new" && mv "$report.new" "$report"
+    --goal "$goal" --ended "$ended" --pr "${mile_pr:-}" --retro "${run:-}/retro.md" --left "${run:-}/left.md" --conflicts "$(conflict_list)" >"$report.new" && mv "$report.new" "$report"
 }

@@ -174,7 +174,9 @@ publishable() {
   last=$1; shift
   # The files of the reference commit are public: the same file again gives nothing away.
   if [ -n "$OKARINA" ]; then git -C "$OKARINA_REF" ls-tree -r "$OKARINA_COMMIT"; fi >"$here/public-files.txt"
-  { git log -p -m --full-index --no-ext-diff --no-textconv --format='%H%n%an%n%B' "$base..$last"; cat "$@"; } |
+  # publish-check.py passes a line that begins with `-`, as one the diff removes. In a message or a
+  # text that is a list, so those lines are indented.
+  { git log -p -m --full-index --no-ext-diff --no-textconv --format='%H%n%an%n%w(0,1,1)%B' "$base..$last"; cat "$@" | sed 's/^/ /'; } |
     python3 -I "$TEXTS/publish-check.py" "$IMPORT/code.elf" "$here/public-files.txt" >"$here/publish.log" 2>&1
 }
 
@@ -271,6 +273,40 @@ one_session() {
   say "$of: $sessions-$kind took $seconds s"
 }
 
+# later_check <file>: what a session leaves for later, one `- #<ticket>: <what>` per line. Prints
+# every line that no open ticket takes: one without a number, with a closed or unknown ticket, the
+# ticket itself or the import map, which covers nothing.
+later_check() {
+  [ -s "$1" ] || return 0
+  jq -r --argjson map "$MAP_TICKET" --arg own "$number" \
+    '.[] | select(.state == "OPEN" and .number != $map and (.number | tostring) != $own) | .number' "$RUNS/tickets.json" >"$1.open"
+  awk 'FILENAME == ARGV[1] { open[$1] = 1; next }
+    !/[^ \t]/ { next }
+    { n = $0; if (!sub(/^- #/, "", n) || n !~ /^[0-9]+: *[^ ]/) { print; next }
+      sub(/:.*/, "", n); if (!(n in open)) print }' "$1.open" "$1"
+}
+
+# hand_on <ticket> <pull request>: when that is merged, tell each ticket what was left for it: in a
+# comment of the owner, which its session is given. Once for each pull request and ticket.
+hand_on() {
+  left="$RUNS/later/$2"
+  [ -s "$left.md" ] || return 0
+  sed -n 's/^- #\([0-9]*\):.*/\1/p' "$left.md" | sort -un >"$left.to"
+  while read -r to; do
+    if grep -qx "$2 $to" "$RUNS/handed.txt" 2>/dev/null; then continue; fi
+    # One that was closed meanwhile takes nothing any more; the milestone's last session sees it.
+    if ! jq -e --argjson n "$to" 'any(.[]; .number == $n and .state == "OPEN")' "$RUNS/tickets.json" >/dev/null; then
+      say "ticket #$to is closed and cannot take what #$1 left for it"; continue
+    fi
+    { printf 'Left for this ticket by #%s (pull request #%s), and now part of it:\n\n' "$1" "$2"
+      sed -n "s/^- #$to: */- /p" "$left.md"; } >"$left.comment"
+    gh issue comment "$to" --body-file "$left.comment" >/dev/null </dev/null || die "cannot tell #$to what #$1 left for it"
+    echo "$2 $to" >>"$RUNS/handed.txt"
+    say "ticket #$to is told what #$1 left for it"
+  done <"$left.to"
+  rm -f "$left.to" "$left.comment"
+}
+
 # accept: take over the commits the last session left in $tree, if they may become public and are
 # green. Then $tested points at them, and title and text of the pull request are the session's.
 # Otherwise it returns 1, `why` says what is wrong and `label` whose turn it is; `red` is yes when
@@ -290,7 +326,10 @@ accept() {
 
   { take title 200 | head -n 1 | tr -d '\r\t' | grep . || printf '%s\n' "$title"; } >"$here/title.txt"
   take body.md 60000 >"$here/body.md"
-  if ! publishable "$new" "$here/title.txt" "$here/body.md"; then
+  # A repair that writes no later.md leaves the list as it was; an empty file empties it.
+  if [ -f "$out/later.md" ]; then take later.md 10000 | tr -d '\r' >"$here/later.md"
+  else cat "$run/later.md" >"$here/later.md" 2>/dev/null || true; fi
+  if ! publishable "$new" "$here/title.txt" "$here/body.md" "$here/later.md"; then
     label=needs-human
     why="The driver did not push: its check of what would become public stopped. The maintainer finds the reason in the run's publish.log."
     return 1
@@ -308,7 +347,7 @@ accept() {
   fi
   # Called where `set -e` does not act, so each step says so itself.
   git update-ref "$tested" "$new" && cp "$here/title.txt" "$run/pr-title.txt" &&
-    cp "$here/body.md" "$run/pr-text.md" || die "cannot keep the tested commits of $here"
+    cp "$here/body.md" "$run/pr-text.md" && cp "$here/later.md" "$run/later.md" || die "cannot keep the tested commits of $here"
 }
 
 # accept_or_repair: accept, and while the commits are not green and rounds are left, one repairing
@@ -318,7 +357,7 @@ accept_or_repair() {
     [ "$red" = yes ] && [ "$rounds" -lt "$MAX_REWORK" ] || return 1
     rounds=$((rounds + 1))
     log="$here/preflight.log"
-    cp "$here/title.txt" "$run/pr-title.txt"; cp "$here/body.md" "$run/pr-text.md"
+    cp "$here/title.txt" "$run/pr-title.txt"; cp "$here/body.md" "$run/pr-text.md"; cp "$here/later.md" "$run/later.md"
     new_tree "rework-$rounds" "$new"
     { cat "$TEXTS/rework.md"; ticket_and_text
       printf '\n# The last review\n\n1. The driver ran `sh tools/preflight.sh` on a fresh clone of these commits, without a network. It is not green. The end of its output:\n\n'
@@ -341,6 +380,13 @@ ticket_and_text() {
   cat "$run/ticket.md"
   printf '\n# The pull request\n\n%s\n\n' "$(cat "$run/pr-title.txt")"
   cat "$run/pr-text.md"
+  printf '\n# What it leaves for later\n\n'
+  if [ -s "$run/later.md" ]; then cat "$run/later.md"; else echo "Nothing, says the session."; fi
+  later_check "$run/later.md" >"$run/later-open.txt"
+  if [ -s "$run/later-open.txt" ]; then
+    printf '\nThe driver finds no open ticket that takes this:\n\n'
+    sed 's/^/    /' "$run/later-open.txt"
+  fi
 }
 
 # review: review $tested, and have it repaired while the verdict is `fix` and rounds are left.
@@ -429,7 +475,9 @@ protected() {
 publish() {
   sha=$(git rev-parse "$tested")
   guarded=$(protected)
+  homeless=$(later_check "$run/later.md")
   { printf 'Closes #%s\n\n' "$number"; cat "$run/pr-text.md"
+    if [ -s "$run/later.md" ]; then printf '\n\n## Left for later\n\n'; cat "$run/later.md"; fi
     printf '\n\n**Driver**\n- `sh tools/preflight.sh` passed on a fresh clone of `%s`, in the sandbox without a network.\n' \
       "$(git rev-parse --short "$sha")"; } >"$run/pr-body.md"
   if ! publishable "$base" "$run/review.md"; then
@@ -452,11 +500,16 @@ publish() {
     [ -n "$pr" ] || die "no open pull request for $branch after gh pr create"
   fi
 
+  # The merge may be the maintainer's, days later: what is left for later waits under the number.
+  mkdir -p "$RUNS/later"
+  cp "$run/later.md" "$RUNS/later/$pr.md"
+
   # Who merges. Every way that is not a clear yes leaves the merge to the maintainer.
   retried git fetch origin >>"$run/fetch.log" 2>&1 || die "git fetch origin failed, see $run/fetch.log"
   label=""
   if [ "$verdict" != pass ]; then label=needs-human note="The maintainer decides."
   elif [ -n "$guarded" ]; then label=needs-human note="The maintainer merges: protected files changed."
+  elif [ -n "$homeless" ]; then label=needs-human note="The maintainer merges: something is left for later that no open ticket takes."
   elif [ "$hold" = yes ]; then label=needs-human note="The maintainer merges: an earlier review asked for a decision."
   elif [ "$MERGE" != 1 ]; then note="The maintainer merges: the loop's merge switch is off."
   elif [ "$(git rev-parse "refs/remotes/$BASE")" != "$base" ]; then
@@ -481,7 +534,7 @@ publish() {
     try=$((try + 1)); sleep "${MERGE_WAIT:-10}"
   done
   merged=yes
-  [ -z "$mile" ] || close_ticket "$number" "$pr"
+  if [ -n "$mile" ]; then close_ticket "$number" "$pr"; else hand_on "$number" "$pr"; fi
 }
 
 # usage_lines: the sums over the run's sessions and one line for each.
@@ -506,7 +559,12 @@ record() {
 }
 
 # write_ticket: the ticket's text and the owner's comments; a comment by anyone else is left out.
+# The sessions also get the open tickets, /in/tickets.md: they have no GitHub to look in.
 write_ticket() {
+  mkdir -p "$run/in"
+  jq -r --argjson map "$MAP_TICKET" --arg own "$number" '
+    map(select(.state == "OPEN" and .number != $map and (.number | tostring) != $own)) | sort_by(.number) | .[]
+    | "- #\(.number) \(.title)" + (if .milestone.title then " (\(.milestone.title))" else "" end)' "$RUNS/tickets.json" >"$run/in/tickets.md"
   { printf '# Ticket #%s: %s\n\n' "$number" "$title"
     gh issue view "$number" --json body,comments |
       jq -r --arg owner "$OWNER" '.body, (.comments[]? | select(.author.login == $owner) | "\n## Comment\n\n" + .body)'
@@ -715,7 +773,8 @@ while :; do
   fi
   if [ "$DRY_RUN" = 0 ]; then
     retried git fetch --prune origin >"$RUNS/fetch.log" 2>&1 || die "git fetch origin failed, see $RUNS/fetch.log"
-    if [ -n "$mile" ]; then all_tickets; settle; fi
+    all_tickets || die "cannot read the tickets"
+    if [ -n "$mile" ]; then settle; fi
     MILE=$mile sh "$ROOT/tools/loop/release.sh" || die "release.sh failed"
   fi
   ticket=$(next_ticket)
