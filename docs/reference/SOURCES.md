@@ -56,3 +56,15 @@
 - <https://registry.khronos.org/OpenGL-Refpages/es3.0/html/glBlendColor.xhtml> — 2026-12-17 — sha256 c5e8417663e446723128191d74dbed668f6a49de81bc0e39cf6a0c3666ac2ed4
 - <https://www.3dbrew.org/wiki/Config_Savegame> — 2026-12-17 — sha256 ac67699e8904d3d2be665bc8b175a8db55160dd2b5ba88a6537b2b75f3c34d2c
 - <https://www.3dbrew.org/wiki/Nandrw/sys/SecureInfo_A> — 2026-12-17 — sha256 ff21bef05ff2e0206b8127b9bb085f9f57eacd7680dfefb1c7b3d9790bcec64b
+- <https://www.3dbrew.org/wiki/NS_and_APT_Services> — 2026-12-17 — sha256 24d67d53eaa2d21ec59d921c6469a8a798b5c359beb50ff2ec933ac9fdb8aefd
+- <https://www.3dbrew.org/wiki/APT:GetTargetPlatform> — 2026-12-17 — sha256 892cf493385e783517c6ff588293bedd26ef27c2d2314148d1c82d1cf3e4bbbd
+- <https://www.3dbrew.org/wiki/APT:SetScreenCapturePostPermission> — 2026-12-17 — sha256 86eb9232e150e35e882cb4899226a1b7205e7228a61b39bb8b27b30308a677f8
+- <https://www.3dbrew.org/wiki/APT:SetApplicationCpuTimeLimit> — 2026-12-17 — sha256 502c78c36353d218965bc439eebca0cd60c908020447eb1f873167a1f7d1fd29
+- <https://www.3dbrew.org/wiki/APT:GetApplicationCpuTimeLimit> — 2026-12-17 — sha256 ff2465b1972bd08dde431f8c9f3f760b3446681798b3cdbc20e317a4b9e0d62f
+- <https://www.3dbrew.org/wiki/APT:GetLockHandle> — 2026-12-17 — sha256 e2b6946a0f45f8f5f87de2b03935f6355b5243a18095fd3ec3df50246deb2141
+- <https://www.3dbrew.org/wiki/APT:Initialize> — 2026-12-17 — sha256 115e07d0cbe1e4be0620a9a1c8450ef3ddfdf384635f34bcd7421d5e0ec7094c
+- <https://www.3dbrew.org/wiki/APT:Enable> — 2026-12-17 — sha256 c9a32b2beadba9686e787f4b4192690a4d317a0bb2cb3c3a6f01d4a10534c864
+- <https://www.3dbrew.org/wiki/APT:NotifyToWait> — 2026-12-17 — sha256 53130bd66a7beb59692c8efaa9d98848f161f37b0aa85c6b42a5f3c37805d213
+- <https://www.3dbrew.org/wiki/APT:ReceiveParameter> — 2026-12-17 — sha256 e0a92b96aa5a06c31a52ad0193d5f3cb571da136af0f6eb8e5cd66df9b255615
+- <https://www.3dbrew.org/wiki/APT:GlanceParameter> — 2026-12-17 — sha256 edfa8adcf7ddd12399880cb89b19f8ecf5d49a18deb7cf61161d0d44b0699f93
+- <https://www.3dbrew.org/wiki/APT:AppletUtility> — 2026-12-17 — sha256 795c8e8556f115dd2bfcf5a2d22b410d39852751c90a7d0b01fef296178890f6
