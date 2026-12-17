@@ -3,7 +3,7 @@
 # one session of two passed a change with title addresses in general code (measured on #35).
 #
 # Usage: sh tools/loop/review-hints.sh <base commit> <commit>
-# Prints four lists in Markdown, each line as `file:line: text`. A line here is a question, not a
+# Prints six lists in Markdown, each line as `file:line: text`. A line here is a question, not a
 # fault. A list is cut after MAX_HINTS lines (80) and says so.
 set -eu
 
@@ -41,11 +41,25 @@ grep -iE 'ocarina|oot3d|zelda|hyrule|\b(oot|usa|jpn)\b|\b(ledger|card|round|road
 grep -E '^(runtime|app|tests|tools)/' "$tmp/added" |
   grep -E '0x(0[4-9A-Fa-f]|[123][0-9A-Fa-f])[0-9A-Fa-f]{3}000u?l*([^0-9A-Fa-f]|$)' >"$tmp/memory" || true
 
+# An assumption is a claim about the code beside it and about what nobody knows. #51 waited for the
+# maintainer because the first was wrong.
+grep -E 'ASSUMPTION' "$tmp/added" >"$tmp/assumptions" || true
+
+# Named pages that the change's SOURCES.md does not list.
+git show "$2:docs/reference/SOURCES.md" 2>/dev/null | grep -oE '<https://[^>]+>' | tr -d '<>' >"$tmp/listed" || true
+{ grep -vE '^docs/reference/' "$tmp/added" || true; } | { grep -oE '^[^ ]+: |https://[^] )>"`,;]+' || true; } | awk '
+  /^https:/ { sub(/[.:]+$/, ""); sub(/#.*/, ""); print at " " $0; next } { at = $1 }' |
+  while read -r at page; do grep -qxF -- "$page" "$tmp/listed" || echo "$at $page"; done >"$tmp/unlisted"
+
 list "Numbers that may be addresses of a game" \
   "Is it an address in a game's image? Then it belongs in the title row or in docs/titles/, not here." "$tmp/addresses"
 list "Claims with a source" \
   "Is the named page listed in docs/reference/SOURCES.md, and does it say this? Was the measurement made in this repository?" "$tmp/sources"
 list "Possible leftovers of the imported project" \
   "Does the line still point to a game, a card, a round or a note that does not exist here?" "$tmp/leftovers"
+list "New assumptions" \
+  "Read the whole comment. Does the code beside it do what it says? Does a saved page, docs/titles/msr.md or the game's image answer it already? Then it is a fact with a source, or it is wrong." "$tmp/assumptions"
+list "Pages that SOURCES.md does not list" \
+  "Save the page with tools/fetch-reference.sh and compare the claim with it, or take the claim out. An address that is no source may stay." "$tmp/unlisted"
 list "Memory addresses and sizes" \
   "Does it hold for every title? Read the page it comes from for a condition, such as a kernel version, and check it against docs/titles/msr.md." "$tmp/memory"

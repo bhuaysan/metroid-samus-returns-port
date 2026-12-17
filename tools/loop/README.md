@@ -28,7 +28,7 @@ folder there with its prompt, its `/out` files and `events.jsonl.gz`.
 | `publish-check.py` | refuses text with bytes of the game image before anything becomes public, and binary files that the public reference commit does not have |
 | `prompt.md` | what a working session is told; the ticket follows it |
 | `review.md` | what the reviewer is told; the ticket and the pull request's text follow it |
-| `review-hints.sh` | lists the lines of a change a reviewer must settle: possible addresses, claims with a source, leftovers |
+| `review-hints.sh` | lists the lines of a change a reviewer must settle: possible addresses, claims with a source, assumptions, pages that are not listed, leftovers |
 | `rework.md` | what a repairing session is told; the same and the last review follow it |
 | `release.sh` | gives `ready` to unlabelled open tickets whose `Blocked by` tickets are all closed |
 | `plan.md` | what the planner is told; the files it reads lie in `/in` |
@@ -64,7 +64,9 @@ and the thinking level are the defaults of your Pi configuration.
 A session commits and writes `outcome`, `title` and `body.md` to `/out`.
 The driver takes the commits as a bundle, checks them against the game image,
 runs `preflight` on a fresh clone in the sandbox without a network, and only
-then pushes. It never runs git or a script in the session's clone on the host.
+then pushes. A session runs `preflight.sh --since origin/main`, the areas it
+touched: the full stage in each of 16 sessions of the first milestone took a
+quarter of their time. It never runs git or a script in the session's clone on the host.
 Tickets and comments count only when the repository's owner wrote them.
 
 What this does not cover: the sandbox shares the kernel with the host;
@@ -93,10 +95,17 @@ expression (`grep -E`). A milestone without such a line does not start.
    keeps its own branch and pull request, to the milestone's branch. What
    passes the review is merged there and the ticket is closed; `main` is never
    touched.
-3. While the goal is not reached, the planner writes tickets into the
+3. When no ticket is ready, it looks at the pull requests that wait for the
+   maintainer. One that no longer merges, because others were merged since,
+   gets a session that merges the milestone's branch into it and repairs what
+   the last review left. The result is tested and reviewed like any work, and
+   merged when it passes; the maintainer still merges it when a review asked
+   for a decision or a protected file changed. Each state of the two branches
+   is tried once (`runs/renewed.txt`).
+4. While the goal is not reached, the planner writes tickets into the
    milestone: when no ticket is about the line that ends the game, and when no
    ticket is ready and none waits for the maintainer.
-4. When it is complete, the driver tests the branch as a whole, opens one pull
+5. When it is complete, the driver tests the branch as a whole, opens one pull
    request to `main`, lets a last session look back, and ends. The maintainer
    merges with a merge commit; the next start closes the milestone and takes
    the next one.
@@ -108,7 +117,7 @@ into the milestone's branch closes its ticket, and a ticket a dead driver left
 `in-progress` is given back.
 
 Every end writes `runs/reports/<time>-milestone-<number>.md`: what is done,
-what it cost, how far the game got, what waits for the maintainer and why. It
+what it cost, how far the game got, what waits for the maintainer and why, and which of it conflicts. It
 stays on this machine. There is no limit on cost and no timer.
 
 Measured on 2026-12-17 with real sessions and a stand-in for GitHub:
@@ -119,6 +128,11 @@ Measured on 2026-12-17 with real sessions and a stand-in for GitHub:
 - A kernel milestone without a ticket, stopped after one: the planner wrote
   three tickets into it (270 seconds, 0.21 USD) and the first was done, passed
   twice and merged (0.47 USD).
+
+- The state of #51 as it waited, in conflict and with one false comment: one
+  session merged and repaired it, two reviews passed it, it was merged, and
+  the milestone reached its goal. 8 minutes of sessions, 0.23 USD. No session
+  ran the full preflight.
 
 Milestones are worked in order. A closed ticket counts as done for its own
 milestone; its code reaches another one only through `main`.
@@ -151,7 +165,7 @@ milestone's branch and its description have.
    Before that, commits that are not green get a repairing session with the
    end of the driver's log; it counts as one of the repairs below.
 3. `fix` starts a repairing session; its commits pass the same checks and are
-   reviewed again. After `MAX_REWORK` repairs (2) the maintainer decides.
+   reviewed again. After `MAX_REWORK` repairs (3) the maintainer decides.
 4. The driver pushes the last tested commits, opens the pull request and posts
    every review on it.
 
@@ -163,7 +177,7 @@ as `human`.
 
 Protected paths are the rules (`AGENTS.md` and its like), `ALLOWED-HOSTS`,
 `tools/loop/`, the gate scripts with `tests/run.sh`, `tests/lib.sh` and
-`tests/tools/`, and every deleted test file. A ticket that adds a test area
+`tests/tools/` and `tests/loop/`, and every deleted test file. A ticket that adds a test area
 changes the gate, so it always waits for the maintainer.
 
 Measured on 2026-12-16, with a stand-in for GitHub:

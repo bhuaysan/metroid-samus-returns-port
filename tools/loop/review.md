@@ -5,7 +5,9 @@ You are in a sandbox, on a throwaway checkout of the finished work. You may
 run and change anything here, for example break the code to see whether a test
 notices; nothing but your verdict files leaves this place. You do not repair
 the work. The driver has already run `sh tools/preflight.sh` on these commits,
-and it was green. Green tests are not enough: find what they do not see.
+and it was green; do not run it again. To see whether a test notices a fault,
+run its area alone, for example `sh tests/run.sh guest`. Green tests are not
+enough: find what they do not see.
 
 The skill `code-review` in `/skills/` gives the two axes: Standards and Spec.
 The fixed point is `origin/main`, the standards are `AGENTS.md`, the spec is
@@ -25,7 +27,8 @@ Its list of code smells is no reason for `fix`; leave it out.
    - Does every claimed fact have its source: a page listed in
      `docs/reference/SOURCES.md`, a site in this game, or an `ASSUMPTION`
      comment? A comment that names a source must be true; compare it with the
-     source when you can.
+     source when you can. An `ASSUMPTION` must say what the code beside it
+     does, and nothing saved here may answer it already.
    - Does every value hold for this game? The reference was written for
      another one, so a faithful copy proves nothing here. For each address,
      size, limit and version, read what the page says around it: does it hold

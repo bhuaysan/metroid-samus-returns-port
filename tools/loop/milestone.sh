@@ -114,8 +114,7 @@ settle() {
 # take_back: nothing else runs, so a ticket in progress was left by a driver that died. With an open
 # pull request it is the maintainer's turn, without one it starts again.
 take_back() {
-  gh pr list --state open --base "$mile_branch" --limit 1000 --json headRefName >"$RUNS/open-prs.json" ||
-    die "cannot read the open pull requests"
+  open_prs || die "cannot read the open pull requests"
   for n in $(mile_tickets 'any(.labels[]; .name == "in-progress")'); do
     l=ready
     if jq -e --arg n "$n" 'any(.[]; .headRefName | startswith("agent/" + $n + "-"))' "$RUNS/open-prs.json" >/dev/null; then l=needs-human; fi
@@ -128,6 +127,108 @@ take_back() {
 mile_tickets() {
   jq -r --argjson m "$mile" \
     ".[] | select(.state == \"OPEN\" and .milestone.number == \$m) | select($1) | .number" "$RUNS/tickets.json"
+}
+
+# open_prs: the open pull requests into the milestone's branch, in runs/open-prs.json: the owner's,
+# from branches of this repository only.
+open_prs() {
+  gh pr list --state open --base "$mile_branch" --limit 1000 --json number,headRefName,author,isCrossRepository \
+    >"$RUNS/open-prs.json.raw" &&
+    jq --arg owner "$OWNER" 'map(select(.author.login == $owner and (.isCrossRepository | not)))' \
+      "$RUNS/open-prs.json.raw" >"$RUNS/open-prs.json" && rm "$RUNS/open-prs.json.raw"
+}
+
+# conflicts <commit> <commit>: the files in which the two do not merge, one per line.
+conflicts() {
+  merging=0
+  git merge-tree --write-tree --name-only --no-messages "$1" "$2" >"$RUNS/merge-tree.txt" 2>/dev/null || merging=$?
+  if [ "$merging" -eq 1 ]; then sed 1d "$RUNS/merge-tree.txt"; fi
+}
+
+# renew: one pull request that waits for the maintainer and no longer merges, because others were
+# merged since (#51 beside #52 and #53). A session merges the milestone's branch into it and
+# repairs what the last review left; the result is tested and reviewed like any work. Once for each
+# state of the two branches. Returns 1 when there is no such pull request.
+# The maintainer still merges it when a review asked for a decision or a protected file changed.
+renew() {
+  open_prs || die "cannot read the open pull requests"
+  [ -f "$RUNS/renewed.txt" ] || : >"$RUNS/renewed.txt"
+  base=$(git rev-parse "refs/remotes/$BASE")
+  for number in $(mile_tickets 'any(.labels[]; .name == "needs-human")'); do
+    one=$(jq -r --arg n "$number" 'map(select(.headRefName | startswith("agent/" + $n + "-"))) | sort_by(.number)
+      | last // empty | "\(.number) \(.headRefName)"' "$RUNS/open-prs.json")
+    [ -n "$one" ] || continue
+    pr=${one%% *} branch=${one#* }
+    tip=$(git rev-parse -q --verify "refs/remotes/origin/$branch") || continue
+    files=$(conflicts "$base" "$tip")
+    [ -n "$files" ] && ! grep -qx "$pr $tip $base" "$RUNS/renewed.txt" || continue
+    # The last run that reviewed it has its text and the open points.
+    from=""
+    for one in "$RUNS"/*-"$number"/summary.txt; do
+      if grep -qx "outcome pr #$pr" "$one" 2>/dev/null && ! grep -qx "verdicts none" "$one"; then from=${one%/summary.txt}; fi
+    done
+    [ -n "$from" ] && [ -f "$from/pr-title.txt" ] && [ -f "$from/pr-text.md" ] || continue
+
+    title=$(jq -r --argjson n "$number" '.[] | select(.number == $n) | .title' "$RUNS/tickets.json")
+    start_run "$number"
+    mkdir -p "$run" "$TREES/$id"
+    say "pull request #$pr of ticket #$number no longer merges into $mile_branch; clones $TREES/$id, log $run"
+    : >"$run/sessions.txt"
+    write_ticket || die "cannot read ticket #$number"
+    cp "$from/pr-title.txt" "$from/pr-text.md" "$run/"
+    sessions=0 verdicts="" verdict=none rounds=1 merged=no why="" label="" guarded="" hold=""
+    entry=$(ls "$from"/*-review/entry.md 2>/dev/null | sort -V | tail -n 1)
+    case "$(sed -n 's/^verdicts //p' "$from/summary.txt")" in
+      *fix) [ -z "$entry" ] || cp "$entry" "$run/faults.md" ;;
+      *pass) ;;
+      *) hold=yes ;;
+    esac
+    # A review the driver kept back counts as human, whatever its verdict was.
+    if grep -qx "hold yes" "$from/summary.txt" ||
+       { grep -qx "verdict human" "$from/summary.txt" && grep -qx "verdicts .*pass" "$from/summary.txt"; }; then hold=yes; fi
+
+    new_tree rework-1 "refs/remotes/origin/$branch"
+    { cat "$TEXTS/rework.md"; ticket_and_text
+      printf '\n# The last review\n\nThe driver: `origin/main` moved on, and this branch no longer merges with it. Run `git merge origin/main`, keep the work of both sides, and commit the merge. Do not rebase: the commits of this branch are public. `git log -p HEAD..origin/main` shows what came in since. The files in conflict:\n\n'
+      printf '%s\n' "$files" | sed 's/^/- `/; s/$/`/'
+      if [ -s "$run/faults.md" ]; then printf '\nRepair the points of this review too:\n\n'; cat "$run/faults.md"; fi; } >"$run/prompt.txt"
+    session rework "$SESSION_TIMEOUT" "$PI_ARGS"
+    outcome="pr #$pr"
+    echo "$pr $tip $base" >>"$RUNS/renewed.txt"
+    if [ "$(word outcome)" = pr ] && accept_or_repair && builds_on "$tip" "$base"; then
+      review
+      if builds_on "$tip" "$base"; then
+        publish
+        record; clean_up
+        return 0
+      fi
+    fi
+    verdicts="" verdict=none
+    echo "This pull request conflicts with \`$mile_branch\`. A session tried to merge that branch into it and left no tested result. The maintainer decides." >"$run/comment.md"
+    gh pr comment "$pr" --body-file "$run/comment.md" >/dev/null || die "gh pr comment failed"
+    record
+    return 0
+  done
+  return 1
+}
+
+# builds_on <commit...>: whether $tested has them all in its history. A branch that is already
+# pushed must not be rewritten, and a conflict is only gone when the other side is in.
+builds_on() {
+  for one in "$@"; do git merge-base --is-ancestor "$one" "$tested" || return 1; done
+}
+
+# conflict_list: for the report: the waiting pull requests that do not merge, as
+# "<number>:<tried or next>", with commas between.
+conflict_list() {
+  # The last merge of this run is not here yet.
+  git fetch --prune origin >/dev/null 2>&1 && open_prs 2>/dev/null || return 0
+  base=$(git rev-parse -q --verify "refs/remotes/$BASE") || return 0
+  jq -r '.[] | "\(.number) \(.headRefName)"' "$RUNS/open-prs.json" | while read -r n head; do
+    tip=$(git rev-parse -q --verify "refs/remotes/origin/$head") || continue
+    [ -n "$(conflicts "$base" "$tip")" ] || continue
+    if grep -qx "$n $tip $base" "$RUNS/renewed.txt" 2>/dev/null; then echo "$n:tried"; else echo "$n:next"; fi
+  done | paste -sd , -
 }
 
 # goal_reached: whether the game got as far as the milestone asks.
@@ -199,5 +300,5 @@ report() {
   mkdir -p "$RUNS/reports"
   report="$RUNS/reports/$started-milestone-$mile.md"
   python3 -I "$TEXTS/report.py" --runs "$RUNS" --milestone "$mile" --title "$mile_title" --base "$BASE" \
-    --goal "$goal" --ended "$ended" --pr "${mile_pr:-}" --retro "${run:-}/retro.md" >"$report.new" && mv "$report.new" "$report"
+    --goal "$goal" --ended "$ended" --pr "${mile_pr:-}" --retro "${run:-}/retro.md" --conflicts "$(conflict_list)" >"$report.new" && mv "$report.new" "$report"
 }

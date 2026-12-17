@@ -3,6 +3,7 @@
 
 Usage: python3 -I report.py --runs <runs/> --milestone <number> --title <name> --base <branch>
        --goal <goal> --ended <complete, or why it stopped> [--pr <number>] [--retro <file>]
+       [--conflicts <pull request>:<tried or next>,...]
 
 It reads runs/*/summary.txt, runs/tickets.json and runs/frontier.tsv and adds nothing of its own:
 no model writes it. The report stays on this machine.
@@ -58,6 +59,7 @@ def main():
         p.add_argument("--" + name, required=True)
     p.add_argument("--pr", default="")
     p.add_argument("--retro", default="")
+    p.add_argument("--conflicts", default="")
     a = p.parse_args()
 
     runs = summaries(a.runs, a.milestone)
@@ -70,6 +72,7 @@ def main():
         if "ticket" in r:
             work.setdefault(int(r["ticket"]), []).append(r)
     complete = a.ended == "complete"
+    conflicts = dict(c.split(":") for c in a.conflicts.split(",") if c)
     cost = sum(float(r.get("cost", 0)) for r in runs)
     seconds = sum(int(r.get("seconds", 0)) for r in runs)
     out = [f"# Meilenstein {a.milestone}: {a.title}: {'fertig' if complete else 'angehalten'}", ""]
@@ -97,12 +100,21 @@ def main():
         out += ["## Wartet auf dich", ""]
         for t in waiting:
             labels = {label["name"] for label in t["labels"]}
-            last = (work.get(t["number"]) or [{}])[-1]
+            tries = work.get(t["number"]) or [{}]
+            # A try to resolve a conflict that came to nothing has no verdict; the one before counts.
+            last = ([r for r in tries if r.get("verdicts", "none") != "none"] or tries)[-1]
             out.append(f"- **#{t['number']} {t['title']}** ({'braucht dich' if 'needs-human' in labels else 'gescheitert'})")
             if last.get("outcome", "").startswith("pr #"):
                 out.append(f"  - Pull-Request {last['outcome'][3:]} ist offen, Urteil der Prüfer: {last.get('verdicts')},"
                            f" geschützte Dateien geändert: {'ja' if last.get('protected') == 'yes' else 'nein'}.")
-                out.append("  - In Ordnung: den Pull-Request mergen. Nicht in Ordnung: ihn schließen und dem Ticket das Label `ready` geben.")
+                stuck = conflicts.get(last["outcome"][4:])
+                if stuck:
+                    out.append("  - Er hat einen Konflikt und lässt sich so nicht mergen. " + (
+                        "Die Schleife hat versucht, ihn zu lösen, und es nicht geschafft." if stuck == "tried"
+                        else "Die Schleife löst ihn beim nächsten Start selbst, sobald kein Ticket mehr bereit ist."))
+                if stuck != "next":
+                    out.append(f"  - In Ordnung: den Pull-Request {'ohne Konflikt machen und ' if stuck else ''}mergen."
+                               " Nicht in Ordnung: ihn schließen und dem Ticket das Label `ready` geben.")
             else:
                 reason = first_lines(read(os.path.join(last["dir"], "comment.md"))) if last else ""
                 if reason:

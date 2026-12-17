@@ -6,6 +6,9 @@
 #                                  the staged change touches (tools/test-areas.sh).
 #                                  FAST_PATHS=<file> reads the changed paths from that file
 #                                  instead of the index.
+#   sh tools/preflight.sh --since <commit>
+#                                  the fast stage for a branch: the areas of everything that
+#                                  changed since it left that commit, committed or staged.
 #
 # tools/install-hooks.sh wires both stages into git.
 #
@@ -17,10 +20,15 @@ set -u
 cd "$(dirname "$0")/.."
 
 MODE=full
+from=""  # the commit --since starts from
 case "${1:-}" in
   --fast) MODE=fast ;;
+  --since)
+    MODE=fast
+    from=$(git merge-base "${2:-}" HEAD 2>/dev/null) ||
+      { echo "preflight: --since needs a commit of this history, not '${2:-}'"; exit 2; } ;;
   "") ;;
-  *) echo "usage: sh tools/preflight.sh [--fast]"; exit 2 ;;
+  *) echo "usage: sh tools/preflight.sh [--fast | --since <commit>]"; exit 2 ;;
 esac
 
 BUILD=${BUILD:-build}
@@ -96,7 +104,8 @@ if [ "$MODE" = fast ]; then
   if [ -n "${FAST_PATHS:-}" ]; then
     areas=$(sh tools/test-areas.sh <"$FAST_PATHS")
   else
-    areas=$(git diff --cached --name-only --no-renames | sh tools/test-areas.sh)
+    # shellcheck disable=SC2086
+    areas=$(git diff --cached --name-only --no-renames ${from:-} | sh tools/test-areas.sh)
   fi
   # shellcheck disable=SC2086
   gate "fixture tests, areas: $areas" "TESTS: PASS" sh tests/run.sh $areas

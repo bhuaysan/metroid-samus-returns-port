@@ -16,19 +16,23 @@ Where one wants to ask somebody, start a subagent, use GitHub or go against
 2. Read the ticket below. Read only the files and the one chapter it names,
    and `docs/titles/msr.md`: what is known of this game. Imported code was
    written for another one. Where a page ties a value to a condition, such as
-   a kernel version, check the condition against that file.
+   a kernel version, check the condition against that file. The ticket's
+   facts are claims too: what it says of a page must stand on that page.
 3. Do the work on the current branch, in small commits. Only what is
    committed counts. Use the skill `tdd` for behaviour you write or change;
    the places to test at are agreed: the ticket's Tests section names them.
    Imported code brings its tests along. When a check stays red after your
    first repair, use the skill `diagnosing-bugs` instead of a second guess.
-4. Run the checks the ticket names, then `sh tools/preflight.sh`. A result
-   counts only when its command printed it in this session.
+4. Run the checks the ticket names, then, with everything committed,
+   `sh tools/preflight.sh --since origin/main`: the build, the guard and the
+   test areas you touched. The full stage is the driver's, after you. A
+   result counts only when its command printed it in this session.
 5. A reviewer reads your commits next. Do its work first: answer step 4 of
    `tools/loop/review.md` for your own change, and settle every line that
-   `sh tools/loop/review-hints.sh origin/main HEAD` prints. Imported comments
-   are the usual fault: a page that is not in `docs/reference/SOURCES.md`, a
-   note that does not exist here, half of a reference that was cut.
+   `sh tools/loop/review-hints.sh origin/main HEAD` prints. Comments are the
+   usual fault: a page that is not in `docs/reference/SOURCES.md`, a note that
+   does not exist here, half of a reference that was cut, a page named for
+   more than it says, an `ASSUMPTION` that the code beside it does not follow.
 6. End in exactly one of three ways, with files in `/out`:
    - the work is done, checked and committed: `/out/outcome` holds `pr`,
      `/out/title` the title of the pull request, `/out/body.md` its text in

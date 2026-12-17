@@ -21,7 +21,7 @@ MOST = 3
 SECTIONS = ("Source", "What comes", "What stays out", "Done when")
 COMMAND = re.compile(r"`[^`\n]*\b(sh tests/run\.sh|sh tools/|cmake |python3 tools/)[^`\n]*`")
 GUARDED = re.compile(r"AGENTS\.md|CLAUDE\.md|ALLOWED-HOSTS|tools/loop/|tools/(preflight|guard-repo|install-hooks|"
-                     r"fetch-reference)\.sh|tests/lib\.sh|tests/tools/")
+                     r"fetch-reference)\.sh|tests/lib\.sh|tests/(?:tools|loop)/")
 
 
 def plain(title):
