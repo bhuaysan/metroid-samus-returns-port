@@ -129,6 +129,11 @@ Measured on 2026-12-17 with real sessions and a stand-in for GitHub:
   three tickets into it (270 seconds, 0.21 USD) and the first was done, passed
   twice and merged (0.47 USD).
 
+- The state of #51 as it waited, in conflict and with one false comment: one
+  session merged and repaired it, two reviews passed it, it was merged, and
+  the milestone reached its goal. 8 minutes of sessions, 0.23 USD. No session
+  ran the full preflight.
+
 Milestones are worked in order. A closed ticket counts as done for its own
 milestone; its code reaches another one only through `main`.
 
