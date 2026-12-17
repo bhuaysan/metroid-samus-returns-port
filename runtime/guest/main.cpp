@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "../hle/ipc.h"
 #include "../hle/state.h"
 #include "guest.h"
 #include "title.h"
@@ -83,6 +84,8 @@ int main(int argc, char** argv) {
   if (title != nullptr) fprintf(stderr, "guest: title %s\n", title->name);
   else fprintf(stderr, "guest: title none: image 0x%016llx is not a known title (runtime/guest/title.cpp)\n",
                (unsigned long long)image_hash);
+  cfg_title_set(title != nullptr, image_hash, title ? title->cfg_region : 0,
+                title ? title_language(*title, nullptr) : 0);
   Title test_title{};
   const char* const test_ranges = getenv("GUEST_TEST_THUMB_RANGES");
   if (test_ranges != nullptr) {
