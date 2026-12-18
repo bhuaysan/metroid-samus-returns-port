@@ -126,7 +126,7 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
       >"$FIX/guest-bad-stop-at.txt" 2>&1; g_bad_stop_at=$?
     sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" \
       --stop-at-frame 4 --stop-at-frame 5 >"$FIX/guest-dup-stop-at.txt" 2>&1; g_dup_stop_at=$?
-    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --frames 10 \
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --frames 999999999 \
       >"$FIX/guest-frames-smoke.txt" 2>&1; g_frames_smoke=$?
     set -e
     if [ "$g_dup_frames" -eq 2 ] &&
@@ -154,7 +154,7 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     fi
     if [ "$g_frames_smoke" -eq 0 ] &&
        grep -q '^guest: EXIT ExitProcess$' "$FIX/guest-frames-smoke.txt" &&
-       ! grep -q 'FAIL\|STOP' "$FIX/guest-frames-smoke.txt"; then
+       ! grep -q 'FAIL\|STOP\|^guest: END' "$FIX/guest-frames-smoke.txt"; then
       echo "ok:   guest still exits 0 by ExitProcess when --frames is given"
     else
       echo "FAIL: guest with --frames did not exit by ExitProcess (exit $g_frames_smoke):"
