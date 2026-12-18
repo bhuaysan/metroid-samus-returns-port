@@ -59,9 +59,11 @@ constexpr uint32_t kRawToDpsBits = 0x3F800000u;
 // A line of anchor k (from 1) counts its frame from the frame at which anchor k was seen; a line
 // of anchor 0 counts from frame 0. touch_xy and touch_down are the touch screen's (" TOUCH <x>
 // <y>"), 0 when the line has none. A line without GYRO turns nothing (0 on each axis), and a line
-// without GRAV gives no gravity (all three words 0).
+// without GRAV gives no gravity (all three words 0). A HOME or SLEEP line leaves the buttons,
+// circle pad, touch, turn and gravity as the line before left them; event is its APT notification
+// (1 HOME_BUTTON_1, 3 SLEEP_QUERY), 0 for a line of buttons.
 struct ScriptLine {
-  uint32_t frame, pad, cpad, anchor, touch_xy, touch_down;
+  uint32_t frame, pad, cpad, anchor, touch_xy, touch_down, event;
   int32_t gyro[3];
   int32_t grav[3];
 };
@@ -184,10 +186,16 @@ bool script_gravity(const char** p, const char* end, int32_t* v) {
 // (boundary.h, "Motion"); a line without it gives none. Then, optionally, " TOUCH <x> <y>": the
 // bottom screen touched at pixel (x, y), x 0-319 and y 0-239 with (0, 0) at its top left; a line
 // without it leaves the screen untouched. Or " TOUCH up": untouched, as a line without it, but
-// the script then writes the touch section (*touch_part).
+// the script then writes the touch section (*touch_part). Or the line is "<frame> HOME" or
+// "<frame> SLEEP", nothing after it: the system's notification for the application in *event
+// (NS and APT Services, "Notification", https://www.3dbrew.org/wiki/NS_and_APT_Services),
+// queued with APT at that frame (apt_notify). HOME is NOTIFICATION_HOME_BUTTON_1 (1) and SLEEP
+// is NOTIFICATION_SLEEP_QUERY (3). ASSUMPTION: a single press of HOME is notified as
+// HOME_BUTTON_1; flips if the system is seen to send 2 for it. ASSUMPTION: closing the shell
+// starts with SLEEP_QUERY; flips if the system is seen to send another notification first.
 bool script_line(const char* p, const char* end, uint32_t* frame, uint32_t* pad, uint32_t* cpad,
                  int32_t* gyro, int32_t* grav, uint32_t* touch_xy, uint32_t* touch_down,
-                 bool* touch_part) {
+                 uint32_t* event, bool* touch_part) {
   uint32_t n = 0, digits = 0;
   for (; p < end && *p >= '0' && *p <= '9' && digits < 10; ++p, ++digits)
     n = n * 10 + uint32_t(*p - '0');
@@ -198,8 +206,11 @@ bool script_line(const char* p, const char* end, uint32_t* frame, uint32_t* pad,
   gyro[0] = gyro[1] = gyro[2] = 0;
   grav[0] = grav[1] = grav[2] = 0;
   *touch_xy = *touch_down = 0;
+  *event = 0;
   *touch_part = false;
   ++p;
+  if (end - p == 4 && memcmp(p, "HOME", 4) == 0) return *event = 1, true;
+  if (end - p == 5 && memcmp(p, "SLEEP", 5) == 0) return *event = 3, true;
   // The buttons end at the line's end or at the space before "CPAD", "GYRO", "GRAV" or "TOUCH".
   const char* buttons_end = static_cast<const char*>(memchr(p, ' ', size_t(end - p)));
   if (buttons_end == nullptr) buttons_end = end;
@@ -569,22 +580,26 @@ bool hid_input_script_set(const char* path, const char** why) {
       *why = "a line is not \"<frame> <buttons>\" with rising frames, or \"+<frames> <buttons>\" "
              "after an anchor";
       const bool relative = *p == '+';
-      uint32_t frame = 0, pad = 0, cpad = 0, touch_xy = 0, touch_down = 0;
+      uint32_t frame = 0, pad = 0, cpad = 0, touch_xy = 0, touch_down = 0, event = 0;
       int32_t gyro[3] = {}, grav[3] = {};
       bool touch_part = false;
       if (relative != (g_anchor_count != 0) ||
           !script_line(p + relative, end, &frame, &pad, &cpad, gyro, grav, &touch_xy, &touch_down,
-                       &touch_part))
+                       &event, &touch_part))
         return false;
       g_script_touch = g_script_touch || touch_part;
-      // Rising within the anchor: the first line of an anchor may have any frame.
+      // Rising within the anchor: the first line of an anchor may have any frame. A HOME or
+      // SLEEP line may share the frame of the line of buttons before it; it is then held after
+      // that line. A button line may not follow an event in its frame and two events may not
+      // share a frame.
       const bool first = g_script_count == 0 ||
                          (g_anchor_count != 0 && g_anchors[g_anchor_count - 1].first_line == g_script_count);
       if (!first) {
         const ScriptLine& before = g_script[g_script_count - 1];
-        if (frame <= before.frame) return false;
+        if (frame < before.frame || (frame == before.frame && (event == 0 || before.event != 0)))
+          return false;
       }
-      g_script[g_script_count++] = {frame, pad, cpad, g_anchor_count, touch_xy, touch_down,
+      g_script[g_script_count++] = {frame, pad, cpad, g_anchor_count, touch_xy, touch_down, event,
                                     {gyro[0], gyro[1], gyro[2]}, {grav[0], grav[1], grav[2]}};
     }
     p = end + 1;
@@ -601,8 +616,9 @@ bool hid_input_script_set(const char* path, const char** why) {
 // section, and returns the PAD and touch events (0 and 1). A script GRAV writes the accelerometer
 // entry every VBlank pair even while disabled, its event only while enabled; without a gravity
 // the accelerometer writes zeros only while enabled. With the gyroscope enabled it writes the
-// ring update and its event. Events are in PAD, touch, accelerometer, gyroscope order. Without a
-// script it writes no PAD or touch section.
+// ring update and its event. Events are in APT notification, PAD, touch, accelerometer,
+// gyroscope order, the notification from a script HOME or SLEEP line first. Without a script it
+// writes no PAD or touch section.
 uint32_t hid_input_frame(uint32_t frame, uint64_t ticks, KObject** events) {
   g_frame_now = frame;
   if (g_shared == nullptr || g_shared->b == 0) return 0;
@@ -619,6 +635,12 @@ uint32_t hid_input_frame(uint32_t frame, uint64_t ticks, KObject** events) {
       if (line.anchor != 0 && line.anchor > g_anchor_next) break;   // not seen yet
       const uint32_t due = line.frame + (line.anchor != 0 ? g_anchors[line.anchor - 1].frame : 0);
       if (due > frame) break;
+      // A HOME or SLEEP line queues its notification with APT, whose event comes first in
+      // events[]; the buttons, circle pad, touch, turn and gravity stay as they are.
+      if (line.event != 0) {
+        n = put_event(events, n, apt_notify(line.event));
+        continue;
+      }
       g_pad = line.pad;
       g_cpad = line.cpad;
       memcpy(turn, line.gyro, sizeof turn);
