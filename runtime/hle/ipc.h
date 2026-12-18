@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 // Which service a session talks to. Stored in KObject::a of a session object. kServiceFsFile
-// is a file that fs:USER opened.
+// is a file that fs:USER opened, kServiceFsDir a directory it opened.
 enum ServiceId : uint32_t {
   kServiceSrv = 1,
   kServiceAptU = 2,
@@ -18,6 +18,7 @@ enum ServiceId : uint32_t {
   kServiceNdm = 9,
   kServiceY2r = 10,
   kServiceErrF = 11,   // the port err:f, reached by ConnectToPort (ipc_err.cpp)
+  kServiceFsDir = 12,
 };
 
 // VRAM, mapped read-only under the ASSUMPTION in ipc_gsp.cpp; only GSP writes it (ipc_gsp.cpp
@@ -45,6 +46,7 @@ void y2r_request(uint32_t* cmd);           // the YUV-to-RGB converter y2r:u; ip
 void err_request(uint32_t* cmd);           // the error display port err:f; ipc_err.cpp
 struct KObject;
 void fs_file_request(KObject* file, uint32_t* cmd);   // a file fs:USER opened; ipc_fs.cpp
+void fs_dir_request(KObject* dir, uint32_t* cmd);     // a directory fs:USER opened; ipc_fs.cpp
 // When no guest thread can run: queue the pending completions of GX commands or, with none
 // pending, the VBlank of both screens for the game, and return the event to signal, or nullptr
 // if the game cannot be told. *pair is set true only when the VBlank pair was queued; ipc_gsp.cpp.

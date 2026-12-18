@@ -127,3 +127,6 @@
 - <https://www.3dbrew.org/wiki/HID:GetGyroscopeLowRawToDpsCoefficient> — 2026-12-18 — sha256 7c97126f39bc74e37b8a0ad46a167542e196477ce2de96a31f565652169dc6b1
 - <https://www.3dbrew.org/wiki/HID:GetGyroscopeLowCalibrateParam> — 2026-12-18 — sha256 dc10af6a2b34f4cbfafaa5c94324e471843c8682b27452761ffd306da4d3a89c
 - <https://www.3dbrew.org/wiki/RomFS> — 2026-12-18 — sha256 95811da23cb560708f5e60dc6ffce84aae2e36f4bb9286ad3304c43581e306f3
+- <https://www.3dbrew.org/wiki/FS:OpenDirectory> — 2026-12-18 — sha256 5ec05204c3501c99e3083a97915db64345d0ad999450a40106e5261abfb83fd3
+- <https://www.3dbrew.org/wiki/FSDir:Read> — 2026-12-18 — sha256 bcb947e5323a50151889fc4564239e40165ae05fcbdf090bd715d1a8d46fc3dd
+- <https://www.3dbrew.org/wiki/FSDir:Close> — 2026-12-18 — sha256 89ae5c6b2a70a1ee3cde3b026df66d2720fe89cd19fc04346356d284f6250e23

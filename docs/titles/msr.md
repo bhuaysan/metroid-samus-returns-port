@@ -290,3 +290,17 @@ Read from `build/import/code.elf` at the addresses below.
 The `0x2B0` size and these offsets match 3dbrew "HID Shared Memory"
 (`docs/reference/SOURCES.md`), whose size and offsets are noted for System-version
 v4.4 - 9.0.0-20; this title's image shows the same layout.
+
+## 13. Directory commands (`read`)
+
+Read from `build/import/code.elf` at the addresses below.
+
+- FS:OpenDirectory: the wrapper at `0x00423a2c` writes header literal `0x080b0102`
+  (`0x00423a8c`) and sends it with `SendSyncRequest` (`0x00423a70`); the caller
+  `0x00423268` calls it at `0x004232b8`.
+- FSDir:Read: the wrapper at `0x00423df0` writes header literal `0x08010042`
+  (`0x00423e40`) and sends it with `SendSyncRequest` (`0x00423e24`). It computes
+  word 2 as `((Entry Count * 0x228) << 4) | 0xC`: `0x00423e14` multiplies r3 by
+  `0x228` and `0x00423e18` combines it shifted left by 4 with `0xC`.
+- FSDir:Close: the wrapper at `0x00423e44` writes header literal `0x08020000`
+  (`0x00423e6c`) and sends it with `SendSyncRequest` (`0x00423e58`).
