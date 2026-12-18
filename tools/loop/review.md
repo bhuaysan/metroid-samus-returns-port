@@ -30,7 +30,8 @@ Its list of code smells is no reason for `fix`; leave it out.
      no line.
    - Is a test file shorter than the one it was imported from? Compare the
      two; every part that is missing is named in that list or kept out by the
-     ticket.
+     ticket. The lines to settle at the end list the checks of the reference
+     that an imported test lacks.
    - Is an address, a name or a number of one game in general code? Title
      facts belong in the title row and in `docs/titles/` only, however well
      the code works with them.

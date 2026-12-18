@@ -21,18 +21,25 @@ Where one wants to ask somebody, start a subagent, use GitHub or go against
 3. Do the work on the current branch, in small commits. Only what is
    committed counts. Use the skill `tdd` for behaviour you write or change;
    the places to test at are agreed: the ticket's Tests section names them.
-   Imported code brings its tests along. When a check stays red after your
-   first repair, use the skill `diagnosing-bugs` instead of a second guess.
-4. Run the checks the ticket names, then, with everything committed,
-   `sh tools/preflight.sh --since origin/main`: the build, the guard and the
-   test areas you touched. The full stage is the driver's, after you. A
-   result counts only when its command printed it in this session.
-5. A reviewer reads your commits next. Do its work first: answer step 4 of
+   Imported code brings its tests along, whole: only comments, and what names
+   the other game, change. A check that does not come along is kept out by the
+   ticket or gets a line in `/out/later.md` (step 6). When a check stays red
+   after your first repair, use the skill `diagnosing-bugs` instead of a
+   second guess.
+4. A reviewer reads your commits next. Do its work first: answer step 4 of
    `tools/loop/review.md` for your own change, and settle every line that
-   `sh tools/loop/review-hints.sh origin/main HEAD` prints. Comments are the
-   usual fault: a page that is not in `docs/reference/SOURCES.md`, a note that
-   does not exist here, half of a reference that was cut, a page named for
-   more than it says, an `ASSUMPTION` that the code beside it does not follow.
+   `sh tools/loop/review-hints.sh origin/main HEAD` prints, the checks an
+   imported test lacks among them. Comments are the usual fault: a page that
+   is not in `docs/reference/SOURCES.md`, a note that does not exist here,
+   half of a reference that was cut, a page named for more than it says, an
+   `ASSUMPTION` that the code beside it does not follow.
+5. Then, with everything committed, run the checks the ticket names that
+   preflight does not, and `sh tools/preflight.sh --since origin/main` once:
+   it builds, runs the guard and runs every test area you touched, so a
+   `sh tests/run.sh` of the same area just before it only doubles the time.
+   Runs while you work are yours to choose. When you change something after
+   it, run it again. The full stage is the driver's, after you. A result
+   counts only when its command printed it in this session.
 6. End in exactly one of three ways, with files in `/out`:
    - the work is done, checked and committed: `/out/outcome` holds `pr`,
      `/out/title` the title of the pull request, `/out/body.md` its text in

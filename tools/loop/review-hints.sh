@@ -3,7 +3,8 @@
 # one session of two passed a change with title addresses in general code (measured on #35).
 #
 # Usage: sh tools/loop/review-hints.sh <base commit> <commit>
-# Prints seven lists in Markdown, each line as `file:line: text`. A line here is a question, not a
+#   REFERENCE=<dir>   the reference checkout (default ~/Projekte/Okarina-RGDS; empty: none)
+# Prints eight lists in Markdown, each line as `file:line: text`. A line here is a question, not a
 # fault. A list is cut after MAX_HINTS lines (80) and says so.
 set -eu
 
@@ -69,6 +70,41 @@ grep -E '^tests/' "$tmp/added" | sed -E 's/^[^ ]+: //; s/^[[:space:]]+//; s/[[:s
     { text = $0; sub(/^[^ ]+: /, "", text); sub(/^[ \t]+/, "", text); sub(/[ \t]+$/, "", text) }
     !(text in kept)' >"$tmp/gone"
 
+# Checks of the reference that a test taken from it lacks: a line of the reference's file at the
+# same path that checks or names an expected end, and that stands nowhere in the new file. #87 and
+# #95 imported tests cut short, and the list above saw none of it: a new file removes no lines
+# (milestone 3). REFERENCE is the reference checkout at the reference commit. In the sandbox the
+# loop mounts it at the default path; the driver names its own. Empty: no reference, no list. The
+# runners (run.sh, lib.sh) gather every area's tests and are left out: an import takes only a
+# part of them. Blanks and a trailing // comment do not count. A line that stands in the new file
+# with other numbers is marked: this title's linear heap moved 23 stop lines of #96 so.
+REFERENCE=${REFERENCE-$HOME/Projekte/Okarina-RGDS}
+: >"$tmp/cut"
+if [ -n "$REFERENCE" ] && [ -d "$REFERENCE/tests" ]; then
+  git diff --no-renames --name-only --diff-filter=AM "$1" "$2" -- tests/ |
+    { grep -vE '(^|/)(run|lib)\.sh$' || true; } |
+    while read -r f; do
+      [ -f "$REFERENCE/$f" ] || continue
+      git show "$2:$f" | awk -v file="$f" '
+        function norm(s) {
+          sub(/^[ \t]+/, "", s); sub(/[ \t\r]+$/, "", s)
+          if (s !~ /^\/\//) sub(/[ \t]+\/\/.*$/, "", s)
+          gsub(/[ \t]+/, " ", s); return s }
+        function checks(raw,  s) {
+          if (raw ~ /^\/\/[ \t]*(expect-[a-z-]+|frames|save-[a-z]+|romfs):/) return 1
+          s = raw; sub(/^[ \t]+/, "", s)
+          if (s ~ /^(\/\/|\/\*|\*|#)/) return 0
+          return s ~ /FAIL|CHECK|ok:|assert|expect|\[ .* -(gt|ge|eq|ne|lt|le) [0-9]+ \]/ }
+        function shape(s) { gsub(/0[xX][0-9A-Fa-f]+|[0-9]+/, "#", s); return s }
+        FILENAME == "-" { have[norm($0)] = 1; like[shape(norm($0))] = 1; next }
+        checks($0) && !(norm($0) in have) {
+          printf "%s:%d: %s%s\n", file, FNR, shape(norm($0)) in like ? "[other numbers] " : "", norm($0) }' - "$REFERENCE/$f"
+    done >"$tmp/cut"
+  cut_question="The line numbers are the reference's, in $REFERENCE. Was the check changed for this game, or cut? A cut check comes back, or the ticket keeps it out, or later.md names the ticket that brings it."
+else
+  cut_question="No reference checkout at '${REFERENCE}': compare an imported test with its reference by hand."
+fi
+
 # An assumption is a claim about the code beside it and about what nobody knows. #51 waited for the
 # maintainer because the first was wrong.
 grep -E 'ASSUMPTION' "$tmp/added" >"$tmp/assumptions" || true
@@ -93,3 +129,4 @@ list "Memory addresses and sizes" \
   "Does it hold for every title? Read the page it comes from for a condition, such as a kernel version, and check it against docs/titles/msr.md." "$tmp/memory"
 list "Checks removed from tests/" \
   "The line numbers are the old ones. Does another check see the same fault now? If not, the check comes back." "$tmp/gone"
+list "Checks of the reference that an imported test lacks" "$cut_question" "$tmp/cut"
