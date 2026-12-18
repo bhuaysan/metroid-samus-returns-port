@@ -1,0 +1,2 @@
+# tests/guest/f_hid_gyro_reenable.c: 0.03 degree of yaw a frame (1966 x 2^-16), all along.
+1 none GYRO 1966 0 0

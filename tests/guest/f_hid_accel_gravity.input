@@ -1,0 +1,4 @@
+# tests/guest/f_hid_accel_gravity.c: the gravity from frame 1, none from 5, again from 8.
+1 none GRAV 100 -200 300
+5 none
+8 none GRAV -32767 32767 1

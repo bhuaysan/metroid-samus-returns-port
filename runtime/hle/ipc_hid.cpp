@@ -6,6 +6,7 @@
 // offsets (docs/titles/msr.md, section 12). All are listed in docs/reference/SOURCES.md. Only
 // what this title asks for is answered.
 #include <fcntl.h>
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,6 +14,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+#include "../shared/boundary.h"
 #include "handles.h"
 #include "ipc.h"
 #include "svc_handlers.h"
@@ -51,13 +53,17 @@ constexpr int16_t kCalibrate[10] = {0, kUnitPoint, -kUnitPoint, 0, kUnitPoint, -
 // image has been checked; flips if this title's image or the device gives another coefficient.
 constexpr uint32_t kRawToDpsBits = 0x3F800000u;
 
-// --input-script: from frame g_script[i].frame on, the buttons g_script[i].pad are held and the
-// circle pad stands at g_script[i].cpad, until the next line's frame. g_script_count 0: no
-// script, nothing is written. A line of anchor k (from 1) counts its frame from the frame at
-// which anchor k was seen; a line of anchor 0 counts from frame 0. touch_xy and touch_down are
-// the touch screen's (" TOUCH <x> <y>"), 0 when the line has none.
+// --input-script: from frame g_script[i].frame on, the buttons g_script[i].pad are held, the
+// circle pad stands at g_script[i].cpad, the turn is g_script[i].gyro and the gravity is
+// g_script[i].grav, until the next line's frame. g_script_count 0: no script, nothing is written.
+// A line of anchor k (from 1) counts its frame from the frame at which anchor k was seen; a line
+// of anchor 0 counts from frame 0. touch_xy and touch_down are the touch screen's (" TOUCH <x>
+// <y>"), 0 when the line has none. A line without GYRO turns nothing (0 on each axis), and a line
+// without GRAV gives no gravity (all three words 0).
 struct ScriptLine {
   uint32_t frame, pad, cpad, anchor, touch_xy, touch_down;
+  int32_t gyro[3];
+  int32_t grav[3];
 };
 // An anchor: "@ open /<name>", the next OpenFile of that name in the save archive, or
 // "@ romfs /<path>", the next RomFS read that touches that file's data. It is watched once every
@@ -94,9 +100,13 @@ bool g_accel_on = false;
 uint32_t g_accel_updates = 0;
 bool g_gyro_on = false;
 uint32_t g_gyro_entries = 0;
-// The turn carried between gyroscope updates. EnableGyroscopeLow drops it; with no input source
-// no turn is taken, so it stays zero here.
+// The gyroscope's turn of this frame (yaw, pitch, roll in boundary::kGyroUnitsPerDegree units),
+// the gravity held now (x, y, z in boundary::kGravityUnitsPerG units; all 0: none), and the
+// per-ring-word carry in degrees between gyroscope updates. EnableGyroscopeLow drops the carry;
+// turns while disabled are tracked in g_gyro_turn but never added to the carry.
+int32_t g_gyro_turn[3] = {};
 double g_gyro_carry[3] = {};
+int32_t g_grav[3] = {};
 
 // HID Shared Memory, "PAD State": bits 0-11 are these buttons, in this order.
 constexpr const char* kButtons[12] = {"A",  "B",    "SELECT", "START", "RIGHT", "LEFT",
@@ -132,15 +142,52 @@ bool script_pixel(const char** p, const char* end, uint32_t limit, uint32_t* v) 
   return true;
 }
 
+// One axis of " GYRO <yaw> <pitch> <roll>": an optional '-' and 1 to 10 decimal digits, a
+// signed 32-bit value (the turn of one frame in boundary::kGyroUnitsPerDegree units). On success
+// *p is past it.
+bool script_turn(const char** p, const char* end, int32_t* v) {
+  const char* q = *p;
+  const bool negative = q < end && *q == '-';
+  if (negative) ++q;
+  int64_t n = 0;
+  uint32_t digits = 0;
+  for (; q < end && *q >= '0' && *q <= '9' && digits < 11; ++q, ++digits) n = n * 10 + (*q - '0');
+  if (digits == 0 || digits > 10 || n > (negative ? int64_t(1) << 31 : (int64_t(1) << 31) - 1))
+    return false;
+  *v = int32_t(negative ? -n : n);
+  *p = q;
+  return true;
+}
+
+// One axis of " GRAV <x> <y> <z>": an optional '-' and 1 to 5 decimal digits, within
+// +-boundary::kGravityMax. On success *p is past it.
+bool script_gravity(const char** p, const char* end, int32_t* v) {
+  const char* q = *p;
+  const bool negative = q < end && *q == '-';
+  if (negative) ++q;
+  int32_t n = 0, digits = 0;
+  for (; q < end && *q >= '0' && *q <= '9' && digits < 6; ++q, ++digits) n = n * 10 + (*q - '0');
+  if (digits == 0 || digits > 5 || n > boundary::kGravityMax) return false;
+  *v = negative ? -n : n;
+  *p = q;
+  return true;
+}
+
 // One line of the script, [p, end): "<frame> <buttons>", the frame a decimal from 1 to
 // 999999999, the buttons "none" or names of kButtons joined by '+', each at most once; then,
 // optionally, " CPAD <x> <y>": the circle pad's X and Y in the units of the PAD entry's +0xC
 // field, each from -kCpadMax to kCpadMax. A line without it centres the pad (0, 0). Then,
-// optionally, " TOUCH <x> <y>": the bottom screen touched at pixel (x, y), x 0-319 and y 0-239
-// with (0, 0) at its top left; a line without it leaves the screen untouched. Or " TOUCH up":
-// untouched, as a line without it, but the script then writes the touch section (*touch_part).
+// optionally, " GYRO <yaw> <pitch> <roll>": the device's turn in each frame from the line's on,
+// three script_turn values in the boundary's units and player's axes (boundary.h, "Motion"); a
+// line without it turns nothing. Then, optionally, " GRAV <x> <y> <z>": the device's gravity
+// from the line's frame on, three script_gravity values in the boundary's units and frame
+// (boundary.h, "Motion"); a line without it gives none. Then, optionally, " TOUCH <x> <y>": the
+// bottom screen touched at pixel (x, y), x 0-319 and y 0-239 with (0, 0) at its top left; a line
+// without it leaves the screen untouched. Or " TOUCH up": untouched, as a line without it, but
+// the script then writes the touch section (*touch_part).
 bool script_line(const char* p, const char* end, uint32_t* frame, uint32_t* pad, uint32_t* cpad,
-                 uint32_t* touch_xy, uint32_t* touch_down, bool* touch_part) {
+                 int32_t* gyro, int32_t* grav, uint32_t* touch_xy, uint32_t* touch_down,
+                 bool* touch_part) {
   uint32_t n = 0, digits = 0;
   for (; p < end && *p >= '0' && *p <= '9' && digits < 10; ++p, ++digits)
     n = n * 10 + uint32_t(*p - '0');
@@ -148,10 +195,12 @@ bool script_line(const char* p, const char* end, uint32_t* frame, uint32_t* pad,
   *frame = n;
   *pad = 0;
   *cpad = 0;
+  gyro[0] = gyro[1] = gyro[2] = 0;
+  grav[0] = grav[1] = grav[2] = 0;
   *touch_xy = *touch_down = 0;
   *touch_part = false;
   ++p;
-  // The buttons end at the line's end or at the space before "CPAD" or "TOUCH".
+  // The buttons end at the line's end or at the space before "CPAD", "GYRO", "GRAV" or "TOUCH".
   const char* buttons_end = static_cast<const char*>(memchr(p, ' ', size_t(end - p)));
   if (buttons_end == nullptr) buttons_end = end;
   const char* c = buttons_end;
@@ -162,6 +211,17 @@ bool script_line(const char* p, const char* end, uint32_t* frame, uint32_t* pad,
         !script_coordinate(&c, end, &y))
       return false;
     *cpad = (uint32_t(x) & 0xFFFF) | uint32_t(y) << 16;
+  }
+  if (end - c >= 6 && memcmp(c, " GYRO ", 6) == 0) {
+    c += 6;
+    for (int i = 0; i < 3; ++i)
+      if ((i != 0 && (c == end || *c++ != ' ')) || !script_turn(&c, end, &gyro[i])) return false;
+  }
+  if (end - c >= 6 && memcmp(c, " GRAV ", 6) == 0) {
+    c += 6;
+    for (int i = 0; i < 3; ++i)
+      if ((i != 0 && (c == end || *c++ != ' ')) || !script_gravity(&c, end, &grav[i]))
+        return false;
   }
   if (end - c == 9 && memcmp(c, " TOUCH up", 9) == 0) {
     c = end;
@@ -255,6 +315,177 @@ uint32_t put_event(KObject** events, uint32_t n, KObject* event) {
   return n + 1;
 }
 
+// The gyroscope ring (gyro_frame). HID Shared Memory, offset 0x158 (3dbrew "HID Shared
+// Memory", https://www.3dbrew.org/wiki/HID_Shared_Memory; this title's image uses the same
+// section offsets, docs/titles/msr.md, section 12): +0 the tick of the write of entry 0, +8 the
+// one before it, +0x10 the index of the entry written last, +0x20 32 entries of three s16, each
+// 6 bytes.
+// ASSUMPTION: the game's gyroscope reader takes one ring entry as a fixed 0.01 s step, reads
+// value v as v/360 turns per second, and turns by gyro_turn_of(v) below; its dead zone and
+// filter band leave values 0 or 5..2000, with the remainder carried between updates as
+// gyro_frame does. The saved page gives the ring layout and raw field names, not this model,
+// and no site in this title's image has been checked. Flips if this title's reader uses another
+// step, filter, dead-zone/band or turn formula.
+// ASSUMPTION: the script's turn axes map to the ring words as word 0 = -pitch, word 1 = yaw,
+// word 2 = +roll, a positive word a right-handed turn about the device's axis; the saved page
+// gives the ring layout and raw field names, not this mapping, and no site in this title's
+// image has been checked. Flips if this title's gyro reader maps them differently.
+constexpr int64_t kGyroMinValue = 5;
+constexpr int64_t kGyroMaxValue = 2000;
+static_assert(kGyroMaxValue <= 32767 && kGyroMinValue <= kGyroMaxValue);
+// A carry past this many degrees (2^20 frames of the largest turn a frame, 32768 degrees) stops
+// by name, so a broken carry cannot grow without bound.
+constexpr double kGyroResidualMax = 34359738368.0;   // 2^35
+
+// atan(a) for |a| <= 0.5 by its series, summed from the smallest term: the same bits on every
+// machine, unlike a libm's atan, so a run replays identically on host and device.
+double gyro_atan(double a) {
+  const double a2 = a * a;
+  double sum = 0;
+  for (int n = 30; n >= 0; --n) {
+    double term = 1.0 / double(2 * n + 1);
+    sum = term - a2 * sum;   // Horner in a^2: 1/1 - a^2 (1/3 - a^2 (1/5 - ...))
+  }
+  return a * sum;
+}
+
+// The modelled turn for one entry of value v on one axis, in degrees: rate s = v/360 turns a
+// second, angle a = 2 pi 0.01 s (1 + 1e-4 (3.6 s)^2), and atan(a) in degrees, in double.
+double gyro_turn_of(int32_t v) {
+  constexpr double kPi = 3.14159265358979323846;
+  const double s = double(v) / 360.0;
+  const double k = 3.6 * s;
+  const double a = 2.0 * kPi * 0.01 * s * (1.0 + 1e-4 * k * k);
+  return gyro_atan(a) * 180.0 / kPi;
+}
+
+// The value whose modelled turn comes closest to `pending` degrees: 0 while the best is below
+// kGyroMinValue, at most kGyroMaxValue in size (the rest stays pending). The search window is
+// centred on pending x 100 clamped to the cap, so it holds values in range; +-8 covers the gap
+// between v x 0.01 and the modelled turn (at most 4.8 steps at v = 2000, 19.95 degrees).
+int32_t gyro_value_for(double pending) {
+  double steps = pending * 100.0;
+  if (steps > double(kGyroMaxValue)) steps = double(kGyroMaxValue);
+  if (steps < -double(kGyroMaxValue)) steps = -double(kGyroMaxValue);
+  const int32_t guess = int32_t(lround(steps));
+  int32_t best = 0;
+  double best_error = fabs(pending);
+  for (int32_t v = guess - 8; v <= guess + 8; ++v) {
+    if (v < -kGyroMaxValue || v > kGyroMaxValue) continue;
+    const double error = fabs(pending - gyro_turn_of(v));
+    if (error < best_error) best = v, best_error = error;
+  }
+  return best > -kGyroMinValue && best < kGyroMinValue ? 0 : best;
+}
+
+// ASSUMPTION: one accelerometer and one gyroscope update per VBlank pair's idle; the saved HID
+// Shared Memory page gives the layout but no update rate, and no site in this title's image has
+// been checked. Flips if this title's sensor reader counts samples against time or expects
+// another rate.
+// HID Shared Memory, offset 0x108 (docs/titles/msr.md, section 12; 3dbrew "HID Shared Memory",
+// https://www.3dbrew.org/wiki/HID_Shared_Memory): +0 the tick of this update, +8 the one before,
+// +0x10 the index of the entry written last, +0x20 eight entries of three s16. Without a gravity
+// (all three words 0) every entry is zero and written only while enabled. With a gravity (any
+// word non-zero) one entry is written every VBlank pair whether or not the accelerometer is
+// enabled; its event is signalled only while enabled.
+// ASSUMPTION: the game's accelerometer axes are word 0 = +g.x, word 1 = -g.z, word 2 = -g.y of
+// the boundary's lower-panel gravity (boundary.h, "Motion"), in the boundary's units; the saved
+// page gives the entry layout and raw field labels, not this mapping, and no site in this
+// title's image has been checked. Flips if this title's accelerometer reader maps or scales the
+// three words differently.
+uint32_t accel_frame(uint64_t ticks, KObject** events, uint32_t n, const int32_t* grav) {
+  const bool given = grav[0] != 0 || grav[1] != 0 || grav[2] != 0;
+  if (!g_accel_on && !given) return n;
+  uint8_t* block = reinterpret_cast<uint8_t*>(g_shared->b);
+  uint8_t* accel = block + 0x108;
+  if (mprotect(block, kSharedSize, PROT_READ | PROT_WRITE) != 0)
+    hle_stop("HID accelerometer: mprotect");
+  const uint32_t index = g_accel_updates++ % 8;
+  memcpy(accel + 0x8, accel, 8);
+  memcpy(accel, &ticks, 8);
+  // Within +-boundary::kGravityMax (32767): each negation fits an s16.
+  const int16_t entry[3] = {int16_t(grav[0]), int16_t(-grav[2]), int16_t(-grav[1])};
+  memcpy(accel + 0x20 + 6 * index, entry, 6);
+  memcpy(accel + 0x10, &index, 4);
+  if (mprotect(block, kSharedSize, PROT_READ) != 0)
+    hle_stop("HID accelerometer: mprotect");
+  return g_accel_on ? put_event(events, n, g_events[2]) : n;
+}
+
+// One gyroscope update at each VBlank pair while enabled, signal its event. One entry for each
+// ring word with a non-zero value, holding that word alone, followed by a zero entry; two zero
+// entries when no word has a value (2 to 6 entries). A write to index 0 first copies +0 to +8
+// and stamps +0 with the VBlank pair's tick; +0x10 is written last. Turns while disabled are
+// dropped (gyro_frame returns before touching the carry).
+uint32_t gyro_frame(uint64_t ticks, KObject** events, uint32_t n) {
+  if (!g_gyro_on) return n;
+  const double by_word[3] = {-double(g_gyro_turn[1]), double(g_gyro_turn[0]),
+                             double(g_gyro_turn[2])};
+  int16_t value[3];
+  bool any = false;
+  for (int k = 0; k < 3; ++k) {
+    double& r = g_gyro_carry[k];
+    r += by_word[k] / double(boundary::kGyroUnitsPerDegree);
+    const int32_t v = gyro_value_for(r);
+    r -= gyro_turn_of(v);
+    if (!(r <= kGyroResidualMax && r >= -kGyroResidualMax))
+      hle_stop("HID gyroscope: a carry of %g degrees", r);
+    value[k] = int16_t(v);
+    any = any || v != 0;
+  }
+  uint8_t* block = reinterpret_cast<uint8_t*>(g_shared->b);
+  uint8_t* gyro = block + 0x158;
+  if (mprotect(block, kSharedSize, PROT_READ | PROT_WRITE) != 0)
+    hle_stop("HID gyroscope: mprotect");
+  uint32_t index = 0;
+  auto put = [&](const int16_t* entry) {
+    index = g_gyro_entries++ % 32;
+    if (index == 0) {
+      memcpy(gyro + 0x8, gyro, 8);
+      memcpy(gyro, &ticks, 8);
+    }
+    memcpy(gyro + 0x20 + 6 * index, entry, 6);
+  };
+  const int16_t zero[3] = {};
+  for (int k = 0; k < 3; ++k) {
+    if (value[k] == 0) continue;
+    int16_t one[3] = {};
+    one[k] = value[k];
+    put(one);
+    put(zero);
+  }
+  if (!any) {
+    put(zero);
+    put(zero);
+  }
+  memcpy(gyro + 0x10, &index, 4);
+  if (mprotect(block, kSharedSize, PROT_READ) != 0)
+    hle_stop("HID gyroscope: mprotect");
+  return put_event(events, n, g_events[3]);
+}
+
+// The turn of the frame now, into g_gyro_turn, with a log line where the turn starts or stops
+// being non-zero (not on every change while it is held).
+void gyro_take(uint32_t frame, const int32_t* turn) {
+  const bool was = g_gyro_turn[0] != 0 || g_gyro_turn[1] != 0 || g_gyro_turn[2] != 0;
+  const bool is = turn[0] != 0 || turn[1] != 0 || turn[2] != 0;
+  memcpy(g_gyro_turn, turn, sizeof g_gyro_turn);
+  if (was != is)
+    fprintf(stderr, "guest: input frame %u gyro %d %d %d\n", unsigned(frame), int(turn[0]),
+            int(turn[1]), int(turn[2]));
+}
+
+// The gravity of the frame now, into g_grav, with a log line where it starts or stops being
+// given (not on every change while it is held).
+void grav_take(uint32_t frame, const int32_t* grav) {
+  const bool was = g_grav[0] != 0 || g_grav[1] != 0 || g_grav[2] != 0;
+  const bool is = grav[0] != 0 || grav[1] != 0 || grav[2] != 0;
+  memcpy(g_grav, grav, sizeof g_grav);
+  if (was != is)
+    fprintf(stderr, "guest: input frame %u gravity %d %d %d\n", unsigned(frame), int(grav[0]),
+            int(grav[1]), int(grav[2]));
+}
+
 }  // namespace
 
 void hid_input_open_seen(const char* name) {
@@ -339,9 +570,10 @@ bool hid_input_script_set(const char* path, const char** why) {
              "after an anchor";
       const bool relative = *p == '+';
       uint32_t frame = 0, pad = 0, cpad = 0, touch_xy = 0, touch_down = 0;
+      int32_t gyro[3] = {}, grav[3] = {};
       bool touch_part = false;
       if (relative != (g_anchor_count != 0) ||
-          !script_line(p + relative, end, &frame, &pad, &cpad, &touch_xy, &touch_down,
+          !script_line(p + relative, end, &frame, &pad, &cpad, gyro, grav, &touch_xy, &touch_down,
                        &touch_part))
         return false;
       g_script_touch = g_script_touch || touch_part;
@@ -352,7 +584,8 @@ bool hid_input_script_set(const char* path, const char** why) {
         const ScriptLine& before = g_script[g_script_count - 1];
         if (frame <= before.frame) return false;
       }
-      g_script[g_script_count++] = {frame, pad, cpad, g_anchor_count, touch_xy, touch_down};
+      g_script[g_script_count++] = {frame, pad, cpad, g_anchor_count, touch_xy, touch_down,
+                                    {gyro[0], gyro[1], gyro[2]}, {grav[0], grav[1], grav[2]}};
     }
     p = end + 1;
   }
@@ -365,14 +598,19 @@ bool hid_input_script_set(const char* path, const char** why) {
 // The per-frame HID update at a VBlank pair, called by threads.cpp with the scheduler's lock held
 // and no guest thread running. With no mapped shared block it writes nothing and returns no
 // event. With a script it writes the PAD section and, when the script has a touch part, the touch
-// section, and returns the PAD and touch events (0 and 1). With the accelerometer or the
-// gyroscope enabled it also writes that sensor's update and returns its event, in that order.
-// Without a script it writes no PAD or touch section.
+// section, and returns the PAD and touch events (0 and 1). A script GRAV writes the accelerometer
+// entry every VBlank pair even while disabled, its event only while enabled; without a gravity
+// the accelerometer writes zeros only while enabled. With the gyroscope enabled it writes the
+// ring update and its event. Events are in PAD, touch, accelerometer, gyroscope order. Without a
+// script it writes no PAD or touch section.
 uint32_t hid_input_frame(uint32_t frame, uint64_t ticks, KObject** events) {
   g_frame_now = frame;
   if (g_shared == nullptr || g_shared->b == 0) return 0;
   uint32_t n = 0;
   uint32_t touch_xy = 0, touch_down = 0;
+  int32_t turn[3], grav[3];
+  memcpy(turn, g_gyro_turn, sizeof turn);
+  memcpy(grav, g_grav, sizeof grav);
   if (g_script_count != 0) {
     // A line is due at its frame; an anchor's line at the anchor's frame plus its own, once the
     // anchor was seen (both at most 999999999: the sum fits).
@@ -383,17 +621,25 @@ uint32_t hid_input_frame(uint32_t frame, uint64_t ticks, KObject** events) {
       if (due > frame) break;
       g_pad = line.pad;
       g_cpad = line.cpad;
+      memcpy(turn, line.gyro, sizeof turn);
+      memcpy(grav, line.grav, sizeof grav);
       g_script_touch_xy = line.touch_xy;
       g_script_touch_down = line.touch_down;
     }
     touch_xy = g_script_touch_xy, touch_down = g_script_touch_down;
+  } else {
+    memset(turn, 0, sizeof turn);
+    memset(grav, 0, sizeof grav);
   }
+  gyro_take(frame, turn);
+  grav_take(frame, grav);
   const bool script = g_script_count != 0;
-  if (!script && !g_accel_on && !g_gyro_on) return n;
-  uint8_t* block = reinterpret_cast<uint8_t*>(g_shared->b);
-  if (mprotect(block, kSharedSize, PROT_READ | PROT_WRITE) != 0)
-    hle_stop("HID input: mprotect");
+  const bool gravity = g_grav[0] != 0 || g_grav[1] != 0 || g_grav[2] != 0;
+  if (!script && !g_accel_on && !g_gyro_on && !gravity) return n;
   if (script) {
+    uint8_t* block = reinterpret_cast<uint8_t*>(g_shared->b);
+    if (mprotect(block, kSharedSize, PROT_READ | PROT_WRITE) != 0)
+      hle_stop("HID input: mprotect");
     // HID Shared Memory, offset 0: +0 the tick of this update, +8 the one before, +0x10 the index
     // of the entry written last, +0x1C the current PAD state (the buttons only: bits 28-31 "only
     // apply to the PAD fields in the array entries"), +0x20 the raw circle pad (left 0: the page
@@ -430,48 +676,14 @@ uint32_t hid_input_frame(uint32_t frame, uint64_t ticks, KObject** events) {
       memcpy(touch + 0x20 + 8 * index, item, 8);
       memcpy(touch + 0x10, &index, 4);
     }
-  }
-  if (g_accel_on) {
-    // HID Shared Memory, offset 0x108 (layout in docs/titles/msr.md, section 12): +0 the tick
-    // of this update, +8 the one before, +0x10 the index of the entry written last, +0x20 eight
-    // entries of three s16 (X, Y, Z), zero without an accelerometer (3dbrew "HID Shared
-    // Memory", https://www.3dbrew.org/wiki/HID_Shared_Memory).
-    uint8_t* accel = block + 0x108;
-    const uint32_t index = g_accel_updates++ % 8;
-    memcpy(accel + 0x8, accel, 8);
-    memcpy(accel, &ticks, 8);
-    const int16_t zero[3] = {};
-    memcpy(accel + 0x20 + 6 * index, zero, 6);
-    memcpy(accel + 0x10, &index, 4);
-  }
-  if (g_gyro_on) {
-    // HID Shared Memory, offset 0x158 (layout in docs/titles/msr.md, section 12): +0 the tick
-    // of the write of entry 0, +8 the one before, +0x10 the index of the entry written last,
-    // +0x20 32 entries of three s16; with no turn each frame writes two zero entries (3dbrew
-    // "HID Shared Memory", https://www.3dbrew.org/wiki/HID_Shared_Memory).
-    uint8_t* gyro = block + 0x158;
-    const int16_t zero[3] = {};
-    uint32_t index = 0;
-    for (int i = 0; i < 2; ++i) {
-      index = g_gyro_entries++ % 32;
-      if (index == 0) {
-        memcpy(gyro + 0x8, gyro, 8);
-        memcpy(gyro, &ticks, 8);
-      }
-      memcpy(gyro + 0x20 + 6 * index, zero, 6);
-    }
-    memcpy(gyro + 0x10, &index, 4);
-  }
-  if (mprotect(block, kSharedSize, PROT_READ) != 0) hle_stop("HID input: mprotect");
-  if (script) {
+    if (mprotect(block, kSharedSize, PROT_READ) != 0) hle_stop("HID input: mprotect");
     // "HID:GetIPCHandles": the first two events are each "signaled by HID-module, when the
     // sharedmem +0(PAD/circle-pad)/+0xA8(touch-screen) region was updated".
     n = put_event(events, n, g_events[0]);
     n = put_event(events, n, g_events[1]);
   }
-  if (g_accel_on) n = put_event(events, n, g_events[2]);
-  if (g_gyro_on) n = put_event(events, n, g_events[3]);
-  return n;
+  n = accel_frame(ticks, events, n, g_grav);
+  return gyro_frame(ticks, events, n);
 }
 
 void hid_request(uint32_t* cmd) {

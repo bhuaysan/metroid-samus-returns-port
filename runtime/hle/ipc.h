@@ -67,9 +67,10 @@ bool dsp_audio_out_set(const char* path, const char** why);
 // held: put the events to signal into events[] and return their count; ipc_hid.cpp. With no
 // mapped shared block it writes nothing and returns 0. With --input-script it writes the PAD
 // section and, when the script has a touch part, the touch section, and returns the PAD and touch
-// events. Without an input source it writes no PAD or touch section; with the accelerometer or
-// gyroscope enabled it writes that sensor's zero update at the virtual clock's `ticks` and
-// returns its event, accelerometer then gyroscope.
+// events. A script GRAV writes the accelerometer entry every VBlank pair even while disabled,
+// with its event only while enabled; without a gravity the accelerometer writes zeros only while
+// enabled. With the gyroscope enabled it writes the ring update and its event. Events are in PAD,
+// touch, accelerometer, gyroscope order at the virtual clock's `ticks`.
 // Up to kHidFrameEvents events are returned in one frame; one more stops by name, never overruns.
 constexpr uint32_t kHidFrameEvents = 5;
 uint32_t hid_input_frame(uint32_t frame, uint64_t ticks, KObject** events);
@@ -112,9 +113,10 @@ bool fs_save_recover(const char** why);
 void fs_save_check();
 void fs_save_drain();
 void fs_save_end();
-// The guest's --input-script argument: a text file of lines "<frame> <buttons>". Called by
-// main() before the game starts; false, with *why the reason, if the file cannot be read or a
-// line is malformed; ipc_hid.cpp.
+// The guest's --input-script argument: a text file of lines "<frame> <buttons>" with optional
+// CPAD, GYRO, GRAV and TOUCH fields, and "@ open"/"@ romfs" anchors. Called by main() before the
+// game starts; false, with *why the reason, if the file cannot be read or a line is malformed;
+// ipc_hid.cpp.
 bool hid_input_script_set(const char* path, const char** why);
 // The guest's --record-input argument: a file, made anew with owner-only permissions, that
 // receives the input HID takes from the app's samples (--boundary without --input-script), as an
