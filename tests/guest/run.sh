@@ -525,7 +525,7 @@ PY
     rm -rf "$FIX/cap-a" "$FIX/cap-b" "$FIX/cap-e" "$FIX/cap-f"
     set +e
     for c in a b; do
-      sh tools/run-guest.sh "$FIX/guest/f_hid_no_input.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 4 --capture "$FIX/cap-$c" >"$FIX/guest-cap-$c.txt" 2>&1
+      sh tools/run-guest.sh "$FIX/guest/f_hid_no_input.elf" 30 "$FIX/guest/guest" --title eur --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 4 --capture "$FIX/cap-$c" >"$FIX/guest-cap-$c.txt" 2>&1
       echo $? >"$FIX/guest-cap-$c.code"
     done
     for c in e f; do

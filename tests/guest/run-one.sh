@@ -27,8 +27,11 @@ case "$tname" in
     set -- --romfs "$romfs" --save-dir "$savedir"
     [ -z "$frames" ] || set -- "$@" --frames "$frames"
     [ ! -e "tests/guest/$tname.input" ] || set -- "$@" --input-script "tests/guest/$tname.input"
-    # cfg:u's language byte in f_capture_track is 1, this title's EUR row.
-    if [ "$tname" = f_capture_track ]; then set -- "$@" --title eur; fi
+    # f_capture_track's cfg language byte expects 1, and both f_hid_no_input runs in the
+    # capture check name the same title row (the reference passes --title usa there).
+    case "$tname" in
+      f_capture_track|f_hid_no_input) set -- "$@" --title eur ;;
+    esac
     ;;
 esac
 rc=0
