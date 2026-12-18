@@ -1,0 +1,12 @@
+# tests/guest/f_input_anchor.c: the open and RomFS anchors and the relative lines after them.
+2 A
+4 none
+@ open /anchor.bin
++2 B
++4 none
+@ romfs /dir/three.bin
++1 X
++3 none
+@ romfs /one.bin
++2 B
++4 none

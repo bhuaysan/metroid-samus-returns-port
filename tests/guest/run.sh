@@ -219,6 +219,109 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     else
       echo "FAIL: guest patch without title ranges (exit $g5):"; cat "$FIX/guest-thumb-ranges-no-ranges.txt"; fail=1
     fi
+    # --input-script: a file that cannot be read, a malformed line (frame 0, a frame that does not
+    # rise, an unknown, repeated or missing button, no space), unsupported GYRO/GRAV/HOME/SLEEP
+    # lines and a script without a line are refused before the game starts; a second one prints the
+    # usage line.
+    printf '2 A\n2 B\n' >"$FIX/in-norise.txt"; printf '0 A\n' >"$FIX/in-zero.txt"
+    printf '3 Z\n' >"$FIX/in-button.txt"; printf '3 A+A\n' >"$FIX/in-twice.txt"
+    printf '3 A+\n' >"$FIX/in-plus.txt"; printf '3A\n' >"$FIX/in-space.txt"
+    printf '# nothing\n\n' >"$FIX/in-empty.txt"
+    printf '1 none\n2 A CPAD 1 -1 TOUCH 0 0\n3 none TOUCH 319 239\n4 B CPAD 1 1 TOUCH up\n5 none\n' >"$FIX/in-ok.txt"
+    # The circle pad: a value past the page's 156, no y, a word other than CPAD, a second space, a
+    # sign without digits.
+    printf '3 none CPAD 157 0\n' >"$FIX/in-cpadbig.txt"; printf '3 A CPAD 10\n' >"$FIX/in-cpadone.txt"
+    printf '3 A STICK 1 1\n' >"$FIX/in-cpadword.txt"; printf '3 A CPAD 1  1\n' >"$FIX/in-cpadspace.txt"
+    printf '3 A CPAD - 1\n' >"$FIX/in-cpadsign.txt"
+    # The touch screen: x past 319, y past 239, no y, TOUCH before CPAD, a sign, four digits, text
+    # after it, and " TOUCH up" with text glued to it or after it.
+    printf '3 none TOUCH 320 0\n' >"$FIX/in-touchx.txt"; printf '3 none TOUCH 0 240\n' >"$FIX/in-touchy.txt"
+    printf '3 A TOUCH 10\n' >"$FIX/in-touchone.txt"; printf '3 A TOUCH 1 1 CPAD 1 1\n' >"$FIX/in-touchorder.txt"
+    printf '3 A TOUCH -1 0\n' >"$FIX/in-touchneg.txt"; printf '3 A TOUCH 0001 0\n' >"$FIX/in-touchlong.txt"
+    printf '3 A TOUCH 1 1 x\n' >"$FIX/in-touchtail.txt"; printf '3 A TOUCH upx\n' >"$FIX/in-touchup.txt"
+    printf '3 A TOUCH up 1\n' >"$FIX/in-touchup2.txt"
+    # HOME and SLEEP are not accepted yet: no line may follow the word, it is not a button, and it
+    # is written in capitals.
+    printf '3 HOME A\n' >"$FIX/in-homebutton.txt"; printf '3 A+HOME\n' >"$FIX/in-homeplus.txt"
+    printf '3 SLEEP TOUCH 1 1\n' >"$FIX/in-sleeptouch.txt"; printf '3 home\n' >"$FIX/in-homecase.txt"
+    printf '3 A\n3 HOME\n3 SLEEP\n' >"$FIX/in-hometwo.txt"; printf '3 HOME\n3 A\n' >"$FIX/in-homeafter.txt"
+    printf '3 A\n2 HOME\n' >"$FIX/in-homeback.txt"
+    # GYRO and GRAV are not accepted yet: their fields and placement are refused as malformed.
+    printf '3 A GYRO 2147483648 0 0\n' >"$FIX/in-gyrobig.txt"; printf '3 A GYRO 0 -2147483649 0\n' >"$FIX/in-gyrosmall.txt"
+    printf '3 A GYRO 1 2\n' >"$FIX/in-gyrotwo.txt"; printf '3 A GYRO 0 0 00000000001\n' >"$FIX/in-gyrolong.txt"
+    printf '3 A GYRO - 0 0\n' >"$FIX/in-gyrosign.txt"; printf '3 A GYRO +1 0 0\n' >"$FIX/in-gyroplus.txt"
+    printf '3 A GYRO 1  1 1\n' >"$FIX/in-gyrospace.txt"; printf '3 A GYRO 1 1 1 CPAD 1 1\n' >"$FIX/in-gyroorder.txt"
+    printf '3 A TOUCH 1 1 GYRO 1 1 1\n' >"$FIX/in-gyroafter.txt"; printf '3 HOME GYRO 1 1 1\n' >"$FIX/in-gyrohome.txt"
+    printf '3 A gyro 1 1 1\n' >"$FIX/in-gyrocase.txt"
+    printf '3 A GRAV 32768 0 0\n' >"$FIX/in-gravbig.txt"; printf '3 A GRAV 0 -32768 0\n' >"$FIX/in-gravsmall.txt"
+    printf '3 A GRAV 1 2\n' >"$FIX/in-gravtwo.txt"; printf '3 A GRAV 0 0 000001\n' >"$FIX/in-gravlong.txt"
+    printf '3 A GRAV - 0 0\n' >"$FIX/in-gravsign.txt"; printf '3 A GRAV +1 0 0\n' >"$FIX/in-gravplus.txt"
+    printf '3 A GRAV 1 1 1 GYRO 1 1 1\n' >"$FIX/in-gravorder.txt"; printf '3 A TOUCH 1 1 GRAV 1 1 1\n' >"$FIX/in-gravafter.txt"
+    printf '3 HOME GRAV 1 1 1\n' >"$FIX/in-gravhome.txt"
+    printf '1 A TOUCH up\n4 B TOUCH 1 2\n6 none\n@ open /a\n+1 A\n+2 none\n' >"$FIX/in-rec.txt"
+    # Anchors: a relative line before any anchor, an absolute one after one, "+0", an unknown
+    # kind, a name without '/', a '/' in an open name, "//" in a RomFS path, a script that ends
+    # with an anchor, and a RomFS anchor naming no file of --romfs's image (without --romfs it is
+    # accepted: no RomFS read can come).
+    printf '+3 A\n' >"$FIX/in-anrel.txt"; printf '@ open /a\n3 A\n' >"$FIX/in-anabs.txt"
+    printf '@ open /a\n+0 A\n' >"$FIX/in-anzero.txt"; printf '@ file /a\n+1 A\n' >"$FIX/in-ankind.txt"
+    printf '@ open a\n+1 A\n' >"$FIX/in-anslash.txt"; printf '@ open /a/b\n+1 A\n' >"$FIX/in-andir.txt"
+    printf '@ romfs /a//b\n+1 A\n' >"$FIX/in-antwo.txt"; printf '1 A\n@ open /a\n' >"$FIX/in-anend.txt"
+    printf '@ romfs /dir/four.bin\n+1 A\n' >"$FIX/in-annone.txt"
+    # A zero-length file (/dir/empty.bin), a RomFS name that is a prefix of a file's (/dir/two of
+    # two.bin) and one that a file's name is a prefix of, and "+" lines that do not rise within an
+    # anchor.
+    printf '@ romfs /dir/empty.bin\n+1 A\n' >"$FIX/in-anempty.txt"
+    printf '@ romfs /dir/two\n+1 A\n' >"$FIX/in-anprefix.txt"
+    printf '@ romfs /dir/two.bin.x\n+1 A\n' >"$FIX/in-anlong.txt"
+    printf '@ open /a\n+5 A\n+3 none\n' >"$FIX/in-annorise.txt"
+    # The lines are as many as the file holds; a file of 16 MiB or more is refused. in-long.txt
+    # has 60000 lines in 1.3 MB, past every small line limit.
+    awk 'BEGIN { for (i = 1; i <= 60000; ++i) printf "%d %s CPAD %d -1\n", i, (i % 2 ? "A+B" : "none"), i % 150 }' >"$FIX/in-long.txt"
+    head -c 16777216 /dev/zero | tr '\0' '#' >"$FIX/in-huge.txt"
+    rm -f "$FIX/in-missing.txt"
+    in_ok=1
+    for bad in missing norise zero button twice plus space empty cpadbig cpadone cpadword cpadspace cpadsign touchx touchy touchone touchorder touchneg touchlong touchtail touchup touchup2 homebutton homeplus sleeptouch homecase hometwo homeafter homeback gyrobig gyrosmall gyrotwo gyrolong gyrosign gyroplus gyrospace gyroorder gyroafter gyrohome gyrocase gravbig gravsmall gravtwo gravlong gravsign gravplus gravorder gravafter gravhome huge anrel anabs anzero ankind anslash andir antwo anend annone-tree anempty-tree anprefix-tree anlong-tree annorise; do
+      romfs_arg=""
+      case $bad in
+        missing|huge) want='cannot read the file, or it is not smaller than 16777216 bytes' ;;
+        empty|anend) want='the script has no line, or ends with an anchor' ;;
+        ankind|anslash|andir|antwo) want='an anchor is not "@ open /<name>" or "@ romfs /<path>"' ;;
+        anempty-tree|anprefix-tree|anlong-tree)
+          case $bad in anempty-tree) f=/dir/empty.bin ;; anprefix-tree) f=/dir/two ;; *) f=/dir/two.bin.x ;; esac
+          want="the RomFS has no file $f with data"
+          romfs_arg="$FIX/guest/romfs-tree.bin:$(cat "$FIX/guest/romfs-tree.range")" ;;
+        annone-tree) want='the RomFS has no file /dir/four.bin with data'
+          romfs_arg="$FIX/guest/romfs-tree.bin:$(cat "$FIX/guest/romfs-tree.range")" ;;
+        *) want='a line is not "<frame> <buttons>" with rising frames, or "+<frames> <buttons>" after an anchor' ;;
+      esac
+      set +e
+      if [ -n "$romfs_arg" ]; then
+        sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --input-script "$FIX/in-${bad%-tree}.txt" --romfs "$romfs_arg" >"$FIX/guest-badinput.txt" 2>&1; g11=$?
+      else
+        sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --input-script "$FIX/in-$bad.txt" >"$FIX/guest-badinput.txt" 2>&1; g11=$?
+      fi
+      set -e
+      if [ "$g11" -ne 2 ] || [ "$(grep -a '^guest: FAIL' "$FIX/guest-badinput.txt")" != "guest: FAIL input-script: $want" ] ||
+         grep -q '^guest: enter' "$FIX/guest-badinput.txt"; then
+        echo "FAIL: guest accepted --input-script '$bad' (exit $g11)"; tail -2 "$FIX/guest-badinput.txt"; in_ok=0; fail=1
+      fi
+    done
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --input-script "$FIX/in-ok.txt" --input-script "$FIX/in-ok.txt" >"$FIX/guest-twoinput.txt" 2>&1; g12=$?
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --input-script "$FIX/in-ok.txt" >"$FIX/guest-input-smoke.txt" 2>&1; g13=$?
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --input-script "$FIX/in-long.txt" >"$FIX/guest-input-long.txt" 2>&1; g13l=$?
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --input-script "$FIX/in-rec.txt" >"$FIX/guest-input-rec.txt" 2>&1; g13r=$?
+    set -e
+    if [ "$in_ok" -eq 1 ] && [ "$g12" -eq 2 ] && grep -q '^usage: guest <code.elf> \[--romfs' "$FIX/guest-twoinput.txt" &&
+       ! grep -q '^guest: FAIL' "$FIX/guest-twoinput.txt" &&
+       [ "$g13" -eq 0 ] && grep -q '^guest: EXIT ExitProcess$' "$FIX/guest-input-smoke.txt" &&
+       [ "$g13l" -eq 0 ] && grep -q '^guest: EXIT ExitProcess$' "$FIX/guest-input-long.txt" &&
+       [ "$g13r" -eq 0 ] && grep -q '^guest: EXIT ExitProcess$' "$FIX/guest-input-rec.txt"; then
+      echo "ok:   guest refuses a bad or second --input-script (unsupported GYRO/GRAV/HOME/SLEEP included) and runs with a good one, 60000 lines long, and one with TOUCH up and anchors"
+    else
+      echo "FAIL: guest --input-script option (exit $g12, $g13, $g13l, $g13r)"; tail -n 2 "$FIX/guest-twoinput.txt" "$FIX/guest-input-smoke.txt" "$FIX/guest-input-long.txt" "$FIX/guest-input-rec.txt"; fail=1
+    fi
     # f_<name>.c: a C test run with --frames from its first line "// frames: <n>". It must end
     # with exit 4, last guest line "guest: END after <n> frames", PASS("<name>"), and no
     # FAIL/STOP or hand-over report.
@@ -242,6 +345,25 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
         grep -v '^svc ' "$FIX/guest-$tname.txt" | tail -8; fail=1
       fi
     done
+    # The anchor log of f_input_anchor: its three anchors at the frames its own requests name,
+    # once each; f_input_anchor_miss reports its unseen anchor before END, and no other f_
+    # program prints an unseen-anchor line.
+    if [ "$(grep -a '^guest: input anchor' "$FIX/guest-f_input_anchor.txt" | tr '\n' '|')" = "guest: input anchor 1 open /anchor.bin at frame 6|guest: input anchor 2 romfs /dir/three.bin at frame 14|guest: input anchor 3 romfs /one.bin at frame 22|" ]; then
+      echo "ok:   guest program f_input_anchor names its three anchors at frames 6, 14 and 22"
+    else
+      echo "FAIL: f_input_anchor's anchor lines:"; grep -a '^guest: input anchor' "$FIX/guest-f_input_anchor.txt"; fail=1
+    fi
+    unseen_programs=$(for log in "$FIX"/guest-f_*.txt; do
+      if grep -aq 'never seen' "$log"; then basename "$log"; fi
+    done | tr '\n' ' ')
+    if [ "$(grep -a '^guest: input anchor' "$FIX/guest-f_input_anchor_miss.txt")" = "guest: input anchor 1 open /never.bin never seen; 1 script lines not held" ] &&
+       ! grep -aq 'never seen' "$FIX/guest-f_input_anchor.txt" &&
+       [ "$unseen_programs" = "guest-f_input_anchor_miss.txt " ]; then
+      echo "ok:   guest program f_input_anchor_miss names the anchor that never came, and only it does"
+    else
+      echo "FAIL: f_input_anchor_miss's anchor line or the unseen-anchor programs ($unseen_programs):"
+      grep -a '^guest: input anchor' "$FIX/guest-f_input_anchor_miss.txt"; fail=1
+    fi
     # The C tests (tests/guest/guest_test.h). Each must end with PASS("<name>"), print no
     # FAIL, reach no STOP and print no "guest: hand-over:" line (a hand-over must wake only
     # the new owner; a non-owner wake-up is reported but is not a FAIL inside the guest).

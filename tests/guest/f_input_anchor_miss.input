@@ -1,0 +1,4 @@
+# tests/guest/f_input_anchor_miss.c: an anchor that is never seen.
+2 A
+@ open /never.bin
++1 B
