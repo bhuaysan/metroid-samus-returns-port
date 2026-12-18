@@ -116,6 +116,7 @@ void gx_request_dma(const uint32_t* entry) {
   if (mprotect(vram, kVramSize, PROT_READ | PROT_WRITE) != 0) hle_stop("RequestDMA: mprotect");
   memmove(reinterpret_cast<void*>(dst), reinterpret_cast<const void*>(src), size);
   if (mprotect(vram, kVramSize, PROT_READ) != 0) hle_stop("RequestDMA: mprotect");
+  capture_memory(dst, size);   // VRAM's new bytes: the copy, read where it landed
   gsp_complete(kInterruptDma);
 }
 
@@ -187,6 +188,8 @@ void gx_memory_fill(const uint32_t* entry) {
   }
   if (any_vram && mprotect(vram, kVramSize, PROT_READ) != 0)
     hle_stop("MemoryFill: mprotect");
+  for (uint32_t i = 0; i < 2; ++i)
+    if (active[i]) capture_memory(buf[i].start, buf[i].end - buf[i].start);
   if (active[0])
     gsp_complete(kInterruptPsc0);
   else if (active[1])
@@ -234,6 +237,9 @@ void gx_display_transfer(const uint32_t* entry) {
   if (!gx_buffer_ok(src, uint64_t(in_w) * in_h * kBytes[in_fmt]) ||
       !gx_buffer_ok(dst, uint64_t(out_w) * out_h * kBytes[out_fmt]))
     hle_stop("DisplayTransfer 0x%08x to 0x%08x", unsigned(src), unsigned(dst));
+  // GSP loads the framebuffer info "once the GPU finishes processing GX commands 3 or 4"
+  // (GSP Shared Memory, Framebuffer Info): what it would load now.
+  capture_framebuffer_info();
   gsp_complete(kInterruptPpf);
 }
 
@@ -284,6 +290,7 @@ void gx_texture_copy(const uint32_t* entry) {
     hle_stop("TextureCopy 0x%08x+0x%llx to 0x%08x+0x%llx", unsigned(src),
              static_cast<unsigned long long>(in_span), unsigned(dst),
              static_cast<unsigned long long>(out_span));
+  capture_framebuffer_info();
   gsp_complete(kInterruptPpf);
 }
 
@@ -299,6 +306,7 @@ void gx_flush_cache_regions(const uint32_t* entry) {
     if (size == 0) return;
     if (!guest_range_ok(addr, size))
       hle_stop("FlushCacheRegions buffer 0x%08x+0x%x", unsigned(addr), unsigned(size));
+    capture_memory(addr, size);   // what the GPU sees there from now on
   }
 }
 
@@ -315,6 +323,7 @@ void gx_process_command_list(const uint32_t* entry) {
     hle_stop("ProcessCommandList buffer 0x%08x+0x%x", unsigned(addr), unsigned(size));
   if (entry[3] != 0 || entry[7] > 1)
     hle_stop("ProcessCommandList gas 0x%x flush 0x%x", unsigned(entry[3]), unsigned(entry[7]));
+  capture_list(addr, size);
   gsp_raise_interrupt(kInterruptP3D);
 }
 
@@ -468,6 +477,7 @@ void gsp_request(uint32_t* cmd) {
       if (!g_right) hle_stop("ImportDisplayCaptureInfo without the rendering rights");
       const uint8_t* info = gsp_framebuffer_info();
       if (info == nullptr) hle_stop("ImportDisplayCaptureInfo before the shared memory is mapped");
+      capture_framebuffer_info();
       cmd[0] = 0x00180240;      // as on the page
       cmd[1] = 0;               // result
       for (uint32_t screen = 0; screen < 2; ++screen) {
@@ -536,6 +546,7 @@ void gsp_request(uint32_t* cmd) {
           hle_stop("TriggerCmdReqQueue GX command 0x%08x", unsigned(entry[0]));
         queue[0] = uint8_t((index + 1) % kQueueEntries);
         queue[1] = uint8_t(queue[1] - 1);
+        capture_gx(entry);
         if (id == 0)
           gx_request_dma(entry);
         else if (id == 1)
@@ -571,6 +582,7 @@ void gsp_request(uint32_t* cmd) {
           addr >= kLinearEnd || !guest_range_ok(addr, size))
         hle_stop("FlushDataCache 0x%08x+0x%x process 0x%08x", unsigned(addr), unsigned(size),
                  unsigned(cmd[4]));
+      capture_memory(addr, size);   // what the GPU sees there from now on
       cmd[0] = ipc_header(0x8, 1, 0);
       cmd[1] = 0;               // result
       return;
@@ -600,6 +612,7 @@ void gsp_request(uint32_t* cmd) {
           addr >= kLinearEnd || size > kLinearEnd - addr || !guest_range_ok(addr, size))
         hle_stop("StoreDataCache 0x%08x+0x%x process 0x%08x", unsigned(addr), unsigned(size),
                  unsigned(cmd[4]));
+      capture_memory(addr, size);   // what the GPU sees there from now on
       cmd[0] = ipc_header(0x1F, 1, 0);
       cmd[1] = 0;               // result
       return;

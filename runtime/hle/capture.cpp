@@ -1,0 +1,730 @@
+// --capture DIR records what the game hands to the GPU, frame by frame, for pica-replay:
+// capture.bin ("PICACAP", version 1) holds frame records ("FRAM"); index.bin ("PICAIDX",
+// version 1) holds one entry per frame. --boundary PATH publishes each finished frame record
+// into the frame queue of the boundary file the app created (runtime/shared/boundary.h); the
+// record is built by the same code whether it goes to capture.bin, to a slot, or to both.
+// While the ring is full the guest waits for the app (back-pressure). The app asking to stop
+// ends the run with "guest: END the app asked to stop after <n> frames" (exit 5); the app found
+// gone at a wait's timeout (its lock released) ends it with "guest: END the app is gone after
+// <n> frames" (exit 6); a frame larger than a slot stops by name (exit 3). Every end of the
+// process is written to the control page (run_state, exit_code). Without --capture and
+// --boundary every function here returns at once and nothing else in the process changes.
+//
+// What the GPU can read is VRAM and the linear heap. VRAM is written only by GSP's RequestDMA
+// and MemoryFill (both recorded), so its records rebuild it from zeros. The bytes of every range
+// the game flushes from the CPU's data cache are recorded at the flush: FlushDataCache calls
+// svcFlushProcessDataCache with the given handle, address and size (3dbrew
+// "GSPGPU:FlushDataCache", https://www.3dbrew.org/wiki/GSPGPU:FlushDataCache, listed in
+// docs/reference/SOURCES.md); FlushCacheRegions calls svcFlushProcessDataCache for each buffer
+// (3dbrew "GSP Shared Memory", https://www.3dbrew.org/wiki/GSP_Shared_Memory). Linear-heap
+// buffers that a draw reads may have been rewritten without a flush, so before every GX command
+// that reads memory the linear-heap bytes that changed since they were last recorded are
+// recorded too, found by comparing the heap with a copy of what the recording holds; only the
+// pages written since their last compare are compared (write tracking, below). Nothing here
+// decodes a PICA200 register.
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "../guest/guest.h"
+#include "../shared/boundary.h"
+#include "ipc.h"
+#include "svc_handlers.h"
+
+namespace {
+
+// The two files, their headers and the record types.
+constexpr uint32_t kVersion = 1;
+constexpr uint32_t kFrameMagic = 0x4D415246;   // "FRAM"
+constexpr uint32_t kRecordGx = 1, kRecordList = 2, kRecordMemory = 3, kRecordFbInfo = 4;
+constexpr uint32_t kFbInfoBytes = 0x80;   // client 0's top (+0x200) and bottom (+0x240) blocks
+
+FILE* g_data = nullptr;    // DIR/capture.bin
+FILE* g_index = nullptr;   // DIR/index.bin
+boundary::Map g_boundary;  // --boundary: the mapped file, while frames go there
+bool g_on = false;         // either is open: frame records are built
+bool g_exiting = false;    // at_exit is running: a publish must not call exit() again
+bool g_frame_ended = false;  // the boundary ended the run after the last frame was ended
+int g_exit_code = -1;      // the code the process exits with, once capture_exit_code() named it
+uint64_t g_offset = 0;       // where the next frame record starts in capture.bin
+uint32_t g_frame = 0;        // the frame being recorded: VBlank pairs raised before it
+uint8_t* g_buf = nullptr;    // the frame record being built: header, then its records
+uint32_t g_used = 0, g_size = 0, g_records = 0;
+
+// --measure N: the guest's own frame time split into stages, as a mean per frame over each N
+// frames, on one line "guest: MEASURE ..." (stderr). Off (0) by default: the times differ run to
+// run and every other line of the log must not. The stages (ns, summed over the window): the
+// compare of the linear heap with what the recording holds (record_changes without the copies it
+// makes), the copies into the frame record (lists, memory ranges, framebuffer info), the writes
+// of capture.bin, the wait for a free frame slot of the ring and the copy into it (the boundary
+// stages, zero without --boundary). The rest of the frame's
+// wall time is the game's code and every other service call. Two parts of that rest are named on
+// the line's end, "in the game": the DSP's audio frames, as ms per frame, and the write
+// tracking's fault handler (on_sigsegv), as the faults it let through and their time in us, both
+// summed over the block ("over the block": the per-frame "write faults" before is their mean).
+uint32_t g_measure = 0;       // N, 0 while off
+uint64_t g_measure_at = 0;    // when the window began (0: at the next frame boundary)
+uint32_t g_measure_from = 0;  // its first frame
+enum Stage { kCompare, kCopy, kFile, kWait, kSlot, kStages };
+uint64_t g_stage[kStages] = {};
+uint64_t g_pages = 0, g_commands = 0, g_bytes = 0, g_faults = 0;   // summed over the window (faults: at its start)
+uint64_t g_dsp_ns = 0;                 // the audio frames' time in the window
+uint64_t g_dsp_t0 = 0, g_dsp_wait0 = 0;  // the audio frame running: its start, the wait stage then
+uint64_t g_fault_ns_from = 0;          // g_fault_ns at the window's start
+
+uint64_t now_ns() {
+  timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return uint64_t(t.tv_sec) * 1000000000ull + uint64_t(t.tv_nsec);
+}
+uint64_t stage_start() { return g_measure != 0 ? now_ns() : 0; }
+// Adds the time since t0 to a stage while --measure is on; returns now (0 while off).
+uint64_t stage_add(Stage s, uint64_t t0) {
+  if (g_measure == 0) return 0;
+  const uint64_t t = now_ns();
+  g_stage[s] += t - t0;
+  return t;
+}
+
+// The linear heap as a replay of the recording has it so far: zeros at the start, like the heap
+// (fresh anonymous memory, svc_memory.cpp), and every MEMORY record inside the heap is copied
+// here too. g_shadow[i] is the byte at kLinear + i; g_shadow_size grows with the heap.
+// This title's LINEAR memory is 0x30000000-0x38000000 (docs/titles/msr.md sections 4 and 8;
+// 3dbrew "Memory Management", https://www.3dbrew.org/wiki/Memory_Management).
+constexpr uint32_t kLinear = 0x30000000, kLinearEnd = 0x38000000;
+// The heap is compared page by page (memcmp of a page whose bytes are all recorded is the fast
+// path), and a changed page block by block: a run of changed 32-byte blocks is one record. A
+// record costs 16 bytes of header, so a block of 32 keeps the overhead of a lone changed block at
+// a third, where a whole page would record 4 KiB for small vertex buffers.
+constexpr uint32_t kPage = 0x1000, kBlock = 32;
+uint8_t* g_shadow = nullptr;
+uint32_t g_shadow_size = 0;
+
+// Write tracking: which pages of the linear heap may differ from the shadow, so that a compare
+// reads those pages only, not the whole heap before every GX command. A page that a compare left
+// equal to the shadow is made read-only (mprotect); the first write to it raises SIGSEGV, and
+// the handler makes it writable again and marks it dirty: only dirty pages are compared at the
+// next command, and every other page still equals the shadow. Invariant, for each page below
+// g_seen_end: guarded (read-only, equal to the shadow), or dirty (compared at the next command; a
+// read-only commit stays dirty), or freed (not guest memory; never compared again, as the full
+// compare skipped it: a freed linear range is never committed again, since svc_memory.cpp hands
+// linear memory out upwards). Writes that do not fault: the kernel's own, into a system call's
+// buffer (a failed user copy returns EFAULT instead of faulting); the one such call into guest
+// memory is FSFile Read's pread, which calls capture_will_write first. The fault-ahead and the
+// bridged re-guard (below) keep this invariant: a page unguarded ahead of a fault is dirty, a
+// freed or not-writable page is never unguarded, and a bridged re-guard never makes a dirty or a
+// freed page read-only. The store runs again after the handler returns.
+constexpr uint32_t kPages = (kLinearEnd - kLinear) / kPage;
+uint32_t g_dirty[kPages / 32];     // bit i: page i may differ from the shadow (compare it)
+uint32_t g_guarded[kPages / 32];   // bit i: page i is read-only here and equals the shadow
+uint32_t g_seen_end = kLinear;     // the pages below were handed to the tracking, dirty at first
+struct sigaction g_old_segv;       // the action before ours, for a fault that is not ours
+volatile uint32_t g_fault_count = 0;   // tracked writes let through (--measure)
+// The handler's time for those writes, with --measure (ns). Written by the handler only, read by
+// measure_frame(); one guest thread runs at a time and the handler runs on it, so the two never
+// overlap (a 64-bit store is two on this CPU).
+volatile uint64_t g_fault_ns = 0;
+
+// With --measure the shape of the faults and of the re-guard, summed over the run; all of it is
+// touched only while g_measure != 0 (no clock for it in the handler, one load and a branch
+// otherwise). A "frame" is the span between two capture_frame calls. g_seen_now bit i: page i
+// faulted in this frame; g_seen_prev: in the last.
+struct FaultShape {
+  uint64_t distinct = 0;     // first fault of a page in a frame
+  uint64_t refault = 0;      // a fault on a page that already faulted in the same frame
+  uint64_t hot = 0;          // distinct pages that had also faulted in the previous frame
+  uint64_t adjacent = 0;     // distinct pages whose neighbour page had faulted in the frame
+  uint64_t guards = 0;       // re-guard mprotect calls (guard())
+  uint64_t guard_pages = 0;  // the pages they covered
+  uint64_t guard_multi = 0;  // calls that covered a run of more than one page
+  uint64_t guard_bridge = 0; // calls starting within kBridge pages after the compare's previous call
+                             // over pages that are all guarded: one call could have covered both
+  uint64_t guard_ns = 0;     // their time (the mprotect only)
+};
+FaultShape g_shape, g_shape_from;   // g_shape_from: at the window's start
+uint32_t g_seen_now[kPages / 32], g_seen_prev[kPages / 32];
+uint32_t g_guard_last_to = 0;   // the page after the previous guard() call of this compare, 0: none
+constexpr uint32_t kBridge = 8;
+
+bool bit(const uint32_t* set, uint32_t i) { return ((set[i >> 5] >> (i & 31)) & 1u) != 0; }
+void bit_set(uint32_t* set, uint32_t i) { set[i >> 5] |= 1u << (i & 31); }
+void bit_clear(uint32_t* set, uint32_t i) { set[i >> 5] &= ~(1u << (i & 31)); }
+
+// The write-fault path, the records unchanged. A fault costs a trap and return, while comparing a
+// 4 KiB page is cheaper; mprotect costs about the same for one page or eight.
+// (a) Fault ahead: the handler unguards the faulting page and up to kAhead pages after it in the
+//     same mprotect call, each guarded and writable guest memory (the run stops at the first that
+//     is not), and marks them all dirty: a page unguarded ahead is compared at the next command
+//     like a written one, and one the game did not write compares equal and makes no record.
+// (b) Bridged re-guard: the compare's guard() call covers a gap of at most kBridgeMax pages
+//     between two runs when every page of the gap is guarded, not dirty and writable guest
+//     memory: mprotect(PROT_READ) of a page that is already read-only changes nothing for it, so
+//     one call replaces two. A freed page (PROT_NONE, svc_memory.cpp) keeps a stale guard bit,
+//     hence the writable check: a bridge never makes a freed or a dirty page read-only.
+// Both keep the invariant of the write tracking (below): every page below g_seen_end is guarded,
+// dirty or freed.
+// ASSUMPTION: the game fills linear-heap buffers upwards, so the pages after a faulting one are
+// written soon after; flips if the faults a VBlank do not fall with the fault-ahead; a page
+// unguarded ahead that is not written compares equal to the shadow and writes no record.
+constexpr uint32_t kAhead = 8;
+constexpr uint32_t kBridgeMax = kBridge;   // one mprotect call covers a gap of this size as cheaply
+
+// Pages [i, i + n) (all guarded) become writable and dirty in one call; false if mprotect refused.
+bool unguard_run(uint32_t i, uint32_t n) {
+  const uint32_t page = kLinear + i * kPage;
+  if (mprotect(reinterpret_cast<void*>(page), n * kPage, PROT_READ | PROT_WRITE) != 0) return false;
+  for (uint32_t k = i; k < i + n; ++k) {
+    bit_clear(g_guarded, k);
+    bit_set(g_dirty, k);
+  }
+  return true;
+}
+// A guarded page becomes writable and dirty; false if mprotect refused.
+bool unguard(uint32_t i) { return unguard_run(i, 1); }
+
+// (a): the number of pages to unguard for a fault on guarded page i, 1 + those after it that are
+// guarded and writable guest memory, at most kAhead of them.
+uint32_t ahead_run(uint32_t i) {
+  uint32_t n = 1;
+  while (n <= kAhead && i + n < kPages && bit(g_guarded, i + n) &&
+         guest_range_writable(kLinear + (i + n) * kPage, kPage))
+    ++n;
+  return n;
+}
+
+// SIGSEGV: a write to a guarded page is let through once (the instruction runs again when the
+// handler returns); every other fault goes to the action that was there before, by restoring it
+// and returning: the instruction faults again under it, so a write to memory the game may only
+// read (VRAM, HID's block, a freed page) still ends the process as without --capture (exit 139).
+// A page the game freed is no longer writable guest memory: its stale guard bit does not let a
+// write through. Runs on the thread's signal stack (SA_ONSTACK; each guest thread has one,
+// trap.cpp, threads.cpp); only one guest thread runs at a time.
+// With --measure the handler times itself, from its start to the page let through;
+// clock_gettime is safe in a signal handler and errno is saved and restored around it. Without
+// --measure the cost is one load of g_measure and a branch, twice per fault; no clock is read.
+// The FPSCR and d0-d15 the store faulted with come back from the signal frame at sigreturn
+// (tests/guest/f_measure_fault.c checks them around a fault with --measure on).
+void on_sigsegv(int, siginfo_t* info, void*) {
+  const int saved = errno;
+  const uint64_t t0 = g_measure != 0 ? now_ns() : 0;
+  const uint32_t addr = uint32_t(reinterpret_cast<uintptr_t>(info->si_addr));
+  // A signal that was sent (kill, tgkill: si_code <= 0) is no fault of ours, whatever si_addr
+  // holds: hand it on below, raised again under the old action, not run as a tracked write.
+  const bool sent = info->si_code <= 0;
+  if (!sent && addr >= kLinear && addr < kLinearEnd) {
+    const uint32_t i = (addr - kLinear) / kPage;
+    if (bit(g_guarded, i) && guest_range_writable(kLinear + i * kPage, kPage) &&
+        unguard_run(i, ahead_run(i))) {
+      g_fault_count = g_fault_count + 1;
+      if (t0 != 0) {
+        if (bit(g_seen_now, i)) {
+          ++g_shape.refault;
+        } else {
+          bit_set(g_seen_now, i);
+          ++g_shape.distinct;
+          if (bit(g_seen_prev, i)) ++g_shape.hot;
+          if ((i > 0 && bit(g_seen_now, i - 1)) || (i + 1 < kPages && bit(g_seen_now, i + 1)))
+            ++g_shape.adjacent;
+        }
+        g_fault_ns = g_fault_ns + (now_ns() - t0);
+      }
+      errno = saved;
+      return;
+    }
+  }
+  sigaction(SIGSEGV, &g_old_segv, nullptr);
+  // A sent signal does not fault again on return: raise it under the restored action (pending
+  // while this handler runs, delivered at its return). raise is safe in a signal handler.
+  if (sent) raise(SIGSEGV);
+  errno = saved;
+}
+
+void tracking_start() {
+  struct sigaction sa{};
+  sa.sa_sigaction = on_sigsegv;
+  sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+  sigemptyset(&sa.sa_mask);
+  if (sigaction(SIGSEGV, &sa, &g_old_segv) != 0) {
+    fprintf(stderr, "guest: FAIL capture: cannot install the write tracking\n");
+    _exit(2);
+  }
+}
+
+[[noreturn]] void fail(const char* what) {
+  // _exit: this also runs from the atexit handler, where exit() must not be called again.
+  fprintf(stderr, "guest: FAIL capture: %s\n", what);
+  _exit(2);
+}
+
+void put(const void* bytes, uint32_t size) {
+  const uint64_t t0 = stage_start();
+  if (size > g_size - g_used) {
+    uint32_t want = g_size == 0 ? 0x10000 : g_size;
+    while (want - g_used < size) {
+      if (want > 0x80000000u) fail("a frame record is larger than 2 GiB");
+      want *= 2;
+    }
+    uint8_t* grown = static_cast<uint8_t*>(realloc(g_buf, want));
+    if (grown == nullptr) fail("out of memory");
+    g_buf = grown;
+    g_size = want;
+  }
+  memcpy(g_buf + g_used, bytes, size);
+  g_used += size;
+  stage_add(kCopy, t0);
+}
+
+void put_u32(uint32_t value) { put(&value, 4); }
+
+// A record: type, size in bytes (header included, a multiple of 4), then its payload.
+void record(uint32_t type, uint32_t payload) {
+  put_u32(type);
+  put_u32(8 + payload);
+  ++g_records;
+}
+
+void frame_begin() {
+  g_used = 0;
+  g_records = 0;
+  put_u32(kFrameMagic);
+  put_u32(g_frame);
+  put_u32(0);   // the record's size and number of records, filled in by frame_end
+  put_u32(0);
+}
+
+void fbinfo() {
+  static const uint8_t zeros[kFbInfoBytes] = {};
+  const uint8_t* info = gsp_framebuffer_info();
+  record(kRecordFbInfo, kFbInfoBytes);
+  put(info != nullptr ? info : zeros, kFbInfoBytes);
+}
+
+// The boundary's end of this run: the line, the control page, and (outside at_exit) the exit.
+// ended: whether the frame being recorded was ended before the run ended (a publish); at_exit
+// ends it otherwise.
+void boundary_end(int code, const char* line, bool ended = true) {
+  fprintf(stderr, "%s\n", line);
+  if (!g_exiting) g_exit_code = code;   // in at_exit the process ends with the code it has
+  boundary::set_state(g_boundary, boundary::kStopped, g_exit_code);
+  g_boundary.control = nullptr;   // nothing more is published
+  // The frame was ended (and recorded) before the publish that ended the run: at_exit must not
+  // end it a second time, or it would be recorded twice and pica-replay would refuse it.
+  g_frame_ended = ended;
+  if (!g_exiting) exit(code);
+}
+
+// --boundary: the finished frame record into the next slot (boundary.h, publish()).
+void publish() {
+  if (g_boundary.control == nullptr) return;
+  char line[160];
+  uint64_t t0 = stage_start();
+  if (g_measure != 0) {
+    // The wait for a free slot apart from the copy into it: publish()'s own wait, run here first
+    // (one wait at most per try, as there); publish() then finds the slot free, or the stop, or
+    // after its own timeout the app gone, and says so as without --measure.
+    boundary::Control& c = *g_boundary.control;
+    for (;;) {
+      const uint32_t seen = boundary::load(c.app_signal);
+      if (boundary::load(c.app_request) == boundary::kStop ||
+          g_frame - boundary::load(c.frame_done) < boundary::kFrameSlots ||
+          !boundary::wait(c.app_signal, seen, c.wait_ms))
+        break;
+    }
+    t0 = stage_add(kWait, t0);
+  }
+  const boundary::Publish published = boundary::publish(g_boundary, g_frame, g_buf, g_used);
+  stage_add(kSlot, t0);
+  switch (published) {
+    case boundary::Publish::kOk:
+      return;
+    case boundary::Publish::kStop:
+      snprintf(line, sizeof line, "guest: END the app asked to stop after %u frames", g_frame);
+      return boundary_end(5, line);
+    case boundary::Publish::kGone:
+      snprintf(line, sizeof line, "guest: END the app is gone after %u frames", g_frame);
+      return boundary_end(6, line);
+    case boundary::Publish::kTooBig:
+      snprintf(line, sizeof line,
+               "guest: STOP boundary: frame %u is %u bytes, a slot holds %u", g_frame, g_used,
+               boundary::kFrameSlotBytes - boundary::kSlotHeaderBytes);
+      return boundary_end(3, line);
+  }
+}
+
+// The frame record ends with the framebuffer info as it is now; it goes to capture.bin and its
+// entry to index.bin, and both are flushed, so a run that is killed leaves whole frames.
+void frame_end() {
+  fbinfo();
+  memcpy(g_buf + 8, &g_used, 4);
+  memcpy(g_buf + 12, &g_records, 4);
+  g_bytes += g_used;
+  if (g_data != nullptr) {
+    const uint64_t t0 = stage_start();
+    const uint32_t entry[4] = {g_frame, g_used, uint32_t(g_offset), uint32_t(g_offset >> 32)};
+    if (fwrite(g_buf, 1, g_used, g_data) != g_used || fwrite(entry, 4, 4, g_index) != 4 ||
+        fflush(g_data) != 0 || fflush(g_index) != 0)
+      fail("cannot write the recording");
+    g_offset += g_used;
+    stage_add(kFile, t0);
+  }
+  publish();
+}
+
+// --measure: a frame whose game time (its wall time less the stages above) reaches kStallNs
+// prints "guest: STALL frame <f> game <ms> ms of <ms> | in it: save <ms> dsp <ms> write-fault
+// handler <ms> | process: <n> voluntary switches, <n> involuntary, <n> major faults, <n> minor,
+// user <ms> system <ms>". The rusage is the whole process's (RUSAGE_SELF, man7.org getrusage(2),
+// https://man7.org/linux/man-pages/man2/getrusage.2.html, listed in docs/reference/SOURCES.md)
+// from frame boundary to frame boundary: a game time far above user + system is time the guest
+// was blocked, not busy. A frame of 30 ms or more of game time is worth a line; at most kStallCap
+// lines a run.
+constexpr uint64_t kStallNs = 30000000;
+constexpr uint32_t kStallCap = 200;
+uint64_t g_stall_t = 0, g_stall_parts = 0, g_stall_dsp = 0, g_stall_fault = 0;
+uint64_t g_save_ns = 0, g_stall_save = 0;   // the save steps' time (capture_measure_save)
+rusage g_stall_ru{};
+uint32_t g_stall_lines = 0;
+uint64_t stage_sum() {
+  uint64_t parts = 0;
+  for (uint64_t v : g_stage) parts += v;
+  return parts;
+}
+void stall_check(uint32_t frame, uint64_t t) {
+  rusage ru;
+  getrusage(RUSAGE_SELF, &ru);
+  if (g_stall_t != 0 && g_stall_lines < kStallCap) {
+    const uint64_t wall = t - g_stall_t, other = stage_sum() - g_stall_parts;
+    const uint64_t game = wall > other ? wall - other : 0;
+    if (game >= kStallNs) {
+      ++g_stall_lines;
+      const auto ms = [](const timeval& a, const timeval& b) {
+        return double(a.tv_sec - b.tv_sec) * 1e3 + double(a.tv_usec - b.tv_usec) / 1e3;
+      };
+      const rusage& r0 = g_stall_ru;
+      fprintf(stderr,
+              "guest: STALL frame %u game %.3f ms of %.3f | in it: save %.3f dsp %.3f write-fault "
+              "handler %.3f ms | process: %ld voluntary switches, %ld involuntary, %ld major "
+              "faults, %ld minor, user %.3f system %.3f ms\n",
+              frame - 1, double(game) / 1e6, double(wall) / 1e6,
+              double(g_save_ns - g_stall_save) / 1e6, double(g_dsp_ns - g_stall_dsp) / 1e6,
+              double(g_fault_ns - g_stall_fault) / 1e6, long(ru.ru_nvcsw - r0.ru_nvcsw),
+              long(ru.ru_nivcsw - r0.ru_nivcsw), long(ru.ru_majflt - r0.ru_majflt),
+              long(ru.ru_minflt - r0.ru_minflt), ms(ru.ru_utime, r0.ru_utime),
+              ms(ru.ru_stime, r0.ru_stime));
+    }
+  }
+  g_stall_t = t, g_stall_ru = ru, g_stall_save = g_save_ns, g_stall_fault = g_fault_ns;
+}
+
+// --measure: at a frame boundary, the line for the window that ends here, every N frames.
+void measure_reset(uint64_t at, uint32_t frame) {
+  g_measure_at = at, g_measure_from = frame;
+  for (uint64_t& v : g_stage) v = 0;
+  g_pages = g_commands = g_bytes = 0;
+  g_faults = g_fault_count;
+  g_dsp_ns = 0, g_fault_ns_from = g_fault_ns;
+  g_shape_from = g_shape;
+}
+void measure_window(uint32_t frame, uint64_t t);
+void measure_frame(uint32_t frame) {
+  if (g_measure == 0) return;
+  memcpy(g_seen_prev, g_seen_now, sizeof g_seen_now);   // the frame that ends here is the previous one
+  memset(g_seen_now, 0, sizeof g_seen_now);
+  const uint64_t t = now_ns();
+  stall_check(frame, t);
+  measure_window(frame, t);
+  g_stall_parts = stage_sum(), g_stall_dsp = g_dsp_ns;   // after the window's reset, if any
+}
+void measure_window(uint32_t frame, uint64_t t) {
+  if (g_measure_at == 0) return measure_reset(t, frame);   // the first window starts here
+  const uint32_t n = frame - g_measure_from;
+  if (n < g_measure) return;
+  const double f = 1e6 * n;
+  const uint64_t all = t - g_measure_at;
+  uint64_t parts = 0;
+  for (uint64_t v : g_stage) parts += v;
+  fprintf(stderr,
+          "guest: MEASURE frames %u-%u, mean ms per frame: frame %.3f | game %.3f | compare %.3f "
+          "copy %.3f file %.3f | wait %.3f slot %.3f | per frame: %.1f GX commands, %.0f heap "
+          "pages compared, %.1f write faults, %.0f record bytes | in the game: dsp %.3f ms per "
+          "frame, the write-fault handler over the block: %u faults, %.0f us\n",
+          g_measure_from, frame - 1, double(all) / f, double(all - parts) / f,
+          double(g_stage[kCompare]) / f, double(g_stage[kCopy]) / f, double(g_stage[kFile]) / f,
+          double(g_stage[kWait]) / f, double(g_stage[kSlot]) / f, double(g_commands) / n,
+          double(g_pages) / n, double(g_fault_count - g_faults) / n, double(g_bytes) / n,
+          double(g_dsp_ns) / f, unsigned(g_fault_count - g_faults),
+          double(g_fault_ns - g_fault_ns_from) / 1e3);
+  const FaultShape& s1 = g_shape;
+  const FaultShape& s0 = g_shape_from;
+  const double distinct = double(s1.distinct - s0.distinct);
+  const double guards = double(s1.guards - s0.guards);
+  fprintf(stderr,
+          "guest: MEASURE faults frames %u-%u, per frame: %.1f faults, %.1f distinct pages, %.1f "
+          "re-faults, %.1f adjacent to an earlier page | hot pages %.1f of those %.1f (%.1f%%) | "
+          "re-guard per frame: %.1f mprotect calls, %.1f pages, %.1f multi-page, %.1f bridgeable, "
+          "%.3f ms (%.1f us a call)\n",
+          g_measure_from, frame - 1, double(g_fault_count - g_faults) / n, distinct / n,
+          double(s1.refault - s0.refault) / n, double(s1.adjacent - s0.adjacent) / n,
+          double(s1.hot - s0.hot) / n, distinct / n,
+          distinct > 0 ? 100.0 * double(s1.hot - s0.hot) / distinct : 0.0, guards / n,
+          double(s1.guard_pages - s0.guard_pages) / n, double(s1.guard_multi - s0.guard_multi) / n,
+          double(s1.guard_bridge - s0.guard_bridge) / n, double(s1.guard_ns - s0.guard_ns) / f,
+          guards > 0 ? double(s1.guard_ns - s0.guard_ns) / 1e3 / guards : 0.0);
+  measure_reset(t, frame);
+}
+
+// Any exit (ExitProcess, STOP, END) ends the frame being recorded; with --boundary it is
+// published and the guest's end written to the control page.
+void at_exit() {
+  if (!g_on) return;
+  g_exiting = true;
+  if (!g_frame_ended) frame_end();
+  if (g_data != nullptr && (fclose(g_data) != 0 || fclose(g_index) != 0))
+    fail("cannot write the recording");
+  g_data = nullptr;
+  if (g_boundary.control != nullptr) boundary::set_state(g_boundary, boundary::kStopped, g_exit_code);
+  g_on = false;
+}
+
+// Frame records are built from the first --capture or --boundary on, once.
+void start() {
+  if (g_on) return;
+  g_on = true;
+  tracking_start();
+  frame_begin();
+  atexit(at_exit);
+}
+
+FILE* create(const char* dir, const char* name, const char magic[8], uint32_t third) {
+  char path[4096];
+  if (snprintf(path, sizeof path, "%s/%s", dir, name) >= int(sizeof path)) return nullptr;
+  const int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0644);
+  FILE* file = fd < 0 ? nullptr : fdopen(fd, "wb");
+  if (file == nullptr) return nullptr;
+  const uint32_t words[2] = {kVersion, third};
+  if (fwrite(magic, 1, 8, file) != 8 || fwrite(words, 4, 2, file) != 2) return nullptr;
+  return file;
+}
+
+// The shadow covers the linear heap up to `end`, in whole pages (new bytes zero, as the heap's
+// are).
+void shadow_grow(uint32_t end) {
+  const uint32_t want = (end - kLinear + kPage - 1) & ~(kPage - 1);
+  if (want <= g_shadow_size) return;
+  uint8_t* grown = static_cast<uint8_t*>(realloc(g_shadow, want));
+  if (grown == nullptr) fail("out of memory");
+  memset(grown + g_shadow_size, 0, want - g_shadow_size);
+  g_shadow = grown;
+  g_shadow_size = want;
+}
+
+// Write-protects pages [from, to) (indices) that a compare left equal to the shadow.
+void guard(uint32_t from, uint32_t to) {
+  if (from == to) return;
+  const uint64_t t0 = stage_start();
+  if (mprotect(reinterpret_cast<void*>(kLinear + from * kPage), (to - from) * kPage, PROT_READ) != 0)
+    fail("cannot write-protect the linear heap");
+  if (g_measure != 0) {
+    g_shape.guard_ns += now_ns() - t0;
+    ++g_shape.guards;
+    g_shape.guard_pages += to - from;
+    if (to - from > 1) ++g_shape.guard_multi;
+    bool bridge = g_guard_last_to != 0 && from > g_guard_last_to && from - g_guard_last_to <= kBridge;
+    for (uint32_t k = g_guard_last_to; bridge && k < from; ++k) bridge = bit(g_guarded, k);
+    if (bridge) ++g_shape.guard_bridge;
+    g_guard_last_to = to;
+  }
+  for (uint32_t i = from; i < to; ++i) bit_set(g_guarded, i);
+}
+
+// (b): whether the open guard run [from, to) may grow to page `at` over the pages between: at most
+// kBridgeMax of them, each guarded, not dirty and writable guest memory (a freed page's guard bit
+// may be stale), so the call that makes them read-only again changes none of them.
+bool bridgeable(uint32_t from, uint32_t to, uint32_t at) {
+  if (from == to || at - to > kBridgeMax) return false;
+  for (uint32_t k = to; k < at; ++k)
+    if (!bit(g_guarded, k) || bit(g_dirty, k) || !guest_range_writable(kLinear + k * kPage, kPage))
+      return false;
+  return true;
+}
+
+// One MEMORY record per run of 32-byte blocks of the linear heap whose bytes differ from what the
+// recording holds, in address order; afterwards a replay's heap equals the guest's. Only the
+// dirty pages are compared (write tracking, above); every other page equals the shadow, so the
+// records are those a compare of every page writes (a run that reaches a page not compared ends
+// at its start, as it ends at a page found equal). A page that is not guest memory (freed) is
+// skipped: nothing may read it. A compared page that is writable guest memory is guarded again;
+// one that is not writable (a read-only commit) stays dirty and is compared at every command.
+void record_changes() {
+  const uint64_t t0 = stage_start();
+  const uint64_t copied = g_stage[kCopy];
+  const uint32_t end = linear_heap_end();
+  shadow_grow(end);
+  for (; g_seen_end < end; g_seen_end += kPage) bit_set(g_dirty, (g_seen_end - kLinear) / kPage);
+  uint32_t run = 0;   // the start of the open run, 0 while none is open
+  const auto close = [&run](uint32_t at) {
+    if (run != 0) capture_memory(run, at - run);
+    run = 0;
+  };
+  const uint32_t pages = (end - kLinear) / kPage;
+  uint32_t next = 0;                  // the page after the last one compared
+  uint32_t guard_from = 0, guard_to = 0;   // the pages to guard, a run of indices
+  g_guard_last_to = 0;
+  for (uint32_t w = 0; w < (pages + 31) / 32; ++w) {
+    for (uint32_t bits = g_dirty[w]; bits != 0; bits &= bits - 1) {
+      const uint32_t i = w * 32 + uint32_t(__builtin_ctz(bits));
+      const uint32_t page = kLinear + i * kPage;
+      if (i != next) close(kLinear + next * kPage);   // the pages between equal the shadow
+      next = i + 1;
+      ++g_pages;
+      if (!guest_range_ok(page, kPage)) {   // freed: never guest memory again
+        close(page);
+        bit_clear(g_dirty, i);
+        continue;
+      }
+      const uint8_t* now = reinterpret_cast<const uint8_t*>(page);
+      const uint8_t* had = g_shadow + (page - kLinear);
+      if (memcmp(now, had, kPage) == 0) {
+        close(page);
+      } else {
+        for (uint32_t b = 0; b < kPage; b += kBlock) {
+          if (memcmp(now + b, had + b, kBlock) == 0)
+            close(page + b);
+          else if (run == 0)
+            run = page + b;
+        }
+      }
+      if (!guest_range_writable(page, kPage)) continue;
+      bit_clear(g_dirty, i);
+      if (i != guard_to && !bridgeable(guard_from, guard_to, i))
+        guard(guard_from, guard_to), guard_from = i;
+      guard_to = i + 1;
+    }
+  }
+  close(kLinear + next * kPage);
+  // After the compare and its records (which read the pages): nothing has written since.
+  guard(guard_from, guard_to);
+  if (g_measure != 0) g_stage[kCompare] += now_ns() - t0 - (g_stage[kCopy] - copied);
+}
+
+}  // namespace
+
+bool capture_set(const char* dir, const char** why) {
+  *why = "the directory name is empty";
+  if (dir[0] == 0) return false;
+  *why = "cannot make the directory";
+  if (mkdir(dir, 0755) != 0 && errno != EEXIST) return false;
+  *why = "cannot create capture.bin and index.bin in the directory";
+  g_data = create(dir, "capture.bin", "PICACAP", 16);   // version, offset of the first frame
+  g_index = create(dir, "index.bin", "PICAIDX", 16);    // version, bytes per entry
+  if (g_data == nullptr || g_index == nullptr) return false;
+  g_offset = 16;
+  start();
+  return true;
+}
+
+bool capture_boundary_set(const char* path, const char** why) {
+  // The first frame published is the one being recorded: 0 (this guest starts at frame 0).
+  if (!boundary::attach(path, &g_boundary, why, g_frame)) {
+    g_boundary.control = nullptr;
+    return false;
+  }
+  boundary::set_state(g_boundary, boundary::kRunning, 0);
+  start();
+  return true;
+}
+
+void capture_exit_code(int code) { g_exit_code = code; }
+
+bool capture_measure_on() { return g_measure != 0; }
+void capture_measure_save(uint64_t ns) { g_save_ns += ns; }
+
+void capture_gx(const uint32_t* entry) {
+  if (!g_on) return;
+  // Every command reads memory but FlushCacheRegions (5), which records its buffers itself.
+  ++g_commands;
+  if ((entry[0] & 0xFF) != 5) record_changes();
+  record(kRecordGx, 32);
+  put(entry, 32);
+}
+
+void capture_list(uint32_t addr, uint32_t size) {
+  if (!g_on) return;
+  record(kRecordList, 8 + size);   // ProcessCommandList: size is a multiple of 8
+  put_u32(addr);
+  put_u32(size);
+  put(reinterpret_cast<const void*>(addr), size);
+}
+
+void capture_memory(uint32_t addr, uint32_t size) {
+  if (!g_on) return;
+  static const uint8_t zeros[3] = {};
+  const uint32_t pad = (4 - size % 4) % 4;
+  if (size > 0xFFFFFFF0u - pad) fail("a memory range is larger than 4 GiB");
+  record(kRecordMemory, 8 + size + pad);
+  put_u32(addr);
+  put_u32(size);
+  put(reinterpret_cast<const void*>(addr), size);
+  put(zeros, pad);
+  if (addr >= kLinear && addr < kLinearEnd) {   // what a replay now holds there
+    const uint32_t n = size < kLinearEnd - addr ? size : kLinearEnd - addr;
+    shadow_grow(addr + n);
+    memcpy(g_shadow + (addr - kLinear), reinterpret_cast<const void*>(addr), n);
+  }
+}
+
+void capture_framebuffer_info() {
+  if (!g_on) return;
+  fbinfo();
+}
+
+void capture_frame(uint32_t frame) {
+  if (!g_on) return;
+  frame_end();
+  g_frame = frame;
+  frame_begin();
+  measure_frame(frame);
+}
+
+// A system call is about to write [addr, addr+size) of guest memory: the kernel's write does not
+// fault (pread via read returns EFAULT instead of raising SIGSEGV), so the guarded pages there
+// become writable and dirty now.
+void capture_will_write(uint32_t addr, uint32_t size) {
+  if (!g_on || size == 0) return;
+  const uint64_t from = addr > kLinear ? addr : kLinear;
+  const uint64_t to = uint64_t(addr) + size < kLinearEnd ? uint64_t(addr) + size : kLinearEnd;
+  constexpr uint32_t page = 0x1000;   // the tracking's page size
+  for (uint64_t i = (from - kLinear) / page; from < to && kLinear + i * page < to; ++i)
+    if (bit(g_guarded, uint32_t(i)) && !unguard(uint32_t(i))) fail("cannot make the linear heap writable");
+}
+
+// --measure: around each audio frame of the DSP, so that the MEASURE line names its time inside
+// the game's. Nothing without --measure.
+void capture_dsp_begin() {
+  if (g_measure == 0) return;
+  g_dsp_wait0 = g_stage[kWait];
+  g_dsp_t0 = now_ns();
+}
+void capture_dsp_end() {
+  if (g_measure == 0 || g_dsp_t0 == 0) return;
+  g_dsp_ns += (now_ns() - g_dsp_t0) - (g_stage[kWait] - g_dsp_wait0);
+  g_dsp_t0 = 0;
+}
+
+bool capture_measure_set(const char* text, const char** why) {
+  *why = "not a number of frames from 1 to 100000";
+  if (text[0] < '1' || text[0] > '9') return false;
+  char* end = nullptr;
+  const unsigned long n = strtoul(text, &end, 10);
+  if (*end != 0 || n > 100000) return false;
+  g_measure = uint32_t(n);
+  return true;
+}

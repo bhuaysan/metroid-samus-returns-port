@@ -302,6 +302,7 @@ void end_if_done() {
     hid_input_report_unseen();
     fprintf(stderr, "dsp: %u audio frames\n", unsigned(g_audio_frames));
     fprintf(stderr, "guest: END after %u frames\n", unsigned(g_frames));
+    capture_exit_code(4);
     exit(4);
   }
 }
@@ -382,6 +383,7 @@ void idle_vblank(uint64_t at, bool alone, bool timeout) {
     wake_waiters(relay);
     if (pair) {
       ++g_frames;
+      capture_frame(g_frames);   // --capture: the frame before it is complete
       KObject* input[kHidFrameEvents];
       for (uint32_t i = 0, n = hid_input_frame(g_frames, g_ticks, input); i < n; ++i) {
         input[i]->b = 1;
