@@ -23,8 +23,8 @@
 // 1e-6 degree (the carry, before and after, below 0.05); rest; 20.5 degrees of yaw in one frame,
 // then rest; turns of 19 to 22 degrees in one frame, 656 x 2^-16 (0.01 degree) apart, each followed
 // by a frame at rest: just past one entry's cap, whose rest must arrive at the next frame (the carry
-// below 0.05 at every frame but those turns'). The model is computed in double; the game's
-// arithmetic is float under its own ASSUMPTION in ipc_hid.cpp.
+// below 0.05 at every frame but those turns'). This test computes the same model in double, as
+// runtime/hle/ipc_hid.cpp does.
 #define PHASE1_END 10000u
 #define PHASE2_END 10060u
 #define PHASE3_END 10660u
