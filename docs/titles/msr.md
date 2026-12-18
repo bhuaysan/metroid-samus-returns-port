@@ -280,8 +280,10 @@ Read from `build/import/code.elf` at the addresses below.
 - Its caller at `0x00137f34` calls it at `0x00137fc8`. After success it calls the
   helper at `0x001c90c8` (`0x00137fd8`-`0x00137fe4`) with the block handle, size
   `0x2B0` and permission 1. The helper rounds the size up to `0x1000`
-  (`0x001c90c8`-`0x001c90e0`) and issues `MapMemoryBlock` (`svc 0x1f`) at
-  `0x001c9150` with the block handle, the rounded size and permission 1.
+  (`0x001c90c8`-`0x001c90e0`), allocates the mapping address for that rounded size
+  through `0x001adc50` at `0x001c9128`, and issues `MapMemoryBlock` (`svc 0x1f`) at
+  `0x001c9150` with the block handle, that returned address, permission 1 and
+  DONTCARE `0x10000000`.
 - The caller then loads the mapped block base (`0x00137fe8`) and stores pointers
   to block `+0xA8`, `+0x108`, `+0x158` and `+0x238` (`0x00137fe8`-`0x0013800c`).
 
