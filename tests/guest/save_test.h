@@ -6,8 +6,11 @@
 // (https://www.3dbrew.org/wiki/FS:ControlArchive), "FSFile:Read"
 // (https://www.3dbrew.org/wiki/FSFile:Read), "FSFile:Write"
 // (https://www.3dbrew.org/wiki/FSFile:Write), "FSFile:SetSize"
-// (https://www.3dbrew.org/wiki/FSFile:SetSize) and "FSFile:Close"
-// (https://www.3dbrew.org/wiki/FSFile:Close). Header only; every function is static inline.
+// (https://www.3dbrew.org/wiki/FSFile:SetSize), "FSFile:Close"
+// (https://www.3dbrew.org/wiki/FSFile:Close), "FS:OpenDirectory"
+// (https://www.3dbrew.org/wiki/FS:OpenDirectory), "FSDir:Read"
+// (https://www.3dbrew.org/wiki/FSDir:Read) and "FSDir:Close"
+// (https://www.3dbrew.org/wiki/FSDir:Close). Header only; every function is static inline.
 #ifndef TESTS_GUEST_SAVE_TEST_H
 #define TESTS_GUEST_SAVE_TEST_H
 
@@ -55,6 +58,34 @@ static inline uint32_t sv_save_archive(uint32_t fs) {
   sv_open_archive(fs, 4, 1);
   CHECK(t_cmd()[0] == 0x080C00C0u && t_cmd()[1] == 0 && t_cmd()[2] != 0 && t_cmd()[3] == 0);
   return t_cmd()[2];
+}
+
+// OpenDirectory in archive `handle`, of a path type and `bytes` bytes at `path`, with the
+// page's `(PathSize << 14) | 2` descriptor.
+static inline void sv_open_dir(uint32_t fs, uint32_t archive, uint32_t type,
+                               const void* path, uint32_t bytes) {
+  uint32_t* cmd = t_cmd();
+  cmd[0] = 0x080B0102u; cmd[1] = archive; cmd[2] = 0; cmd[3] = type; cmd[4] = bytes;
+  cmd[5] = (bytes << 14) | 2; cmd[6] = (uint32_t)path;
+  sv_send(fs);
+}
+
+// FSDir Read of `count` entries into `out`, with the descriptor of the page's write-only
+// `count * 0x228` byte buffer; this title's wrapper builds it as
+// `((Entry Count * 0x228) << 4) | 0xC` (docs/titles/msr.md, section 13).
+static inline void sv_dir_read(uint32_t dir, uint32_t count, void* out) {
+  uint32_t* cmd = t_cmd();
+  cmd[0] = 0x08010042u; cmd[1] = count;
+  cmd[2] = ((count * 0x228u) << 4) | 0xCu;
+  cmd[3] = (uint32_t)out;
+  sv_send(dir);
+}
+
+// FSDir Close.
+static inline void sv_dir_close(uint32_t dir) {
+  uint32_t* cmd = t_cmd();
+  cmd[0] = 0x08020000u;
+  sv_send(dir);
 }
 
 #endif  // TESTS_GUEST_SAVE_TEST_H
