@@ -162,7 +162,8 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     fi
     # --stop-at-frame stops at the same idle where --frames would end the run, naming the frame:
     # the log before STOP is the --frames log before its dsp/END lines, and with both at the same
-    # frame the STOP comes first. --frames 1 on a stuck program ends in its STOP, not in END.
+    # frame the STOP comes first. --frames 1 on a stuck program ends in its STOP, not in END. When
+    # no VBlank can be raised after the counted pair, the next idle still stops at that frame.
     set +e
     sh tools/run-guest.sh "$FIX/guest/f_clock_vblank_overdue.elf" 30 "$FIX/guest/guest" \
       --stop-at-frame 2 >"$FIX/guest-stop-at-frame.txt" 2>&1; g_stop_at_frame=$?
@@ -172,6 +173,8 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
       --frames 2 --stop-at-frame 2 >"$FIX/guest-both-at-frame.txt" 2>&1; g_both_at_frame=$?
     sh tools/run-guest.sh "$FIX/guest/s_gsp_vblank_no_waiter.elf" 30 "$FIX/guest/guest" \
       --frames 1 >"$FIX/guest-stuck-frames1.txt" 2>&1; g_stuck_frames1=$?
+    sh tools/run-guest.sh "$FIX/guest/f_vblank_gone.elf" 30 "$FIX/guest/guest" \
+      --stop-at-frame 1 >"$FIX/guest-stop-at-gone.txt" 2>&1; g_stop_at_gone=$?
     set -e
     grep -av '^guest: STOP' "$FIX/guest-stop-at-frame.txt" >"$FIX/guest-stop-at-frame-head.txt"
     grep -av '^dsp: \|^guest: END' "$FIX/guest-end-at-frame.txt" >"$FIX/guest-end-at-frame-head.txt"
@@ -184,12 +187,15 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
        grep -qx 'guest: STOP forced at frame 2 (test)' "$FIX/guest-both-at-frame.txt" &&
        [ "$g_stuck_frames1" -eq 3 ] &&
        grep -qx 'guest: STOP no guest thread can run: every one is waiting or has ended' "$FIX/guest-stuck-frames1.txt" &&
-       ! grep -q '^guest: END' "$FIX/guest-stuck-frames1.txt"; then
+       ! grep -q '^guest: END' "$FIX/guest-stuck-frames1.txt" &&
+       [ "$g_stop_at_gone" -eq 3 ] &&
+       grep -qx 'guest: STOP forced at frame 1 (test)' "$FIX/guest-stop-at-gone.txt"; then
       echo "ok:   --stop-at-frame stops where --frames ends, and --frames 1 on a stuck program stops"
     else
-      echo "FAIL: --stop-at-frame or --frames 1 on a stuck program (exit $g_stop_at_frame, $g_end_at_frame, $g_both_at_frame, $g_stuck_frames1):"
+      echo "FAIL: --stop-at-frame or --frames 1 on a stuck program (exit $g_stop_at_frame, $g_end_at_frame, $g_both_at_frame, $g_stuck_frames1, $g_stop_at_gone):"
       grep -v '^svc ' "$FIX/guest-stop-at-frame.txt" | tail -5
-      grep -v '^svc ' "$FIX/guest-stuck-frames1.txt" | tail -3; fail=1
+      grep -v '^svc ' "$FIX/guest-stuck-frames1.txt" | tail -3
+      grep -v '^svc ' "$FIX/guest-stop-at-gone.txt" | tail -3; fail=1
     fi
     # Both Thumb-code ranges passed by the test keep every instruction-shaped word untouched
     # and uncounted; the normal ARM rewrite kinds outside them are still rewritten and counted.

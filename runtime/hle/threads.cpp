@@ -370,6 +370,7 @@ void idle_vblank(uint64_t at, bool alone, bool timeout) {
   end_if_done();
   bool pair = false;
   KObject* relay = gsp_vblank(&pair);
+  if (relay == nullptr) hle_stop("%s", kStuck);   // nothing to raise, and nothing else to wake
   if (pair) {
     if (at > g_ticks) g_ticks = at;
     g_vblank_k = next_vblank_index(g_ticks);
@@ -386,6 +387,15 @@ void idle_vblank(uint64_t at, bool alone, bool timeout) {
   idle_vblank_rest(alone, timeout);
 }
 
+// While no VBlank can be raised, a clock jump from `from` passes the grid points up to the clock
+// without a pair, and they are not owed later. A grid point the clock had passed already, by
+// service-call steps while a VBlank could be raised, stays due: the next idle that can raise one
+// raises it at once.
+void skip_vblanks(uint64_t from) {
+  if (vblank_at(g_vblank_k) > from && vblank_at(g_vblank_k) <= g_ticks)
+    g_vblank_k = next_vblank_index(g_ticks);
+}
+
 // The event-selection loop of hand_over: while no thread is ready, the clock moves on to the
 // earliest event in clock order: pending GX completions, the next VBlank pair or audio frame on
 // its grid point, or the earliest wake time of a sleeper or of a timed wait: the clock jumps to
@@ -395,7 +405,7 @@ void idle_vblank(uint64_t at, bool alone, bool timeout) {
 // frames and VBlanks are the only events left; with no event due, a poller goes on (there is no
 // service event that could wake it); otherwise the run stops by name because nothing can wake a
 // thread. Grid points of a source that cannot be raised (no relay event, unmapped shared memory,
-// skip-PDC flags, or a sleeping DSP) are skipped, not waited on.
+// skip-PDC flags, or a sleeping DSP) are skipped, not waited on (skip_vblanks).
 // ASSUMPTION: at equal ticks a VBlank pair comes before a wake time or timeout and before an
 // audio frame, and a wake time or timeout comes before an audio frame (the code's "audio < wake"
 // is strict); no saved page orders them; flips if a trace of the game's sleeps and the DSP shows
@@ -411,7 +421,6 @@ void hand_over_rest() {
     const bool completions = gsp_completions_pending();
     const bool vblank_on = gsp_idle_possible();
     const uint64_t vblank = vblank_on ? vblank_at(g_vblank_k) : UINT64_MAX;
-    if (!vblank_on) g_vblank_k = next_vblank_index(g_ticks);
     if (wake == UINT64_MAX) {
       if (completions) {
         idle_vblank(g_ticks, true, false);
@@ -429,15 +438,19 @@ void hand_over_rest() {
           g_owner = best_ready();
           continue;
         }
-        hle_stop("%s", kStuck);
+        // idle_vblank stops by name: its last-VBlank check, then end_if_done (the first idle
+        // after the counted pair ends or stops the run), then no relay event to signal.
+        idle_vblank(g_ticks, true, false);
+        continue;
       }
       if (vblank != UINT64_MAX && (audio == UINT64_MAX || vblank <= audio)) {
         idle_vblank(vblank, true, false);
       } else {
         // Only an audio frame with no VBlank possible is the audio-only case: with a VBlank
         // possible, a later pair can still wake a thread (idle_audio(.., false)).
+        const uint64_t from = g_ticks;
         idle_audio(audio, !vblank_on);
-        if (!vblank_on) g_vblank_k = next_vblank_index(g_ticks);
+        if (!vblank_on) skip_vblanks(from);
       }
       continue;
     }
@@ -454,12 +467,14 @@ void hand_over_rest() {
       continue;
     }
     if (audio != UINT64_MAX && audio < wake && (vblank == UINT64_MAX || audio < vblank)) {
+      const uint64_t from = g_ticks;
       idle_audio(audio, false);
-      if (!vblank_on) g_vblank_k = next_vblank_index(g_ticks);
+      if (!vblank_on) skip_vblanks(from);
       continue;
     }
+    const uint64_t from = g_ticks;
     if (wake > g_ticks) g_ticks = wake;
-    if (!vblank_on) g_vblank_k = next_vblank_index(g_ticks);
+    if (!vblank_on) skip_vblanks(from);
     g_idle = true;   // make_ready() leaves the choice to the line below
     wake_sleepers();
     g_idle = false;
