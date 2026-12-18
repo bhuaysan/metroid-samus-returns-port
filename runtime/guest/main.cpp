@@ -1,7 +1,7 @@
 // guest <code.elf> [--romfs <file>[:<offset>:<size>]] [--save-dir <dir>] [--frames <n>]
 //       [--stop-at-frame <n>] [--input-script <file>] [--svc-trace <file>] [--capture <dir>]
-//       [--boundary <file>] [--measure <n>] [--record-input <file>] [--gx-hash <n>]
-//       [--title <option>]
+//       [--boundary <file>] [--measure <n>] [--audio-out <file.wav>] [--record-input <file>]
+//       [--gx-hash <n>] [--title <option>]
 //
 // Loads the decoded 3DS program and runs it natively. --romfs names the RomFS level-3 image:
 // a bare file path is the whole file, or <file>:<offset>:<size> a range inside it; without it,
@@ -22,7 +22,8 @@
 // names a frame interval from 1 to 1000000 and prints the GX fingerprint (the command lists
 // handed to the GPU, counted and hashed) every that many frames.
 // --title names the title row for an image without one (only "eur"); an image with its own row
-// keeps it.
+// keeps it. --audio-out names a WAV file (32728 Hz, stereo, s16) that receives every audio
+// frame the DSP's mixer makes; without it nothing is written, and the run is the same.
 // Every line this process prints about itself starts with "guest: "; the
 // exit code says how the run ended:
 //   0  the program called ExitProcess
@@ -105,6 +106,7 @@ int main(int argc, char** argv) {
   const char* svc_trace_spec = nullptr;
   const char* capture_spec = nullptr;
   const char* boundary_spec = nullptr;
+  const char* audio_out_spec = nullptr;
   const char* title_option = nullptr;
   bool measure = false;
   bool gx_hash = false;
@@ -204,6 +206,13 @@ int main(int argc, char** argv) {
       }
       boundary_spec = argv[i + 1];
       i += 2;
+    } else if (strcmp(argv[i], "--audio-out") == 0 && audio_out_spec == nullptr) {
+      if (i + 1 >= argc) {
+        usage = true;
+        break;
+      }
+      audio_out_spec = argv[i + 1];
+      i += 2;
     } else if (strcmp(argv[i], "--measure") == 0 && !measure) {
       if (i + 1 >= argc) {
         usage = true;
@@ -246,8 +255,12 @@ int main(int argc, char** argv) {
     fprintf(stderr,
             "usage: guest <code.elf> [--romfs <file>[:<offset>:<size>]] [--save-dir <dir>] "
             "[--frames <n>] [--stop-at-frame <n>] [--input-script <file>] [--svc-trace <file>] "
-            "[--capture <dir>] [--boundary <file>] [--measure <n>] [--record-input <file>] "
-            "[--gx-hash <n>] [--title <option>]\n");
+            "[--capture <dir>] [--boundary <file>] [--measure <n>] [--audio-out <file.wav>] "
+            "[--record-input <file>] [--gx-hash <n>] [--title <option>]\n");
+    return 2;
+  }
+  if (audio_out_spec != nullptr && !dsp_audio_out_set(audio_out_spec, &why)) {
+    fprintf(stderr, "guest: FAIL audio-out: %s\n", why);
     return 2;
   }
   if (romfs_spec != nullptr && !fs_romfs_set(romfs_spec, &why)) {

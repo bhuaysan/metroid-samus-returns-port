@@ -2,9 +2,11 @@
 // Services"
 // (https://www.3dbrew.org/wiki/DSP_Services); each command's request and reply: its own saved
 // page (see docs/reference/SOURCES.md). The DSP's firmware is never run here.
+#include <fcntl.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <unistd.h>
 
 #include "../guest/ranges.h"
 #include "handles.h"
@@ -62,6 +64,640 @@ void dsp_memory_map() {
   g_memory = true;
 }
 
+// ---- The voice protocol and mixer -----------------------------------------------------------
+// 3dbrew "DSP Memory Region" (https://www.3dbrew.org/wiki/DSP_Memory_Region, listed in
+// docs/reference/SOURCES.md): two 0x8000-byte areas the DSP alternates between, "The frame with
+// the higher count is the current region"; 24 inputs, each with a 192-byte input configuration
+// and a 12-byte input status; 160 samples per audio frame. DSP address a lies at
+// area + (a - 0x8000) * 2, using kPipeAnswer's layout above.
+constexpr uint32_t kArea[2] = {0x1FF50000, 0x1FF70000};
+constexpr uint32_t kConfigs = (0x8002 - 0x8000) * 2, kConfigSize = 0xC0;
+constexpr uint32_t kStatuses = (0x8902 - 0x8000) * 2, kStatusSize = 0xC;
+constexpr uint32_t kCoefficients = (0x8992 - 0x8000) * 2, kCoefficientSize = 0x20;
+constexpr uint32_t kDspStatus = (0x8B70 - 0x8000) * 2;
+constexpr uint32_t kInputs = 24;
+constexpr uint32_t kFrameSamples = 160;
+
+// The dirty flags at configuration +0: a plain 32-bit word, not halfword-swapped. The saved page
+// names the fields but gives no masks.
+// ASSUMPTION: the masks below and their fields are our layout; a setter ORs its mask into the
+// word, unknown bits stop, the embedded pair and all three gain bits must be set together, and
+// the DSP clears the dirty word and queue bitmap after applying them; flips if a saved page or
+// the game shows another mask or word order.
+constexpr uint32_t kDirtyCoefficients = 1u << 2;
+constexpr uint32_t kDirtyActive = 1u << 16;
+constexpr uint32_t kDirtyInterpolation = 1u << 17;
+constexpr uint32_t kDirtyRate = 1u << 18;
+constexpr uint32_t kDirtyQueue = 1u << 19;
+constexpr uint32_t kDirtyFilterEnable = 1u << 22;
+constexpr uint32_t kDirtySimpleFilter = 1u << 23;
+constexpr uint32_t kDirtyBiquadFilter = 1u << 24;
+constexpr uint32_t kDirtyGains = 7u << 25;
+constexpr uint32_t kDirtySync = 1u << 28;
+constexpr uint32_t kDirtyReset = 1u << 29;
+constexpr uint32_t kDirtyEmbedded = (1u << 21) | (1u << 30);
+constexpr uint32_t kDirtyKnown = kDirtyCoefficients | kDirtyActive | kDirtyInterpolation |
+                                 kDirtyRate | kDirtyQueue | kDirtyFilterEnable |
+                                 kDirtySimpleFilter | kDirtyBiquadFilter | kDirtyGains |
+                                 kDirtySync | kDirtyReset | kDirtyEmbedded;
+
+struct DspBuffer {
+  uint32_t address, samples;   // physical address, sample count (page: Buffer +0, +4)
+  uint8_t adpcm[6];            // the page's AdpcmData (Buffer +8)
+  bool adpcm_given;            // embedded +188 bit 0, queued +14
+  bool looping;                // embedded +188 bit 1, queued +15
+  uint16_t id;
+  bool pending;                // queued, not yet played
+};
+
+struct DspInput {
+  // The configuration fields as last applied (3dbrew "DSP Memory Region", Input Config).
+  uint8_t active = 0;
+  uint16_t sync = 0;
+  float rate = 0;
+  uint8_t interpolation = 0, polyphase = 0;
+  uint16_t filter_enable = 0, format = 0, embedded_flags = 0;
+  uint8_t simple_filter[4] = {}, biquad_filter[10] = {}, coefficients[kCoefficientSize] = {};
+  float gains[12] = {};
+  DspBuffer queue[4] = {};
+  // What the DSP plays: the buffer, the position in it (16 fraction bits), what it reports.
+  DspBuffer playing = {};
+  bool has_buffer = false;
+  uint64_t position = 0;
+  uint16_t buffer_id = 0;
+  bool buffer_id_dirty = false;
+  // The mixer's decoder: the samples of the playing buffer are decoded in order; cur is sample
+  // `decoded` of it, prev the one before it (across a buffer's end the last of the previous
+  // buffer; 0 at a new list), data is the buffer's virtual address once checked.
+  int64_t decoded = -1;
+  int32_t cur = 0, prev = 0;
+  int32_t hist1 = 0, hist2 = 0;   // the ADPCM decoder's y[n-1], y[n-2]
+  const uint8_t* data = nullptr;
+  // The filters' histories: the simple filter's y[n-1]; the biquad's x[n-1], x[n-2], y[n-1],
+  // y[n-2].
+  int32_t simple_y1 = 0;
+  int32_t biquad_x1 = 0, biquad_x2 = 0, biquad_y1 = 0, biquad_y2 = 0;
+};
+DspInput g_inputs[kInputs];
+
+// ASSUMPTION: the physical address and sample count of a buffer, the embedded play position,
+// and the status position have their 16-bit halfwords swapped relative to host order (the dirty
+// word is plain); flips if a saved page or the game shows them unswapped.
+uint32_t dsp_swapped(const uint8_t* p) {
+  uint32_t v;
+  memcpy(&v, p, 4);
+  return (v >> 16) | (v << 16);
+}
+
+void dsp_buffer_read(DspBuffer* b, const uint8_t* p) {   // the page's Buffer, 20 bytes
+  b->address = dsp_swapped(p);
+  b->samples = dsp_swapped(p + 4);
+  memcpy(b->adpcm, p + 8, 6);
+  b->adpcm_given = p[14] != 0;   // the page: +14 "ADPCM data dirty?"
+  b->looping = p[15] != 0;
+  memcpy(&b->id, p + 16, 2);
+  b->pending = true;
+}
+
+// ---- The mixer ------------------------------------------------------------------------------
+// Each audio frame every enabled input is decoded, resampled by its rate, weighted by its mix-0
+// gains and summed into one stereo frame of 160 samples, which the master volume scales and
+// which saturates to s16.
+//
+// The buffer format (3dbrew "DSP Memory Region", "Format"): bits 0-1 channels (0, 1, 3 mono;
+// 2 stereo), bits 2-3 codec (0 PCM8, 1 PCM16, 2 ADPCM), bit 5 Fade. Mono PCM8, PCM16 and ADPCM
+// are mixed; everything else stops by name.
+constexpr uint16_t kCodecPcm8 = 0, kCodecPcm16 = 1, kCodecAdpcm = 2;
+uint16_t dsp_codec(const DspInput& in) { return (in.format >> 2) & 3; }
+
+// The physical FCRAM range the game's buffer addresses lie in (3dbrew "Memory layout",
+// https://www.3dbrew.org/wiki/Memory_layout, listed in docs/reference/SOURCES.md: FCRAM at
+// 0x20000000, 0x08000000 bytes), mapped onto this title's LINEAR range 0x30000000-0x38000000
+// (docs/titles/msr.md sections 4 and 8; kernel release 0x0234 and 3dbrew "Memory Management",
+// https://www.3dbrew.org/wiki/Memory_Management). runtime/pica/replay/replay.cpp maps a
+// virtual address to linear - 0x30000000 + 0x20000000, so the inverse is below.
+constexpr uint32_t kFcram = 0x20000000, kFcramSize = 0x08000000;
+constexpr uint32_t kFcramLinear = 0x30000000;
+
+// The bytes a buffer of n samples takes.
+// ASSUMPTION: PCM8 is one byte per sample, PCM16 two little-endian bytes, and DSP ADPCM 8-byte
+// frames of 14 samples ((samples + 13) / 14 * 8 bytes); flips if a saved page or a recording
+// shows another sample size or frame length.
+uint64_t dsp_buffer_bytes(uint16_t codec, uint32_t samples) {
+  if (codec == kCodecPcm8) return samples;
+  if (codec == kCodecPcm16) return uint64_t(samples) * 2;
+  return (uint64_t(samples) + 13) / 14 * 8;
+}
+
+// A buffer starts playing at its sample 0: nothing of it is decoded yet. 3dbrew "DSP Memory
+// Region" gives AdpcmData's y[n-1] and y[n-2] at +2 and +4, and the "ADPCM updated?" flag
+// (+188 bit 0 embedded, +14 queued).
+// ASSUMPTION: with ADPCM data given the decoder history is that y[n-1], y[n-2]; without it the
+// history runs on from the samples before; flips if a saved page or a recording shows another
+// reset rule.
+void dsp_buffer_begin(DspInput& in) {
+  in.decoded = -1;
+  in.data = nullptr;
+  if (dsp_codec(in) == kCodecAdpcm && in.playing.adpcm_given) {
+    int16_t y1, y2;
+    memcpy(&y1, in.playing.adpcm + 2, 2);
+    memcpy(&y2, in.playing.adpcm + 4, 2);
+    in.hist1 = y1;
+    in.hist2 = y2;
+  }
+}
+
+// The next sample of the playing buffer, in order (sample decoded + 1).
+int32_t dsp_decode_next(DspInput& in, uint32_t i) {
+  const uint16_t codec = dsp_codec(in);
+  if (in.data == nullptr) {   // checked once per buffer start: the whole buffer is guest memory
+    const uint32_t a = in.playing.address;
+    const uint64_t bytes = dsp_buffer_bytes(codec, in.playing.samples);
+    if (a < kFcram || a - kFcram >= kFcramSize ||
+        bytes > uint64_t(kFcramSize - (a - kFcram)) ||
+        !guest_range_ok(a - kFcram + kFcramLinear, uint32_t(bytes)))
+      hle_stop("DSP input %u: buffer at physical 0x%08x of %u samples is not in guest memory",
+               unsigned(i), unsigned(a), unsigned(in.playing.samples));
+    in.data = reinterpret_cast<const uint8_t*>(a - kFcram + kFcramLinear);
+  }
+  const uint32_t n = uint32_t(in.decoded + 1);
+  if (codec == kCodecPcm8) {
+    // ASSUMPTION: a PCM8 sample is the signed byte scaled to s16 by 256; flips if a recording
+    // shows another scale.
+    return int32_t(int8_t(in.data[n])) * 256;
+  }
+  if (codec == kCodecPcm16) {
+    int16_t v;
+    memcpy(&v, in.data + 2 * n, 2);   // little-endian like the CPU
+    return v;
+  }
+  // 3dbrew "DSP Memory Region", "Input ADPCM coefficients": s5.11[16], 32 bytes per input.
+  // ASSUMPTION: DSP ADPCM uses 8-byte frames of 14 samples: the header's low 4 bits are a scale
+  // exponent and its high 4 bits a coefficient-pair index (8 pairs, two signed s5.11 values at
+  // coefficient bytes index*4); scale = 1 << (header & 0xF); each byte holds two signed 4-bit
+  // nibbles high first; sample = clamp((signed_nibble * scale * 2048 + 1024 + c1 * hist1 +
+  // c2 * hist2) >> 11), then hist2 = hist1 and hist1 = sample; flips if a saved page or a
+  // recording shows another rule. 64-bit sums: two s16 products can pass 2^31.
+  const uint8_t* frame = in.data + (n / 14) * 8;
+  const uint32_t k = n % 14;
+  const uint32_t header = frame[0], index = header >> 4;
+  if (index >= 8)
+    hle_stop("DSP input %u: ADPCM frame header 0x%02x names coefficient pair %u", unsigned(i),
+             unsigned(header), unsigned(index));
+  const uint32_t byte = frame[1 + k / 2];
+  const int32_t nibble = int32_t((k % 2 == 0 ? byte >> 4 : byte) & 0xF);
+  const int32_t signed_nibble = nibble >= 8 ? nibble - 16 : nibble;
+  int16_t c1, c2;
+  memcpy(&c1, in.coefficients + index * 4, 2);
+  memcpy(&c2, in.coefficients + index * 4 + 2, 2);
+  int64_t v = (int64_t(signed_nibble) * (int64_t(1) << (header & 0xF)) * 2048 + 1024 +
+               int64_t(c1) * in.hist1 + int64_t(c2) * in.hist2) >> 11;
+  if (v < -32768) v = -32768;
+  if (v > 32767) v = 32767;
+  in.hist2 = in.hist1;
+  in.hist1 = int32_t(v);
+  return int32_t(v);
+}
+
+// Decode on to sample n of the playing buffer (n < its sample count).
+void dsp_decode_to(DspInput& in, uint32_t i, uint32_t n) {
+  while (in.decoded < int64_t(n)) {
+    in.prev = in.cur;
+    in.cur = dsp_decode_next(in, i);
+    ++in.decoded;
+  }
+}
+
+// ---- The filters -----------------------------------------------------------------------------
+// 3dbrew "DSP Memory Region": input config +58 "bit[0]: Simple Filter enabled, bit[1]:
+// Biquadratic Filter enabled"; +60 the Simple Filter, "One pole normalized recursive linear
+// filter", two s1.15: +0 b0, +2 "a1 (negated)"; +64 the Biquad Filter, "Two poles two zeros
+// normalized recursive linear filter", five s2.14: +0 "a2 (negated)", +2 "a1 (negated)", +4 b2,
+// +6 b1, +8 b0.
+// ASSUMPTION: the normalized filters are y[n] = b0*x[n] + a1n*y[n-1] for the one pole and
+// y[n] = b0*x[n] + b1*x[n-1] + b2*x[n-2] + a1n*y[n-1] + a2n*y[n-2] for the biquad (the stored
+// a1/a2 are negated, so they are added); flips if a saved page or a recording shows another
+// equation or sign.
+// ASSUMPTION: the filters run on the resampled samples (the output rate, after interpolation,
+// before the gains), in integer arithmetic: the products are summed exactly, shifted right
+// arithmetically by the fraction bits 15 for the simple filter and 14 for the biquad, which
+// rounds toward minus infinity, and saturated to s16, which is also the history kept; flips if
+// a recording of Azahar's sound at the same moment differs by more than that rounding.
+// ASSUMPTION: with both enabled the simple filter runs first, then the biquad; flips if such a
+// recording shows the other order (only rounding tells them apart).
+// ASSUMPTION: the histories are zero when a voice starts (a new embedded buffer, the reset
+// flag) and are kept otherwise, also while a filter is disabled or its coefficients change;
+// flips if such a recording shows a click or decay the rule does not make.
+void dsp_filter_clear(DspInput& in) {
+  in.simple_y1 = in.biquad_x1 = in.biquad_x2 = in.biquad_y1 = in.biquad_y2 = 0;
+}
+
+int32_t dsp_sat16(int64_t v) { return v < -32768 ? -32768 : v > 32767 ? 32767 : int32_t(v); }
+
+int32_t dsp_filter(DspInput& in, int32_t x) {
+  if (in.filter_enable & 1) {
+    int16_t b0, a1n;
+    memcpy(&b0, in.simple_filter, 2);
+    memcpy(&a1n, in.simple_filter + 2, 2);
+    x = dsp_sat16((int64_t(b0) * x + int64_t(a1n) * in.simple_y1) >> 15);
+    in.simple_y1 = x;
+  }
+  if (in.filter_enable & 2) {
+    int16_t a2n, a1n, b2, b1, b0;
+    memcpy(&a2n, in.biquad_filter, 2);
+    memcpy(&a1n, in.biquad_filter + 2, 2);
+    memcpy(&b2, in.biquad_filter + 4, 2);
+    memcpy(&b1, in.biquad_filter + 6, 2);
+    memcpy(&b0, in.biquad_filter + 8, 2);
+    const int32_t y = dsp_sat16((int64_t(b0) * x + int64_t(b1) * in.biquad_x1 +
+                                 int64_t(b2) * in.biquad_x2 + int64_t(a1n) * in.biquad_y1 +
+                                 int64_t(a2n) * in.biquad_y2) >> 14);
+    in.biquad_x2 = in.biquad_x1;
+    in.biquad_x1 = x;
+    in.biquad_y2 = in.biquad_y1;
+    in.biquad_y1 = y;
+    x = y;
+  }
+  return x;
+}
+
+// Apply the fields one input's dirty flags name, then clear the flags and the queue's bitmap.
+void dsp_input_apply(uint32_t i, uint8_t* c, const uint8_t* coefficients) {
+  DspInput& in = g_inputs[i];
+  uint32_t dirty;
+  memcpy(&dirty, c, 4);
+  if (dirty == 0) return;
+  if ((dirty & ~kDirtyKnown) != 0)
+    hle_stop("DSP input %u: dirty flags 0x%08x name no field the game's setters write",
+             unsigned(i), unsigned(dirty & ~kDirtyKnown));
+  if ((dirty & kDirtyEmbedded) != 0 && (dirty & kDirtyEmbedded) != kDirtyEmbedded)
+    hle_stop("DSP input %u: embedded-buffer dirty flags 0x%08x, not both", unsigned(i),
+             unsigned(dirty & kDirtyEmbedded));
+  if ((dirty & kDirtyGains) != 0 && (dirty & kDirtyGains) != kDirtyGains)
+    hle_stop("DSP input %u: gain dirty flags 0x%08x, not all three", unsigned(i),
+             unsigned(dirty & kDirtyGains));
+  // ASSUMPTION: the reset dirty bit forgets the playing buffer, its queued entries and the
+  // filter histories without changing the other fields; flips if a saved page or the game shows
+  // a different reset.
+  if (dirty & kDirtyReset) {
+    in.has_buffer = false;
+    in.position = 0;
+    for (DspBuffer& q : in.queue) q.pending = false;
+    dsp_filter_clear(in);
+  }
+  if (dirty & kDirtyCoefficients) memcpy(in.coefficients, coefficients, kCoefficientSize);
+  if (dirty & kDirtyEmbedded) {   // +164 position, +172 address, +176 count, +180..+190
+    const uint32_t start = dsp_swapped(c + 164);
+    // ASSUMPTION: an embedded buffer always starts at sample 0; any other play position stops;
+    // flips if the game starts an embedded buffer at another sample.
+    if (start != 0)
+      hle_stop("DSP input %u: embedded buffer starts at sample %u", unsigned(i),
+               unsigned(start));
+    in.playing.address = dsp_swapped(c + 172);
+    in.playing.samples = dsp_swapped(c + 176);
+    memcpy(&in.format, c + 180, 2);
+    memcpy(in.playing.adpcm, c + 182, 6);
+    memcpy(&in.embedded_flags, c + 188, 2);
+    in.playing.looping = (in.embedded_flags & 2) != 0;   // the page: bit[1] "Is looping?"
+    in.playing.adpcm_given = (in.embedded_flags & 1) != 0;   // bit[0] "ADPCM updated?"
+    memcpy(&in.playing.id, c + 190, 2);
+    in.playing.pending = false;
+    if (in.playing.samples == 0)
+      hle_stop("DSP input %u: embedded buffer of 0 samples", unsigned(i));
+    in.has_buffer = true;
+    in.position = 0;
+    in.cur = in.prev = in.hist1 = in.hist2 = 0;   // a new list: no sample history
+    dsp_filter_clear(in);                         // nor of its filters
+    dsp_buffer_begin(in);
+    in.buffer_id = in.playing.id;   // the first buffer: no buffer-id flag (the page)
+    for (DspBuffer& q : in.queue) q.pending = false;   // a new embedded buffer starts a new list
+  }
+  if (dirty & kDirtyQueue) {      // +74 the bitmap of new entries, +76 + 20 j the entries
+    uint16_t bitmap;
+    memcpy(&bitmap, c + 74, 2);
+    if (bitmap == 0 || bitmap > 0xF)
+      hle_stop("DSP input %u: buffer queue bitmap 0x%x", unsigned(i), unsigned(bitmap));
+    for (uint32_t j = 0; j < 4; ++j)
+      if (bitmap & (1u << j)) {
+        dsp_buffer_read(&in.queue[j], c + 76 + 20 * j);
+        if (in.queue[j].samples == 0)
+          hle_stop("DSP input %u: queued buffer of 0 samples", unsigned(i));
+      }
+    memset(c + 74, 0, 2);
+  }
+  if (dirty & kDirtyRate) memcpy(&in.rate, c + 52, 4);
+  if (dirty & kDirtyInterpolation) {
+    in.interpolation = c[56];
+    in.polyphase = c[57];
+  }
+  if (dirty & kDirtyFilterEnable) memcpy(&in.filter_enable, c + 58, 2);
+  if (dirty & kDirtySimpleFilter) memcpy(in.simple_filter, c + 60, 4);
+  if (dirty & kDirtyBiquadFilter) memcpy(in.biquad_filter, c + 64, 10);
+  if (dirty & kDirtyGains) memcpy(in.gains, c + 4, 48);
+  if (dirty & kDirtySync) memcpy(&in.sync, c + 162, 2);
+  // ASSUMPTION: only the low byte of the page's u16 Is Active field at +160 is used; flips if
+  // the game sets its high byte.
+  if (dirty & kDirtyActive) in.active = c[160];
+  memset(c, 0, 4);
+}
+
+// Past the playing buffer's end, move on.
+// ASSUMPTION: a looping buffer restarts without setting the buffer-id flag; otherwise the
+// pending queue buffer whose id is next after the playing id (mod 2^16) plays and sets the
+// buffer-id flag, else the input ends and reports position 0; the buffer left is decoded to its
+// last sample first so the next follows on; at most 64 buffer ends in one frame or the run
+// stops by name; flips if a saved page or a recording shows another order or history.
+bool dsp_input_next(DspInput& in, uint32_t i, uint32_t* turns) {
+  while ((in.position >> 16) >= in.playing.samples) {
+    if (*turns == 64) hle_stop("DSP input %u: 64 buffer ends in one audio frame", unsigned(i));
+    ++*turns;
+    dsp_decode_to(in, i, in.playing.samples - 1);
+    in.position -= uint64_t(in.playing.samples) << 16;
+    if (in.playing.looping) {
+      dsp_buffer_begin(in);
+      continue;
+    }
+    DspBuffer* next = nullptr;
+    for (DspBuffer& q : in.queue)   // the lowest id after the one playing, modulo 2^16
+      if (q.pending && (next == nullptr || uint16_t(q.id - in.playing.id) <
+                                               uint16_t(next->id - in.playing.id)))
+        next = &q;
+    if (next == nullptr) {
+      in.has_buffer = false;
+      in.position = 0;
+      return false;
+    }
+    next->pending = false;
+    in.playing = *next;
+    in.buffer_id = next->id;
+    in.buffer_id_dirty = true;   // "set to 1 when buffer (after the first) starts playing"
+    dsp_buffer_begin(in);
+  }
+  return true;
+}
+
+// What the mixer does not do stops by name when an enabled input asks for it: a stereo buffer,
+// an unnamed codec, fade (bit 5), any format bit above 5, a filter-enable bit the page does not
+// name (bits 0 and 1 are the filters), an interpolation mode other than 0, or a mix-0 gain that
+// is not a finite number.
+// ASSUMPTION: format bit 4 is accepted and mixed as if clear (no saved page names it); flips
+// if a saved page or the game shows another meaning.
+// ASSUMPTION: interpolation mode 0 means linear interpolation; the polyphase select is kept
+// but does not change it; other modes stop; flips if a saved page or a recording shows other
+// modes.
+void dsp_input_check(const DspInput& in, uint32_t i) {
+  const uint16_t channels = in.format & 3, codec = dsp_codec(in);
+  if (channels == 2 || codec == 3 || (in.format & ~0x1Fu) != 0)
+    hle_stop("DSP input %u: buffer format 0x%04x (only mono PCM8, PCM16 and ADPCM are mixed)",
+             unsigned(i), unsigned(in.format));
+  if ((in.filter_enable & ~3u) != 0)
+    hle_stop("DSP input %u: filter enable 0x%x (the page names bits 0 and 1 only)", unsigned(i),
+             unsigned(in.filter_enable));
+  if (in.interpolation != 0)
+    hle_stop("DSP input %u: interpolation mode %u", unsigned(i), unsigned(in.interpolation));
+  for (uint32_t k = 0; k < 4; ++k)
+    if (!(in.gains[k] >= -1e30f && in.gains[k] <= 1e30f))   // NaN fails both
+      hle_stop("DSP input %u: mix-0 gain %u is %g", unsigned(i), unsigned(k),
+               double(in.gains[k]));
+}
+
+// One audio frame of an enabled input: 160 output samples.
+// ASSUMPTION: the rate multiplier is finite and in 0..64; each frame moves the play position by
+// d = trunc(rate * 160 * 65536) in 16-fraction-bit sample units, output sample k is taken at
+// start + d * k / 160, and at position n + f it linearly interpolates from sample n - 1 to n by
+// f; flips if a saved page or a recording shows another range, rounding or resampling.
+// ASSUMPTION: the 12 gains are three sets of 4 in Left A, Right A, Left B, Right B order; mix 0
+// left = gains[0] + gains[2], right = gains[1] + gains[3]; mixes 1 and 2 (gains 4-7 and 8-11)
+// feed aux buses 0 and 1 while enabled; flips if a saved page or a recording shows another
+// order. Aux bus samples are planar: bus k channel c is aux[k][c][0..159].
+constexpr uint32_t kAuxChannels = 4;
+bool g_aux_on[2] = {};
+void dsp_input_play(uint32_t i, double* mix, double (*aux)[kAuxChannels][kFrameSamples]) {
+  DspInput& in = g_inputs[i];
+  in.buffer_id_dirty = false;
+  if (!in.active || !in.has_buffer) return;
+  if (!(in.rate >= 0.0f && in.rate <= 64.0f))   // NaN fails both
+    hle_stop("DSP input %u: rate multiplier %g", unsigned(i), double(in.rate));
+  dsp_input_check(in, i);
+  const uint64_t d = uint64_t(double(in.rate) * kFrameSamples * 65536.0);
+  const double left = double(in.gains[0]) + double(in.gains[2]);
+  const double right = double(in.gains[1]) + double(in.gains[3]);
+  double send[2][kAuxChannels] = {};
+  for (uint32_t k = 0; k < 2; ++k) {
+    if (!g_aux_on[k]) continue;
+    for (uint32_t c = 0; c < kAuxChannels; ++c) {
+      const float g = in.gains[4 + 4 * k + c];
+      if (!(g >= -1e30f && g <= 1e30f))   // NaN fails both
+        hle_stop("DSP input %u: mix-%u gain %u is %g", unsigned(i), unsigned(k + 1), unsigned(c),
+                 double(g));
+      send[k][c] = double(g);
+    }
+  }
+  uint32_t turns = 0;
+  uint64_t moved = 0;
+  for (uint32_t k = 0; k <= kFrameSamples; ++k) {
+    const uint64_t to = d * k / kFrameSamples;
+    in.position += to - moved;
+    moved = to;
+    if (!dsp_input_next(in, i, &turns)) return;   // ended: the rest of the frame is silent
+    if (k == kFrameSamples) return;
+    dsp_decode_to(in, i, uint32_t(in.position >> 16));
+    const int64_t f = int64_t(in.position & 0xFFFF);
+    const int32_t s = dsp_filter(in, in.prev + int32_t((int64_t(in.cur - in.prev) * f) >> 16));
+    mix[2 * k] += double(s) * left;
+    mix[2 * k + 1] += double(s) * right;
+    for (uint32_t b = 0; b < 2; ++b)
+      if (g_aux_on[b])
+        for (uint32_t c = 0; c < kAuxChannels; ++c) aux[b][c][k] += double(s) * send[b][c];
+  }
+}
+
+// The input status (3dbrew "DSP Memory Region", "Input status": 12 bytes, +0 Input Enabled?,
+// +1 dirty flag for buffer id, +2 u16 sync count, +4 u32 position, +8 u16 buffer id). The
+// position is stored halfwords swapped (dsp_swapped ASSUMPTION above).
+// ASSUMPTION: the same status is written into both areas (the game reads one of them); flips
+// if the game expects only the current area to change. The DSP status's +2 "Number of dropped
+// frames" is written 0 in both areas: this mixer drops no frame.
+void dsp_status_write() {
+  for (uint32_t i = 0; i < kInputs; ++i) {
+    const DspInput& in = g_inputs[i];
+    uint8_t s[kStatusSize] = {};
+    s[0] = in.active && in.has_buffer ? 1 : 0;               // "Input Enabled?"
+    s[1] = in.buffer_id_dirty ? 1 : 0;                       // "Dirty flag for buffer id"
+    memcpy(s + 2, &in.sync, 2);                              // "Sync count"
+    const uint32_t pos = in.has_buffer ? uint32_t(in.position >> 16) : 0;
+    const uint32_t swapped = (pos >> 16) | (pos << 16);
+    memcpy(s + 4, &swapped, 4);                              // "Position (number of samples)"
+    memcpy(s + 8, &in.buffer_id, 2);                         // "Buffer id"
+    for (uint32_t a : kArea)
+      memcpy(reinterpret_cast<void*>(a + kStatuses + i * kStatusSize), s, kStatusSize);
+  }
+  for (uint32_t a : kArea) memset(reinterpret_cast<void*>(a + kDspStatus + 2), 0, 2);
+}
+
+// Structure 5, the DSP configuration. 3dbrew "DSP Memory Region" has the section but does not
+// give its layout.
+// ASSUMPTION: this layout and the dirty-word masks below are our layout: bit 16 -> f32 master
+// volume at +4; bit 26 -> u16 sound output mode at +22 (only stereo, 1, is mixed); bits 24, 25
+// -> f32 aux volumes at +8, +12; bits 8, 9 -> u16 aux enables at +40, +42; bits 6, 7 -> u16
+// aux front bypass at +36, +38 (anything but 0 stops, no saved page says what it does); bits
+// 12, 13 -> a 52-byte effect block per bus at +84 (only its first two bytes may be nonzero;
+// the DSP's own effects are not made); the DSP clears those known bits and leaves other bits
+// alone; flips if a saved page or the game shows another layout or mask. Volumes are finite
+// and in 0..64, checked when set.
+constexpr uint32_t kDspConfig = (0x8B12 - 0x8000) * 2;
+constexpr uint32_t kConfigDirtyMasterVolume = 1u << 16, kConfigDirtyOutputMode = 1u << 26;
+float g_master_volume = 0;
+bool g_master_volume_set = false;
+float g_aux_volume[2] = {};
+constexpr uint32_t kConfigDirtyAux = (3u << 6) | (3u << 8) | (3u << 12) | (3u << 24);
+
+void dsp_config_apply(uint8_t* c) {
+  uint32_t dirty;
+  memcpy(&dirty, c, 4);
+  if (dirty & kConfigDirtyMasterVolume) {
+    memcpy(&g_master_volume, c + 4, 4);
+    if (!(g_master_volume >= 0.0f && g_master_volume <= 64.0f))   // NaN fails both
+      hle_stop("DSP master volume %g", double(g_master_volume));
+    g_master_volume_set = true;
+  }
+  if (dirty & kConfigDirtyOutputMode) {
+    uint16_t mode;
+    memcpy(&mode, c + 22, 2);
+    if (mode != 1)
+      hle_stop("DSP output mode %u (only stereo is mixed)", unsigned(mode));
+  }
+  for (uint32_t k = 0; k < 2; ++k) {
+    if (dirty & (1u << (24 + k))) {
+      memcpy(&g_aux_volume[k], c + 8 + 4 * k, 4);
+      if (!(g_aux_volume[k] >= 0.0f && g_aux_volume[k] <= 64.0f))   // NaN fails both
+        hle_stop("DSP aux %u volume %g", unsigned(k), double(g_aux_volume[k]));
+    }
+    if (dirty & (1u << (8 + k))) {
+      uint16_t on;
+      memcpy(&on, c + 40 + 2 * k, 2);
+      if (on > 1) hle_stop("DSP aux %u enable %u", unsigned(k), unsigned(on));
+      g_aux_on[k] = on == 1;
+    }
+    if (dirty & (1u << (6 + k))) {
+      uint16_t bypass;
+      memcpy(&bypass, c + 36 + 2 * k, 2);
+      if (bypass != 0)
+        hle_stop("DSP aux %u front bypass %u (no page says what it does)", unsigned(k),
+                 unsigned(bypass));
+    }
+    if (dirty & (1u << (12 + k))) {
+      for (uint32_t b = 2; b < 52; ++b)
+        if (c[84 + 52 * k + b] != 0)
+          hle_stop("DSP aux %u effect block byte %u is 0x%02x (the DSP's effects are not made)",
+                   unsigned(k), unsigned(b), unsigned(c[84 + 52 * k + b]));
+    }
+  }
+  dirty &= ~(kConfigDirtyMasterVolume | kConfigDirtyOutputMode | kConfigDirtyAux);
+  memcpy(c, &dirty, 4);
+}
+
+// The audio frame the mixer made: 160 stereo s16 samples, interleaved left, right.
+int16_t g_frame_out[2 * kFrameSamples];
+
+// Structure 8, "Intermediate mix samples" (3dbrew "DSP Memory Region"): 5120 bytes, PCM32,
+// also serves an aux function for the ARM11 to apply custom effects. The page describes 160
+// interleaved quadraphonic IntermediateSamples (Left A, Right A, Left B, Right B).
+// ASSUMPTION: structure 8 here is planar: two buses of 4 channels of 160 s32, bus k channel c
+// sample j at
+// word 640*k + 160*c + j; each frame, for an enabled bus, the samples currently in structure 8
+// of the current area are read as the game's effect output (left = channels 0 + 2, right =
+// 1 + 3), added to mix 0 by the bus's volume before the master volume, and this frame's bus is
+// written (truncated toward zero, saturated to s32) into structure 8 of the other area, one
+// frame of latency; flips if a saved page or the game shows the interleaved layout or another
+// order or timing.
+constexpr uint32_t kIntermediate = (0x94F0 - 0x8000) * 2;
+void dsp_aux_frame(uint32_t cur, const double (*aux)[kAuxChannels][kFrameSamples], double* mix) {
+  const uint32_t next = cur == kArea[0] ? kArea[1] : kArea[0];
+  for (uint32_t k = 0; k < 2; ++k) {
+    if (!g_aux_on[k]) continue;
+    const uint32_t at = k * kAuxChannels * kFrameSamples * 4;
+    const uint8_t* back = reinterpret_cast<const uint8_t*>(cur + kIntermediate + at);
+    uint8_t* out = reinterpret_cast<uint8_t*>(next + kIntermediate + at);
+    for (uint32_t c = 0; c < kAuxChannels; ++c)
+      for (uint32_t j = 0; j < kFrameSamples; ++j) {
+        int32_t r;
+        memcpy(&r, back + 4 * (c * kFrameSamples + j), 4);
+        mix[2 * j + (c & 1)] += double(r) * double(g_aux_volume[k]);
+        const double v = aux[k][c][j];
+        const int32_t w = v >= 2147483647.0 ? int32_t(0x7FFFFFFF)
+                          : v <= -2147483648.0 ? int32_t(-0x7FFFFFFF - 1)
+                                               : int32_t(v);
+        memcpy(out + 4 * (c * kFrameSamples + j), &w, 4);
+      }
+  }
+}
+
+// The sum of every input, scaled by the master volume and saturated to s16.
+// ASSUMPTION: master scaling uses the f32 volume, saturates past 32767 or -32768, and
+// truncates toward zero inside them; flips if a recording shows rounding or wrapping instead.
+void dsp_output(const double* mix) {
+  for (uint32_t j = 0; j < 2 * kFrameSamples; ++j) {
+    const double v = mix[j] * double(g_master_volume);
+    g_frame_out[j] = v >= 32767.0 ? int16_t(32767) : v <= -32768.0 ? int16_t(-32768) : int16_t(v);
+  }
+}
+
+// One audio frame: read the two frame counts, apply the current area's configuration and inputs,
+// mix and write the input status.
+void dsp_voices_frame() {
+  double mix[2 * kFrameSamples] = {};
+  uint16_t count[2];
+  for (uint32_t k = 0; k < 2; ++k) memcpy(&count[k], reinterpret_cast<void*>(kArea[k]), 2);
+  // 3dbrew "DSP Memory Region", "Frame Count": the first region's count is even, the second's
+  // odd, and the higher count names the current region.
+  // ASSUMPTION: the counts wrap modulo 2^16 (the difference is compared as signed 16-bit);
+  // equal counts mean no area has been written yet and give a silent frame without touching
+  // configuration or status; flips if the game or a saved page shows another wrap or equal
+  // case.
+  if (count[0] == count[1]) {
+    dsp_output(mix);
+    return;
+  }
+  const uint32_t cur = int16_t(uint16_t(count[0] - count[1])) > 0 ? kArea[0] : kArea[1];
+  dsp_config_apply(reinterpret_cast<uint8_t*>(cur + kDspConfig));
+  static double aux[2][kAuxChannels][kFrameSamples];
+  memset(aux, 0, sizeof aux);
+  for (uint32_t i = 0; i < kInputs; ++i) {
+    dsp_input_apply(i, reinterpret_cast<uint8_t*>(cur + kConfigs + i * kConfigSize),
+                    reinterpret_cast<const uint8_t*>(cur + kCoefficients + i * kCoefficientSize));
+    DspInput& in = g_inputs[i];
+    // ASSUMPTION: a voice that plays before any master volume is set stops by name rather than
+    // using a default; flips if the game plays one before setting the volume.
+    if (in.active && in.has_buffer && !g_master_volume_set)
+      hle_stop("DSP input %u plays before the master volume is set", unsigned(i));
+    dsp_input_play(i, mix, aux);
+  }
+  dsp_aux_frame(cur, aux, mix);
+  dsp_output(mix);
+  dsp_status_write();
+}
+
+// --audio-out: a WAV file (RIFF PCM, 2 channels, 32728 Hz, 16 bits; then "data"), each audio
+// frame appended as it is made. The two sizes in the header are rewritten after every frame,
+// so the file is whole whenever the process ends. 32728 Hz: 3dbrew "Hardware"
+// (https://www.3dbrew.org/wiki/Hardware, listed in docs/reference/SOURCES.md), "24ch 32728Hz
+// sampling rates".
+constexpr uint32_t kSampleRate = 32728;
+int g_audio_fd = -1;
+uint32_t g_audio_bytes = 0;
+
+void dsp_audio_out_frame() {
+  if (g_audio_fd < 0) return;
+  constexpr uint32_t n = sizeof g_frame_out;
+  if (g_audio_bytes > 0x7FFFFFFFu - n) hle_stop("--audio-out: the WAV file is full (2 GB)");
+  g_audio_bytes += n;
+  const uint32_t riff = 36 + g_audio_bytes;
+  if (write(g_audio_fd, g_frame_out, n) != ssize_t(n) ||
+      pwrite(g_audio_fd, &riff, 4, 4) != 4 || pwrite(g_audio_fd, &g_audio_bytes, 4, 40) != 4)
+    hle_stop("--audio-out: writing the WAV file failed");
+}
+
 }  // namespace
 
 // The DSP's audio frame on the virtual clock. An interrupt-2 event "is signalled when data is
@@ -78,7 +714,40 @@ bool dsp_started() { return g_pipe_written && !g_asleep; }
 
 KObject* dsp_audio_frame() {
   if (!g_pipe_written) return nullptr;
+  capture_dsp_begin();
+  dsp_voices_frame();
+  dsp_audio_out_frame();
+  capture_dsp_end();
   return g_pipe_event;
+}
+
+bool dsp_audio_out_set(const char* path, const char** why) {
+  if (g_audio_fd >= 0) {
+    *why = "given twice";
+    return false;
+  }
+  const int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+  if (fd < 0) {
+    *why = "cannot create the file";
+    return false;
+  }
+  // RIFF header, the sizes 0 until the first frame (WAVE "fmt " chunk: PCM = 1, channels,
+  // sample rate, byte rate, block align, bits per sample).
+  uint8_t h[44] = {'R', 'I', 'F', 'F', 36, 0, 0, 0, 'W', 'A', 'V', 'E', 'f', 'm', 't', ' ',
+                   16, 0, 0, 0, 1, 0, 2, 0};
+  const uint32_t rate = kSampleRate, byte_rate = kSampleRate * 4;
+  memcpy(h + 24, &rate, 4);
+  memcpy(h + 28, &byte_rate, 4);
+  h[32] = 4;    // block align: 2 channels x 2 bytes
+  h[34] = 16;   // bits per sample
+  memcpy(h + 36, "data", 4);
+  if (write(fd, h, sizeof h) != ssize_t(sizeof h)) {
+    close(fd);
+    *why = "cannot write the file";
+    return false;
+  }
+  g_audio_fd = fd;
+  return true;
 }
 
 void dsp_request(uint32_t* cmd) {
