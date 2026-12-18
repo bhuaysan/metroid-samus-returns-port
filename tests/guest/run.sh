@@ -722,6 +722,92 @@ PY
     else
       echo "FAIL: c_capture_freed under --capture was not killed (exit $cfr):"; tail -n 3 "$FIX/guest-cap-fr.txt"; fail=1
     fi
+    # --- the boundary between the guest and the app: the frame queue -----------------------------
+    # (1) runtime/shared/boundary.h compiles for the three builds that share it, the guest's
+    # (NDK armv7a), the app's (NDK aarch64) and the host's: its static_asserts pin the layout.
+    NDKBIN="$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+    nhb=0
+    for hb_cxx in "$NDKBIN/armv7a-linux-androideabi34-clang++" "$NDKBIN/aarch64-linux-android34-clang++" c++; do
+      printf '#include "boundary.h"\nint main() { return boundary::kFileBytes == 0; }\n' |
+        "$hb_cxx" -std=c++20 -Wall -Wextra -Werror -fno-exceptions -fno-rtti -I runtime/shared -x c++ - -c -o /dev/null >/dev/null 2>&1 &&
+        nhb=$((nhb + 1))
+    done
+    if [ "$nhb" -eq 3 ]; then
+      echo "ok:   the boundary header compiles for the guest, the app and the host"
+    else
+      echo "FAIL: the boundary header does not compile for all three builds ($nhb of 3)"; fail=1
+    fi
+    # (2) f_boundary_draw runs with --capture and --boundary at once under pica-live, the 64-bit
+    # reader: every frame the guest publishes is read once, in order, with the bytes the capture
+    # recorded for it (live-check.py); no wait on either side ended by its timeout (wait 2000 ms:
+    # a lost wake-up would); the guest's END wakes the waiting reader; the reader's images of
+    # frames 0, 3 and 6 equal pica-replay's of the capture at tolerance 0 (one renderer, one
+    # host), and consecutive frames differ on both screens.
+    LV=$FIX/live; rm -rf "$LV"; mkdir -p "$LV"
+    set +e
+    "$BUILD/pica-live" "$LV/b.bin" "$LV/out" 2000 -- sh tools/run-guest.sh "$FIX/guest/f_boundary_draw.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 6 --capture "$LV/cap" --boundary "$LV/b.bin" >"$LV/run.txt" 2>&1; lrc=$?
+    python3 tests/boundary/live-check.py "$LV/cap" "$LV/out/frames.txt" >"$LV/check.txt" 2>&1
+    nli=0
+    for k in 0 3 6; do
+      "$BUILD/pica-replay" replay "$LV/cap" "$k" "$LV/want-top-$k.png" "$LV/want-bottom-$k.png" >/dev/null 2>&1 &&
+        "$BUILD/pica-replay" compare "$LV/want-top-$k.png" "$LV/out/top-$k.png" 0 >/dev/null 2>&1 &&
+        "$BUILD/pica-replay" compare "$LV/want-bottom-$k.png" "$LV/out/bottom-$k.png" 0 >/dev/null 2>&1 && nli=$((nli + 1))
+    done
+    "$BUILD/pica-replay" compare "$LV/out/top-2.png" "$LV/out/top-3.png" 0 >/dev/null 2>&1; d1=$?
+    "$BUILD/pica-replay" compare "$LV/out/bottom-2.png" "$LV/out/bottom-3.png" 0 >/dev/null 2>&1; d2=$?
+    set -e
+    if [ "$lrc" -eq 0 ] && grep -qx 'LIVE CHECK: PASS 7 frames' "$LV/check.txt" &&
+       grep -qx 'pica-live: 7 frames, timeouts guest 0 app 0, audio timeouts 0 dropped 0, run_state 2 exit_code 4' "$LV/run.txt" &&
+       grep -qx 'pica-live: command exit 4' "$LV/run.txt" &&
+       [ "$(grep -a '^guest: ' "$LV/run.txt" | tail -n 1)" = "guest: END after 6 frames" ] &&
+       [ "$nli" -eq 3 ] && [ "$d1" -eq 1 ] && [ "$d2" -eq 1 ]; then
+      echo "ok:   every frame crosses the boundary once, in order, and renders as pica-replay renders it"
+    else
+      echo "FAIL: f_boundary_draw through the boundary (exit $lrc, $nli of 3 images, differ $d1 $d2):"
+      cat "$LV/check.txt"; grep -a '^pica-live\|^guest: ' "$LV/run.txt" | tail -n 4; fail=1
+    fi
+    # (3) The app's stop request wakes the guest waiting on a full ring: after 2 frames the reader
+    # waits until the guest has published 5 (the ring is full) and waits, then asks; the guest
+    # ends with exit 5 and its line, and no wait on either side timed out. Its --capture of the
+    # same run replays: frames 0-5 once each.
+    set +e
+    "$BUILD/pica-live" "$LV/s.bin" "$LV/stop" 2000 --stop-after 2 -- sh tools/run-guest.sh "$FIX/guest/f_boundary_draw.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 100 --capture "$LV/stopcap" --boundary "$LV/s.bin" >"$LV/stop.txt" 2>&1; src=$?
+    "$BUILD/pica-replay" replay "$LV/stopcap" >"$LV/stopcap.txt" 2>&1
+    set -e
+    if [ "$src" -eq 0 ] && grep -aq '^pica-live: stop answered after [0-9][0-9]* us$' "$LV/stop.txt" &&
+       grep -aqx 'guest: END the app asked to stop after 5 frames' "$LV/stop.txt" &&
+       grep -qx 'pica-live: 2 frames, timeouts guest 0 app 0, audio timeouts 0 dropped 0, run_state 2 exit_code 5' "$LV/stop.txt" &&
+       grep -qx 'pica-live: command exit 5' "$LV/stop.txt" &&
+       [ "$(tail -n 1 "$LV/stopcap.txt")" = "pica: END after 6 frames" ]; then
+      echo "ok:   the app's stop wakes the guest waiting on a full ring, which ends with exit 5"
+    else
+      echo "FAIL: the stop request through the boundary (exit $src):"; grep -a '^pica-live\|^guest: ' "$LV/stop.txt" | tail -n 4; fail=1
+    fi
+    # (4) The app dies: the reader exits after 2 frames without a word. The guest fills the ring,
+    # its wait times out (300 ms), it finds the app's lock released and ends with exit 6 and its
+    # line (boundary.h, "Liveness") instead of waiting for ever.
+    rm -f "$LV/gone.rc"
+    set +e
+    "$BUILD/pica-live" "$LV/g.bin" "$LV/gone" 300 --die-after 2 -- sh -c 'sh tools/run-guest.sh "$@"; echo $? >"$0"' "$LV/gone.rc" "$FIX/guest/f_boundary_draw.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 100 --boundary "$LV/g.bin" >"$LV/gone.txt" 2>&1; grc=$?
+    i=0; while [ ! -s "$LV/gone.rc" ] && [ "$i" -lt 150 ]; do sleep 0.2; i=$((i + 1)); done
+    set -e
+    if [ "$grc" -eq 0 ] && [ "$(cat "$LV/gone.rc" 2>/dev/null)" = 6 ] &&
+       grep -aqx 'pica-live: dying after 2 frames' "$LV/gone.txt" &&
+       grep -aqx 'guest: END the app is gone after 5 frames' "$LV/gone.txt"; then
+      echo "ok:   a guest whose app died ends at its next wait's timeout with exit 6"
+    else
+      echo "FAIL: the guest after the app died (reader exit $grc, guest exit $(cat "$LV/gone.rc" 2>/dev/null)):"; grep -a '^pica-live\|^guest: ' "$LV/gone.txt" | tail -n 4; fail=1
+    fi
+    # (5) A boundary file the guest cannot use is refused before the program starts.
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --boundary "$LV/none.bin" >"$LV/refuse.txt" 2>&1; rrc=$?
+    set -e
+    if [ "$rrc" -eq 2 ] && grep -aqx 'guest: FAIL boundary: cannot open the boundary file' "$LV/refuse.txt" &&
+       ! grep -aq '^guest: enter' "$LV/refuse.txt"; then
+      echo "ok:   guest refuses a boundary file it cannot open"
+    else
+      echo "FAIL: guest accepted a missing boundary file (exit $rrc)"; tail -n 2 "$LV/refuse.txt"; fail=1
+    fi
   else
     echo "FAIL: guest loader or its synthetic programs do not build:"; cat "$FIX/guest-build.txt"; fail=1
   fi
