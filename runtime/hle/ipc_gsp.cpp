@@ -575,6 +575,35 @@ void gsp_request(uint32_t* cmd) {
       cmd[1] = 0;               // result
       return;
     }
+    case 0x001F0082: {  // StoreDataCache (3dbrew "GSPGPU:StoreDataCache",
+                        // https://www.3dbrew.org/wiki/GSPGPU:StoreDataCache)
+      // Word 1 the address, 2 the size, 3 "Value zero", 4 the KProcess handle. "This calls
+      // svcStoreProcessDataCache with the specified KProcess handle, address, and size. The
+      // address(+size) must be within LINEAR virtual memory." 3dbrew "GSP Services"
+      // (https://www.3dbrew.org/wiki/GSP_Services) lists no GSP rights required for this
+      // command, so no AcquireRight is needed. No data cache is modelled and the GPU reads
+      // nothing from guest memory yet, so a valid store changes no guest byte.
+      // ASSUMPTION: only the current-process pseudo-handle 0xFFFF8001 is accepted; the page
+      // takes a KProcess handle and this port has no other process; flips if the game sends
+      // another process handle.
+      // ASSUMPTION: the whole buffer must be mapped guest memory inside the LINEAR region;
+      // the page states only that address(+size) must be within LINEAR virtual memory; flips if
+      // the game stores a buffer that starts in that region but is not wholly mapped.
+      // ASSUMPTION: the reply header is ipc_header(0x1F, 1, 0); the page gives only "Header
+      // code" and the existing no-translate GSP replies such as FlushDataCache follow this
+      // form; flips if a saved page or the game shows another header.
+      // ASSUMPTION: storing the data cache has no observable effect here; no data cache is
+      // modelled and the GPU reads no guest memory yet; flips if a saved page or the game shows
+      // an effect.
+      const uint32_t addr = cmd[1], size = cmd[2];
+      if (cmd[3] != 0 || cmd[4] != kHandleCurrentProcess || addr < kLinearBase ||
+          addr >= kLinearEnd || size > kLinearEnd - addr || !guest_range_ok(addr, size))
+        hle_stop("StoreDataCache 0x%08x+0x%x process 0x%08x", unsigned(addr), unsigned(size),
+                 unsigned(cmd[4]));
+      cmd[0] = ipc_header(0x1F, 1, 0);
+      cmd[1] = 0;               // result
+      return;
+    }
     case 0x001E0080: {  // SetInternalPriorities (3dbrew "GSPGPU:SetInternalPriorities",
                         // https://www.3dbrew.org/wiki/GSPGPU:SetInternalPriorities)
       // Word 1 the session thread priority, word 2 the command queue priority for this
