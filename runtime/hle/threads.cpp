@@ -379,9 +379,16 @@ void idle_vblank(uint64_t at, bool alone, bool timeout) {
     g_idle = true;
     relay->b = 1;
     wake_waiters(relay);
+    if (pair) {
+      ++g_frames;
+      KObject* input[kHidFrameEvents];
+      for (uint32_t i = 0, n = hid_input_frame(g_frames, g_ticks, input); i < n; ++i) {
+        input[i]->b = 1;
+        wake_waiters(input[i]);
+      }
+    }
     g_idle = false;
   }
-  if (pair) ++g_frames;
   for (GuestThread* t : g_threads)   // none was ready before: every ready one was woken now
     if (t != nullptr && t->ready) g_vblank_woken |= 1u << t->slot;
   idle_vblank_rest(alone, timeout);

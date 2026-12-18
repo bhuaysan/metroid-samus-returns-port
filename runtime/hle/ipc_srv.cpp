@@ -34,6 +34,7 @@ constexpr ServiceEntry kServices[] = {
     {"gsp::Gpu", 8, kServiceGsp},
     {"dsp::DSP", 8, kServiceDsp},
     {"cfg:u", 5, kServiceCfg},
+    {"hid:USER", 8, kServiceHid},
     {"ndm:u", 5, kServiceNdm},
     {nullptr, 0, kServiceSrv},
 };

@@ -117,3 +117,12 @@
 - <https://www.3dbrew.org/wiki/GSPGPU:SetLcdForceBlack> — 2026-12-18 — sha256 120b8ff2423f16e5f74ecdbd6bdc7f9de90849a4effdd588ce532418c5cb551a
 - <https://www.3dbrew.org/wiki/GSP_Services> — 2026-12-18 — sha256 5d5da276237de984bfae6da7324b8b46de1ec8501f375cb935986a00b006ea72
 - <https://www.3dbrew.org/wiki/GSPGPU:SetAxiConfigQoSMode> — 2026-12-18 — sha256 6be46d0c822b70dadf8d3761fe5fe4455d089387c9c4e2bf0eb36367187b4b88
+- <https://www.3dbrew.org/wiki/HID_Services> — 2026-12-18 — sha256 6943c4244524488d0bffd2598043dd1e6673659dbd36d15e3ed44a225c00b613
+- <https://www.3dbrew.org/wiki/HID_Shared_Memory> — 2026-12-18 — sha256 68cf70778b06e6c683fe0025c932d30f9cb839b00b5369d1ea4602b19df81382
+- <https://www.3dbrew.org/wiki/HID:GetIPCHandles> — 2026-12-18 — sha256 b4e74170bdfad9c398f453c34d1c148b48756621a6767c3c04e09fc3bc898090
+- <https://www.3dbrew.org/wiki/HID:EnableAccelerometer> — 2026-12-18 — sha256 d697e98ba1923469165c3e0055bfdfa2d21ffcc4928492d6e978d814a09e6110
+- <https://www.3dbrew.org/wiki/HID:DisableAccelerometer> — 2026-12-18 — sha256 f0cbd72ea96eac36fad93d98a7ec9817e56c586d38f8022a51d3968103bfb928
+- <https://www.3dbrew.org/wiki/HID:EnableGyroscopeLow> — 2026-12-18 — sha256 f8fed077265f226593693e242366a54f11dde6af7f05096de0764432d2d7a1c0
+- <https://www.3dbrew.org/wiki/HID:DisableGyroscopeLow> — 2026-12-18 — sha256 29b1bd6b153d9aa10b26afe44f8f6511a7a0645f516b2ec61f53a13d2ea14412
+- <https://www.3dbrew.org/wiki/HID:GetGyroscopeLowRawToDpsCoefficient> — 2026-12-18 — sha256 7c97126f39bc74e37b8a0ad46a167542e196477ce2de96a31f565652169dc6b1
+- <https://www.3dbrew.org/wiki/HID:GetGyroscopeLowCalibrateParam> — 2026-12-18 — sha256 dc10af6a2b34f4cbfafaa5c94324e471843c8682b27452761ffd306da4d3a89c
