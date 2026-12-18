@@ -117,6 +117,19 @@ for idx,delta in ((old,-1),(sess,1)):
     struct.pack_into('<I',d,o+8+4,refs+delta)
 open(sys.argv[2]+'/guest.bin','wb').write(d)" "$SRC" "$T/wait_session"
 judge wait_session "a wait entry naming a session" "a thread record is malformed"
+# THREAD's arbiter fields: t_state_kinds' thread slot 4 is C, blocked in ArbitrateAddress
+# (continuation 3) on arbiter object 8 at its arb_word in the image's data; main (slot 0) is a
+# sleeper with no arbiter. A blocked waiter's address must lie in a stored range, as
+# ArbitrateAddress's guest_range_ok accepted it, and the arbiter and continuation must agree.
+sh tools/run-guest.sh "$FX/t_state_kinds.elf" 30 "$G" --gx-hash 1 --state-save-at 2 "$T/kinds" >"$T/kinds.save" 2>&1
+if [ ! -f "$T/kinds/guest.bin" ]; then echo "FAIL: no state of t_state_kinds at frame 2"; fail=1; fi
+img_memory=$img; src_memory=$SRC
+img=$FX/t_state_kinds.elf
+SRC=$T/kinds/guest.bin
+hostile arbiter_address 8 4 312 0x50000000 "a blocked arbiter waiter's address outside every range" "its arbiter address 0x50000000"
+hostile arbiter_cont 8 4 44 2 "a thread with an arbiter but not in its continuation" "its arbiter and continuation do not match"
+hostile arbiter_missing 8 0 44 3 "a thread in the arbiter continuation without an arbiter" "its arbiter and continuation do not match"
+img=$img_memory; SRC=$src_memory
 # OBJECT #5, the GSP block: its size a (offset 8) past the shared-block area; mapped at an
 # address of the area that no stored range has. OBJECT #2, a session: service 4, an fs file
 # (whose c would be a host descriptor).

@@ -1040,6 +1040,11 @@ const char* threads_state_check(const StateThread* threads, uint32_t n, const St
       return "a thread record is malformed";
     for (uint32_t j = 0; j < k; ++j)
       if (threads[j].object == s.object) return "two thread records name one thread object";
+    if ((s.arbiter != kStateNone) != (s.cont == uint32_t(Cont::arbiter))) {
+      snprintf(why, sizeof why, "thread slot %u: its arbiter and continuation do not match",
+               unsigned(s.slot));
+      return why;
+    }
     for (uint32_t i = 0; i < s.wait_count; ++i) {
       if (s.wait[i] >= objects_n) return "a thread record is malformed";
       const uint32_t kind = objects[s.wait[i]].kind;
@@ -1079,6 +1084,16 @@ const char* threads_state_check(const StateThread* threads, uint32_t n, const St
                                !state_range_ok(ranges, ranges_n, s.stack_top - 8, 8, true))) {
       field = "stack top";
       value = s.stack_top;
+    } else if (s.arbiter != kStateNone
+                   ? !state_range_ok(ranges, ranges_n, s.address, 4, false)
+                   : !(s.address == 0 ||
+                       (s.address >= kGuestBase && s.address <= kGuestEnd - 4))) {
+      // ArbitrateAddress checked guest_range_ok(address, 4): a waiting thread's address must
+      // lie in a stored range. After SIGNAL a thread keeps the address, and its range may have
+      // been freed since: a non-waiter's stale address only stays inside the guest reservation
+      // (and is zero before its first arbiter wait).
+      field = "arbiter address";
+      value = s.address;
     }
     if (field != nullptr) {
       snprintf(why, sizeof why, "thread slot %u: its %s 0x%08x is not one the run could have stored",
