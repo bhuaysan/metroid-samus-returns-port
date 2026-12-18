@@ -336,18 +336,15 @@ void idle_audio(uint64_t at, bool alone) {
   g_owner = best_ready();
 }
 
-// The rest of a VBlank idle after the pair was queued and the relay event's waiters woken:
-// timeout: a wake time or timeout falls at this same grid point, so the threads due then wake
-// too. Records nothing of those in g_vblank_woken (the VBlank did not wake them). The run stops
-// by name when no thread became ready and none polls, then the pollers become ready again and
-// the best ready thread takes the lock.
+// The rest of a VBlank idle after the pair was queued and the relay event's waiters woken. A
+// sleeper or timed waiter whose wake time falls at this same grid point is not woken here: the
+// VBlank's own waiters take the lock first, and hand_over_rest's wake branch wakes it once they
+// next block. timeout suppresses the no-wake stop because that wake time will make a thread
+// ready in the next step. Records nothing of the sleeper in g_vblank_woken (the VBlank did not
+// wake it). The run stops by name when no thread became ready and none polls, then the pollers
+// become ready again and the best ready thread takes the lock.
 void idle_vblank_rest(bool alone, bool timeout) {
-  if (timeout) {
-    g_idle = true;
-    wake_sleepers();
-    g_idle = false;
-  }
-  if (alone && g_vblank_woken == 0 && !any_polling()) hle_stop("%s", kStuck);
+  if (alone && g_vblank_woken == 0 && !timeout && !any_polling()) hle_stop("%s", kStuck);
   ready_pollers();
   g_owner = best_ready();
 }
@@ -361,7 +358,8 @@ void idle_vblank_rest(bool alone, bool timeout) {
 // thread: the run stops by name when one wakes none, or when the last one ran only the threads
 // it woke.
 // timeout: a wake time or timeout falls at this same grid point (hand_over raises VBlank before
-// a tie); idle_vblank_rest wakes the threads due then after the VBlank's own.
+// a tie); idle_vblank_rest leaves the threads due then for hand_over_rest's wake branch, so the
+// VBlank's own waiters run first and the no-wake stop is suppressed until the wake step.
 // end_if_done() runs at the entry, after the stuck check and before gsp_vblank(): the first idle
 // after the counted pair ends or stops the run, while that pair's own event, wake and rest finish
 // normally, and audio frames due before this idle are raised first.
