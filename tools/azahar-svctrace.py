@@ -14,9 +14,10 @@
 # reports site + 4 while gdb steps over the entry breakpoint, before the reply is written.
 # Per docs/titles/msr.md section 14, at each site whose following instruction is not `bx lr`,
 # that instruction neither branches nor writes r0; the return breakpoint at site + 8 relies on
-# that. A site followed by `bx lr` stops by name instead: 12 of the 79 callers leave TLS + 0x80
-# in r1 and stop because the caller's lr return breakpoint is not implemented, while the other
-# 67 have no register holding TLS + 0x80 and stop because none is found.
+# that. A site followed by `bx lr` stops by name instead: if the command buffer is found in a
+# register, the caller's lr return breakpoint is not implemented; otherwise no register holds
+# TLS + 0x80. The wrapper registers and caller split for this title are recorded in
+# docs/titles/msr.md section 14.
 # Output is game state: build/oracle/, never git.
 import gdb, time, os
 OUT = os.environ["TRACE_OUT"]; LIMIT = int(os.environ.get("TRACE_LIMIT", "1500"))
