@@ -1,8 +1,9 @@
 // The graphics service "gsp::Gpu": its shared memory, interrupt relay queue, VBlank pair, GX
-// transfer commands and their completion queue. Command headers and shared memory layout: 3dbrew
-// "GSP Shared Memory" (https://www.3dbrew.org/wiki/GSP_Shared_Memory) and each command's saved
-// page (see docs/reference/SOURCES.md). GX transfer commands 3 and 4 are acknowledged without
-// touching their buffers; command 0, RequestDMA, copies its bytes.
+// commands and their completion queue. Command headers and shared memory layout: 3dbrew "GSP
+// Shared Memory" (https://www.3dbrew.org/wiki/GSP_Shared_Memory) and each command's saved page
+// (see docs/reference/SOURCES.md). GX command 2, MemoryFill, fills its 32-bit buffers in guest
+// memory; commands 3 and 4 are acknowledged without touching their buffers; command 0,
+// RequestDMA, copies its bytes.
 #include <string.h>
 #include <sys/mman.h>
 
@@ -43,8 +44,9 @@ constexpr uint32_t kQueue = 0x800, kQueueEntries = 15;
 // relay event is signalled. PDC entries are capped at a count of 0x20; the other interrupts at
 // 0x34.
 constexpr uint32_t kInterruptList = 0xC, kInterruptEntries = 0x34, kInterruptPdcEntries = 0x20;
-constexpr uint8_t kInterruptPdc0 = 2, kInterruptPdc1 = 3, kInterruptPpf = 4, kInterruptP3D = 5,
-                  kInterruptDma = 6;   // 0=PSC0, 1=PSC1; 2=PDC0/VBlankTop, 3=PDC1/VBlankBottom
+// 0=PSC0, 1=PSC1; 2=PDC0/VBlankTop, 3=PDC1/VBlankBottom; 4=PPF, 5=P3D, 6=DMA.
+constexpr uint8_t kInterruptPsc0 = 0, kInterruptPsc1 = 1, kInterruptPdc0 = 2, kInterruptPdc1 = 3,
+                  kInterruptPpf = 4, kInterruptP3D = 5, kInterruptDma = 6;
 
 // This title's LINEAR memory region: 0x30000000-0x38000000, because its kernel release is
 // 0x0234, at least 0x022c (docs/titles/msr.md sections 4 and 8; 3dbrew "Memory Management",
@@ -115,6 +117,80 @@ void gx_request_dma(const uint32_t* entry) {
   memmove(reinterpret_cast<void*>(dst), reinterpret_cast<const void*>(src), size);
   if (mprotect(vram, kVramSize, PROT_READ) != 0) hle_stop("RequestDMA: mprotect");
   gsp_complete(kInterruptDma);
+}
+
+// GX command 2, MemoryFill: "word 1 Buffer 0 start address, 2 Buffer 0 value, 3 Buffer 0 end
+// address, 4 Buffer 1 start address, 5 Buffer 1 value, 6 Buffer 1 end address, 7 Control0 |
+// (Control1 << 16)" (3dbrew "GSP Shared Memory",
+// https://www.3dbrew.org/wiki/GSP_Shared_Memory, MemoryFill). "Addresses should be aligned to 8
+// bytes and must be in linear, QTM or VRAM memory ... The start address for a buffer must be
+// below its end address ... If the start address for a buffer is 0, that buffer is skipped;
+// otherwise, its relative PSC unit is used for the fill operation." "When issuing a Memory Fill
+// command with both buffers set GSP will only dispatch PSC0." The control register has "bit0:
+// start/busy, bit1: finished, bit8-9: fill-width (0=16bit, 1=3=24bit, 2=32bit)"; a fill "is
+// triggered by setting bit0 in the control register ... Upon completion ... fires interrupt
+// PSC0" (3dbrew "GPU/External Registers",
+// https://www.3dbrew.org/wiki/GPU/External_Registers, Memory Fill), with PSC0/PSC1 as IRQ
+// 28h/29h (gbatek GPU_MEMFILL_CNT and IRQ table, https://problemkaputt.de/gbatek.htm). The
+// 32-bit value is written little-endian over [start, end), and VRAM is made writable only around
+// the writes, as RequestDMA does.
+// ASSUMPTION: MemoryFill requires the rendering rights; the MemoryFill section of "GSP Shared
+// Memory" does not say so, while the other GX commands and the PSC interrupt rule ("other
+// interrupts are only sent to the process with rendering rights") point that way; flips if a
+// saved page or the game shows MemoryFill without AcquireRight.
+// ASSUMPTION: linear buffers are accepted as "GSP Shared Memory" says; "GPU/External Registers"
+// says addresses must be part of VRAM; the game uses only VRAM; flips if a saved page or the
+// game shows linear rejected.
+// ASSUMPTION: the start bit in the GSP command's control must be set; "GPU/External Registers"
+// says the hardware fill is triggered by bit 0; the other widths are not modelled because the
+// pages name them but give no byte packing for 24-bit; flips if a saved page or the game gives
+// them.
+// ASSUMPTION: 32-bit fill writes the value word little-endian to consecutive addresses (the
+// page calls it memset-like); flips if a saved page or a test shows another byte order.
+// ASSUMPTION: no active buffer queues no PSC interrupt; the page says a skipped buffer is not
+// used and names no interrupt for that case; flips if a saved page shows otherwise.
+void gx_memory_fill(const uint32_t* entry) {
+  if (!g_right) hle_stop("MemoryFill without the rendering rights");
+  struct Buffer { uint32_t start, value, end, control; };
+  const Buffer buf[2] = {
+    {entry[1], entry[2], entry[3], entry[7] & 0xFFFFu},
+    {entry[4], entry[5], entry[6], entry[7] >> 16},
+  };
+  bool active[2] = {buf[0].start != 0, buf[1].start != 0};
+  for (uint32_t i = 0; i < 2; ++i) {
+    if (!active[i]) continue;
+    const Buffer& b = buf[i];
+    if (((b.start | b.end) & 7) != 0 || b.start >= b.end ||
+        !gx_buffer_ok(b.start, uint64_t(b.end - b.start)) ||
+        (b.control & ~0x0301u) != 0 || (b.control & 0x301u) != 0x201u)
+      hle_stop("MemoryFill buffer %u 0x%08x to 0x%08x value 0x%08x control 0x%08x",
+               unsigned(i), unsigned(b.start), unsigned(b.end), unsigned(b.value),
+               unsigned(b.control));
+  }
+  bool any_vram = false;
+  for (uint32_t i = 0; i < 2; ++i)
+    any_vram |= active[i] && buf[i].start >= kVram && buf[i].start < kVramEnd;
+  void* vram = reinterpret_cast<void*>(kVram);
+  if (any_vram && mprotect(vram, kVramSize, PROT_READ | PROT_WRITE) != 0)
+    hle_stop("MemoryFill: mprotect");
+  for (uint32_t i = 0; i < 2; ++i) {
+    if (!active[i]) continue;
+    const Buffer& b = buf[i];
+    uint8_t* p = reinterpret_cast<uint8_t*>(b.start);
+    const uint32_t len = b.end - b.start;
+    for (uint32_t j = 0; j < len; j += 4) {
+      p[j] = uint8_t(b.value);
+      p[j + 1] = uint8_t(b.value >> 8);
+      p[j + 2] = uint8_t(b.value >> 16);
+      p[j + 3] = uint8_t(b.value >> 24);
+    }
+  }
+  if (any_vram && mprotect(vram, kVramSize, PROT_READ) != 0)
+    hle_stop("MemoryFill: mprotect");
+  if (active[0])
+    gsp_complete(kInterruptPsc0);
+  else if (active[1])
+    gsp_complete(kInterruptPsc1);
 }
 
 // GX command 3, DisplayTransfer: word 1 the source, 2 the destination, 3 the source and 4 the
@@ -456,7 +532,7 @@ void gsp_request(uint32_t* cmd) {
           hle_stop("TriggerCmdReqQueue index %u count %u", unsigned(index), unsigned(queue[1]));
         const uint32_t* entry = reinterpret_cast<const uint32_t*>(queue + 0x20 + 0x20 * index);
         const uint32_t id = entry[0] & 0xFF;
-        if (id == 2 || id > 5 || (entry[0] & 0x10000) != 0)   // 2 MemoryFill: not yet
+        if (id > 5 || (entry[0] & 0x10000) != 0)
           hle_stop("TriggerCmdReqQueue GX command 0x%08x", unsigned(entry[0]));
         queue[0] = uint8_t((index + 1) % kQueueEntries);
         queue[1] = uint8_t(queue[1] - 1);
@@ -464,6 +540,8 @@ void gsp_request(uint32_t* cmd) {
           gx_request_dma(entry);
         else if (id == 1)
           gx_process_command_list(entry);
+        else if (id == 2)
+          gx_memory_fill(entry);
         else if (id == 3)
           gx_display_transfer(entry);
         else if (id == 4)
