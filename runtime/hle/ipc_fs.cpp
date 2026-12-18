@@ -1,15 +1,18 @@
-// The file system service "fs:USER", the RomFS file sessions it opens, and the SaveData archive
-// and save-file sessions.
+// The file system service "fs:USER", the RomFS file sessions it opens, the SaveData archive,
+// save-file sessions and directory sessions.
 // Request and reply layouts: 3dbrew "FS:InitializeWithSdkVersion"
 // (https://www.3dbrew.org/wiki/FS:InitializeWithSdkVersion), "FS:SetPriority"
 // (https://www.3dbrew.org/wiki/FS:SetPriority), "FS:GetPriority"
 // (https://www.3dbrew.org/wiki/FS:GetPriority), "FS:OpenFileDirectly"
 // (https://www.3dbrew.org/wiki/FS:OpenFileDirectly), "FS:OpenArchive"
 // (https://www.3dbrew.org/wiki/FS:OpenArchive), "FS:CloseArchive"
-// (https://www.3dbrew.org/wiki/FS:CloseArchive), "FS:OpenFile"
+// (https://www.3dbrew.org/wiki/FS:CloseArchive), "FS:OpenDirectory"
+// (https://www.3dbrew.org/wiki/FS:OpenDirectory), "FS:OpenFile"
 // (https://www.3dbrew.org/wiki/FS:OpenFile), "FS:DeleteFile"
 // (https://www.3dbrew.org/wiki/FS:DeleteFile), "FS:ControlArchive"
-// (https://www.3dbrew.org/wiki/FS:ControlArchive), "FSFile:Read"
+// (https://www.3dbrew.org/wiki/FS:ControlArchive), "FSDir:Read"
+// (https://www.3dbrew.org/wiki/FSDir:Read), "FSDir:Close"
+// (https://www.3dbrew.org/wiki/FSDir:Close), "FSFile:Read"
 // (https://www.3dbrew.org/wiki/FSFile:Read), "FSFile:Write"
 // (https://www.3dbrew.org/wiki/FSFile:Write), "FSFile:SetSize"
 // (https://www.3dbrew.org/wiki/FSFile:SetSize), "FSFile:Close"
@@ -17,11 +20,14 @@
 // (https://www.3dbrew.org/wiki/Filesystem_services) and "RomFS"
 // (https://www.3dbrew.org/wiki/RomFS). These pages are listed in
 // docs/reference/SOURCES.md.
-// Reply headers: the FS:OpenFile page gives 0x08020042 for the success reply; the other FS pages
-// only say "Header code". Such a reply uses the request's command id with one normal word per
-// non-handle reply field and the translate count of its moved handles (0 when none; 2 for
-// OpenFileDirectly and OpenFile's file handle), as srv: does (3dbrew "IPC",
-// https://www.3dbrew.org/wiki/IPC); flips if a saved page or the game shows another header.
+// Reply headers: the FS:OpenFile page gives 0x08020042 for the success reply and the FSDir:Read
+// page gives 0x08010080; the other FS pages only say "Header code" or list response words without
+// a header value (FS:OpenDirectory lists indices 0, 1 and 3). Such a reply uses the request's
+// command id with one normal word per non-handle reply field and the translate count of its moved
+// handles (0 when none; 2 for OpenFileDirectly, OpenFile and OpenDirectory's handles), as srv:
+// does (3dbrew "IPC", https://www.3dbrew.org/wiki/IPC); flips if a saved page or the game shows
+// another header.
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -151,6 +157,81 @@ void save_path_name(const char* what, uint32_t type, uint32_t size, uint32_t des
                unsigned(c));
     out[i] = char(c);
   }
+}
+
+// True when `name` matches the file-name part of the UTF16 paths OpenFile reads: 1 to 254
+// ASCII letters, digits, '_' or '-', with '.' allowed after the first character.
+bool save_name_ok(const char* name) {
+  const size_t n = strlen(name);
+  if (n == 0 || n > 254) return false;
+  for (size_t i = 0; i < n; ++i) {
+    const char c = name[i];
+    const bool plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                       (c >= '0' && c <= '9') || c == '_' || c == '-';
+    if (!plain && !(c == '.' && i > 0)) return false;
+  }
+  return true;
+}
+
+struct FsDirEntry {
+  char* name;      // without the leading slash
+  uint64_t size;   // host file size at OpenDirectory
+};
+
+struct FsDirSnapshot {
+  FsDirEntry* entries;
+  uint32_t count;
+};
+
+void fs_dir_free(FsDirSnapshot* snap) {
+  if (snap == nullptr) return;
+  for (uint32_t i = 0; i < snap->count; ++i) free(snap->entries[i].name);
+  free(snap->entries);
+  free(snap);
+}
+
+// The regular files directly in --save-dir/savedata, excluding "." and "..", in the order
+// readdir gives them. A non-regular entry or a name OpenFile's path rules reject stops by name.
+// ASSUMPTION: the entries are snapshotted at OpenDirectory and have a fixed order for
+// successive reads; no saved page gives an order, so tests look entries up by name rather than
+// by position; flips if a saved page or the game shows an order requirement.
+FsDirSnapshot* fs_dir_snapshot() {
+  char dir[kHostPathSize];
+  savedata_dir(dir, sizeof dir);
+  DIR* d = opendir(dir);
+  if (d == nullptr) hle_stop("OpenDirectory: cannot read %s", dir);
+  FsDirSnapshot* snap = static_cast<FsDirSnapshot*>(malloc(sizeof *snap));
+  if (snap == nullptr) hle_stop("OpenDirectory: out of memory");
+  snap->entries = nullptr;
+  snap->count = 0;
+  uint32_t cap = 0;
+  while (const dirent* e = readdir(d)) {
+    if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+    if (!save_name_ok(e->d_name))
+      hle_stop("OpenDirectory %s: not a save file name", e->d_name);
+    char path[kHostPathSize];
+    const int n = snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
+    if (n < 0 || size_t(n) >= sizeof path)
+      hle_stop("OpenDirectory %s: save path is too long", e->d_name);
+    struct stat64 st;
+    if (lstat64(path, &st) != 0) hle_stop("OpenDirectory %s: cannot stat", e->d_name);
+    if (!S_ISREG(st.st_mode)) hle_stop("OpenDirectory %s is not a regular file", e->d_name);
+    if (snap->count == cap) {
+      const uint32_t next = cap != 0 ? cap * 2 : 8;
+      FsDirEntry* grown =
+          static_cast<FsDirEntry*>(realloc(snap->entries, size_t(next) * sizeof *grown));
+      if (grown == nullptr) hle_stop("OpenDirectory: out of memory");
+      snap->entries = grown;
+      cap = next;
+    }
+    char* name = strdup(e->d_name);
+    if (name == nullptr) hle_stop("OpenDirectory: out of memory");
+    snap->entries[snap->count].name = name;
+    snap->entries[snap->count].size = uint64_t(st.st_size);
+    ++snap->count;
+  }
+  closedir(d);
+  return snap;
 }
 
 // `n` bytes at `at` of the level-3 image; false when they do not lie inside it.
@@ -418,6 +499,37 @@ void fs_request(uint32_t* cmd) {
       cmd[1] = 0;
       return;
     }
+    case 0x080B0102: {  // OpenDirectory (3dbrew "FS:OpenDirectory")
+      // Words: 1-2 u64 archive handle, 3 path type, 4 path size, 5 path descriptor,
+      // 6 path pointer. Only an open SaveData archive and the UTF16 archive root "/" (one
+      // code unit plus NUL) are answered.
+      const uint64_t archive = uint64_t(cmd[1]) | (uint64_t(cmd[2]) << 32);
+      if (archive_open(archive) < 0)
+        hle_stop("OpenDirectory archive 0x%llx: not open", (unsigned long long)archive);
+      if (cmd[3] != 4 || cmd[4] != 4 || cmd[5] != ((4u << 14) | 2u))
+        hle_stop("OpenDirectory path type %u size %u descriptor 0x%08x", unsigned(cmd[3]),
+                 unsigned(cmd[4]), unsigned(cmd[5]));
+      if (!guest_range_ok(cmd[6], 4))
+        hle_stop("OpenDirectory path pointer 0x%08x: not guest memory", unsigned(cmd[6]));
+      uint16_t root[2];
+      memcpy(root, reinterpret_cast<const void*>(static_cast<uintptr_t>(cmd[6])), sizeof root);
+      if (root[0] != '/' || root[1] != 0)
+        hle_stop("OpenDirectory path 0x%04x 0x%04x: not the archive root", unsigned(root[0]),
+                 unsigned(root[1]));
+      KObject* dir = object_new(ObjKind::session);
+      dir->a = kServiceFsDir;
+      dir->b = 0;
+      dir->c = 0;
+      dir->p = fs_dir_snapshot();
+      // ASSUMPTION: the FS:OpenDirectory page lists only response indices 0, 1 and 3, so word 2
+      // = 0x10 and header 0x080b0042 follow the saved FS:OpenFile reply shape; flips if a saved
+      // page or the game shows another.
+      cmd[0] = ipc_header(0x80b, 1, 2);
+      cmd[1] = 0;       // result
+      cmd[2] = 0x10;
+      cmd[3] = handle_open(dir);
+      return;
+    }
     case 0x080201C2: {  // OpenFile (3dbrew "FS:OpenFile")
       // Words: 1 transaction, 2-3 archive handle, 4/5 path type/size, 6 open flags, 7
       // attributes, 8 path descriptor, 9 path pointer. Only flags 1 Read and 6 Write|Create are
@@ -508,6 +620,79 @@ void fs_request(uint32_t* cmd) {
     }
     default:
       hle_stop("service fs:USER command 0x%08x", unsigned(cmd[0]));
+  }
+}
+
+// A directory session opened by OpenDirectory. KObject::b bit 0 is set once the game has sent
+// Close; KObject::p is its FsDirSnapshot; KObject::c is the read cursor.
+void fs_dir_request(KObject* dir, uint32_t* cmd) {
+  if ((dir->b & 1) != 0) hle_stop("directory command 0x%08x after Close", unsigned(cmd[0]));
+  switch (cmd[0]) {
+    case 0x08010042: {  // Read (3dbrew "FSDir:Read")
+      // Words: 1 Entry Count, 2 descriptor of an (Entry Count * 0x228)-byte write-only buffer,
+      // 3 Entry Output Pointer. The saved FSFile:Read page's buffer descriptor is
+      // (Size << 4) | 0xC, and this title's FSDir:Read wrapper builds the same
+      // (docs/titles/msr.md, section 13). The descriptor holds the byte count in bits 4-31.
+      const uint32_t count = cmd[1];
+      if (count > 0xFFFFFFFFu / 0x228u)
+        hle_stop("FSDir Read entry count 0x%08x: 0x228-byte product overflows", unsigned(count));
+      const uint32_t bytes = count * 0x228u;
+      if (bytes > 0x0FFFFFFFu || cmd[2] != ((bytes << 4) | 0xCu))
+        hle_stop("FSDir Read descriptor 0x%08x for 0x%x bytes", unsigned(cmd[2]),
+                 unsigned(bytes));
+      if (!guest_range_ok(cmd[3], bytes))
+        hle_stop("FSDir Read into 0x%08x, 0x%x bytes: not guest memory", unsigned(cmd[3]),
+                 unsigned(bytes));
+      if (!guest_range_writable(cmd[3], bytes))
+        hle_stop("FSDir Read into 0x%08x, 0x%x bytes: read-only memory", unsigned(cmd[3]),
+                 unsigned(bytes));
+      FsDirSnapshot* snap = static_cast<FsDirSnapshot*>(dir->p);
+      if (snap == nullptr) hle_stop("FSDir Read: directory has no snapshot");
+      if (dir->c > snap->count)
+        hle_stop("FSDir Read: cursor 0x%08x past %u entries", unsigned(dir->c),
+                 unsigned(snap->count));
+      const uint32_t remaining = snap->count - dir->c;
+      const uint32_t actual = count < remaining ? count : remaining;
+      // DirectoryEntry (3dbrew "Filesystem services", DirectoryEntry): 0x0 0x20C UTF-16 Entry
+      // Name, 0x20C 0xA short filename name, 0x216 4 short filename extension, 0x21A 1 Always 1,
+      // 0x21B 1 Reserved, 0x21C 4 Attributes (bit 0 Is Directory, 1 Is Hidden, 2 Is Archive,
+      // 3 Is Read-Only), 0x220 8 Entry Size.
+      // ASSUMPTION: the 8.3 short filename name/extension at +0x20C/+0x216 are zero and
+      // Attributes at +0x21C are zero for regular SaveData files; the page gives the offsets,
+      // bit names and "Always 1" but not which 8.3 names or attribute bits a SaveData file
+      // carries; flips if a saved page or the game shows otherwise.
+      for (uint32_t i = 0; i < actual; ++i) {
+        const FsDirEntry& e = snap->entries[dir->c + i];
+        uint8_t* out =
+            reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(cmd[3])) + size_t(i) * 0x228;
+        memset(out, 0, 0x228);
+        const size_t length = strlen(e.name);
+        for (size_t k = 0; k < length; ++k) {
+          const uint16_t unit = uint16_t(static_cast<unsigned char>(e.name[k]));
+          memcpy(out + 2 * k, &unit, 2);
+        }
+        out[0x21A] = 1;
+        memcpy(out + 0x220, &e.size, sizeof e.size);
+      }
+      dir->c += actual;
+      cmd[0] = ipc_header(0x801, 2, 0);
+      cmd[1] = 0;       // result
+      cmd[2] = actual;  // actual entry count
+      return;
+    }
+    case 0x08020000:  // Close (3dbrew "FSDir:Close")
+      dir->b |= 1;
+      fs_dir_free(static_cast<FsDirSnapshot*>(dir->p));
+      dir->p = nullptr;
+      dir->c = 0;
+      // ASSUMPTION: the FSDir:Close page gives only "Header code" and "Result code", so the
+      // header value follows the existing FS reply pattern; flips if a saved page or the game
+      // shows another.
+      cmd[0] = ipc_header(0x802, 1, 0);
+      cmd[1] = 0;  // result
+      return;
+    default:
+      hle_stop("service fs:USER directory command 0x%08x", unsigned(cmd[0]));
   }
 }
 
