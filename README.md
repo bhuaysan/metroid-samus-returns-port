@@ -8,7 +8,8 @@ and this repository contains no game data.
 
 ## Status
 
-Early work. Nothing is playable yet.
+Early work. Nothing is playable yet. The phases of the work and where each
+stands: [docs/phases.md](docs/phases.md).
 
 ## What you will need
 
