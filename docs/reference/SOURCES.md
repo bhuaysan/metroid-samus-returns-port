@@ -116,3 +116,4 @@
 - <https://www.3dbrew.org/wiki/GSPGPU:SetInternalPriorities> — 2026-12-18 — sha256 c53c7224962cc20d8cbd58464cfb0ebf3c6a70ee3a7d1f67b80fe052e5bdded3
 - <https://www.3dbrew.org/wiki/GSPGPU:SetLcdForceBlack> — 2026-12-18 — sha256 120b8ff2423f16e5f74ecdbd6bdc7f9de90849a4effdd588ce532418c5cb551a
 - <https://www.3dbrew.org/wiki/GSP_Services> — 2026-12-18 — sha256 5d5da276237de984bfae6da7324b8b46de1ec8501f375cb935986a00b006ea72
+- <https://www.3dbrew.org/wiki/GSPGPU:SetAxiConfigQoSMode> — 2026-12-18 — sha256 6be46d0c822b70dadf8d3761fe5fe4455d089387c9c4e2bf0eb36367187b4b88
