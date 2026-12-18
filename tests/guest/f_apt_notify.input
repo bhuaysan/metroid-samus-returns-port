@@ -1,0 +1,3 @@
+# tests/guest/f_apt_notify.c: HOME at VBlank pair 3, the shell closed at 5.
+3 HOME
+5 SLEEP

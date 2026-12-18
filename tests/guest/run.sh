@@ -220,8 +220,8 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
       echo "FAIL: guest patch without title ranges (exit $g5):"; cat "$FIX/guest-thumb-ranges-no-ranges.txt"; fail=1
     fi
     # --input-script: a file that cannot be read, a malformed line (frame 0, a frame that does not
-    # rise, an unknown, repeated or missing button, no space), malformed GYRO/GRAV, unsupported
-    # HOME/SLEEP lines and a script without a line are refused before the game starts; a second
+    # rise, an unknown, repeated or missing button, no space), malformed GYRO/GRAV, a malformed
+    # HOME/SLEEP line and a script without a line are refused before the game starts; a second
     # one prints the usage line.
     printf '2 A\n2 B\n' >"$FIX/in-norise.txt"; printf '0 A\n' >"$FIX/in-zero.txt"
     printf '3 Z\n' >"$FIX/in-button.txt"; printf '3 A+A\n' >"$FIX/in-twice.txt"
@@ -240,8 +240,9 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     printf '3 A TOUCH -1 0\n' >"$FIX/in-touchneg.txt"; printf '3 A TOUCH 0001 0\n' >"$FIX/in-touchlong.txt"
     printf '3 A TOUCH 1 1 x\n' >"$FIX/in-touchtail.txt"; printf '3 A TOUCH upx\n' >"$FIX/in-touchup.txt"
     printf '3 A TOUCH up 1\n' >"$FIX/in-touchup2.txt"
-    # HOME and SLEEP are not accepted yet: no line may follow the word, it is not a button, and it
-    # is written in capitals.
+    # HOME and SLEEP: nothing may follow the word, it is not a button, and it is written in
+    # capitals. A HOME or SLEEP line may share the frame of the button line before it, but not of
+    # another event or a later button line, and an event may not go back.
     printf '3 HOME A\n' >"$FIX/in-homebutton.txt"; printf '3 A+HOME\n' >"$FIX/in-homeplus.txt"
     printf '3 SLEEP TOUCH 1 1\n' >"$FIX/in-sleeptouch.txt"; printf '3 home\n' >"$FIX/in-homecase.txt"
     printf '3 A\n3 HOME\n3 SLEEP\n' >"$FIX/in-hometwo.txt"; printf '3 HOME\n3 A\n' >"$FIX/in-homeafter.txt"
@@ -262,7 +263,7 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     printf '3 A GRAV - 0 0\n' >"$FIX/in-gravsign.txt"; printf '3 A GRAV +1 0 0\n' >"$FIX/in-gravplus.txt"
     printf '3 A GRAV 1 1 1 GYRO 1 1 1\n' >"$FIX/in-gravorder.txt"; printf '3 A TOUCH 1 1 GRAV 1 1 1\n' >"$FIX/in-gravafter.txt"
     printf '3 HOME GRAV 1 1 1\n' >"$FIX/in-gravhome.txt"; printf '3 A grav 1 1 1\n' >"$FIX/in-gravcase.txt"
-    printf '1 A TOUCH up\n4 B TOUCH 1 2\n6 none\n@ open /a\n+1 A\n+2 none\n' >"$FIX/in-rec.txt"
+    printf '1 A TOUCH up\n4 B TOUCH 1 2\n4 HOME\n6 none\n@ open /a\n+1 A\n+1 SLEEP\n+2 none\n' >"$FIX/in-rec.txt"
     # Anchors: a relative line before any anchor, an absolute one after one, "+0", an unknown
     # kind, a name without '/', a '/' in an open name, "//" in a RomFS path, a script that ends
     # with an anchor, and a RomFS anchor naming no file of --romfs's image (without --romfs it is
@@ -322,7 +323,7 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
        [ "$g13" -eq 0 ] && grep -q '^guest: EXIT ExitProcess$' "$FIX/guest-input-smoke.txt" &&
        [ "$g13l" -eq 0 ] && grep -q '^guest: EXIT ExitProcess$' "$FIX/guest-input-long.txt" &&
        [ "$g13r" -eq 0 ] && grep -q '^guest: EXIT ExitProcess$' "$FIX/guest-input-rec.txt"; then
-      echo "ok:   guest refuses a bad or second --input-script (malformed GYRO/GRAV and unsupported HOME/SLEEP included) and runs with a good one, 60000 lines long, and one with TOUCH up and anchors"
+      echo "ok:   guest refuses a bad or second --input-script (malformed GYRO/GRAV and HOME/SLEEP included) and runs with a good one, 60000 lines long, and one with TOUCH up, HOME/SLEEP and anchors"
     else
       echo "FAIL: guest --input-script option (exit $g12, $g13, $g13l, $g13r)"; tail -n 2 "$FIX/guest-twoinput.txt" "$FIX/guest-input-smoke.txt" "$FIX/guest-input-long.txt" "$FIX/guest-input-rec.txt"; fail=1
     fi

@@ -131,3 +131,11 @@
 - <https://www.3dbrew.org/wiki/FSDir:Read> — 2026-12-18 — sha256 bcb947e5323a50151889fc4564239e40165ae05fcbdf090bd715d1a8d46fc3dd
 - <https://www.3dbrew.org/wiki/FSDir:Close> — 2026-12-18 — sha256 89ae5c6b2a70a1ee3cde3b026df66d2720fe89cd19fc04346356d284f6250e23
 - <https://www.3dbrew.org/wiki/GSPGPU:StoreDataCache> — 2026-12-18 — sha256 c5ecf2f21fd1ba627d9cd75937eee15f82109b4241c9f1afe9695a1e48fd6259
+- <https://www.3dbrew.org/wiki/APT:InquireNotification> — 2026-12-18 — sha256 15f92fc0a259310b3974ac290be0bcd2fc6a9cb7363ce3d7fb78cfb1541770c6
+- <https://www.3dbrew.org/wiki/APT:ReplySleepNotificationComplete> — 2026-12-18 — sha256 f3e99b0ad1da6d8cf60439314d19f1f0de80325f6764366a222eeadf54fc7cce
+- <https://www.3dbrew.org/wiki/APT:IsRegistered> — 2026-12-18 — sha256 64745ff14b3ee3e6f914b4b98af03a8e697023143a1557ef05aeafd2c962e0d6
+- <https://www.3dbrew.org/wiki/APT:GetAppletManInfo> — 2026-12-18 — sha256 3cd0ba841bfbd61878ebcc45e4a3b701a35a0831a6bfa0aadd362cf5eab3bc6f
+- <https://www.3dbrew.org/wiki/APT:PrepareToJumpToHomeMenu> — 2026-12-18 — sha256 3eb276f1245044a53fe47fde4c964147c4e8e6615f6ebf1b6dd989f4965d5e32
+- <https://www.3dbrew.org/wiki/APT:SendParameter> — 2026-12-18 — sha256 36936a9912604920731967d1fb2e86b30057a2394b08f6d734ceb18ef7d4cf7f
+- <https://www.3dbrew.org/wiki/APT:JumpToHomeMenu> — 2026-12-18 — sha256 d8d4f86d9de7b463b734da1de0b6c7c3a7e7cdd02e5b31e41ac0fa7a4d7965f6
+- <https://www.3dbrew.org/wiki/APT:SendCaptureBufferInfo> — 2026-12-18 — sha256 3531a0a46dc7413596acdcb262ff4c00b020dc4aaa39f3fb3f154e493cf2ff42
