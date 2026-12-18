@@ -6,8 +6,8 @@ the write tracking.
                                 compares the model, at each of the program's four RequestDMAs,
                                 with the heap the program held then
 
-Prints "CAPTURE TRACK: PASS ..." (exit 0) or "CAPTURE TRACK: FAIL <reason>" (exit 1). The format
-is tests/capture-check.py's; it holds no game data (the RomFS bytes are tests/guest/build.sh's
+Prints "CAPTURE TRACK: PASS ..." (exit 0) or "CAPTURE TRACK: FAIL <reason>" (exit 1). Read from
+tests/capture-check.py; it holds no game data (the RomFS bytes are tests/guest/build.sh's
 synthetic image, byte p = (p ^ (p >> 8)) & 0xFF, read at --romfs offset 0x1000).
 """
 import importlib.util
