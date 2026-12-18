@@ -52,7 +52,10 @@ Its list of code smells is no reason for `fix`; leave it out.
      new code were wrong?
    - Is anything from the game, or left over from Okarina's title or old
      planning files, in code, comments or commit messages?
-   - Does a commit message name the Okarina commit, if files came from there?
+   - Does a commit message of the branch name the Okarina commit each
+     imported file came from? Judge the branch as a whole: the squash merge
+     keeps every message of the branch, so a later commit that only changes
+     an imported file need not name it again.
 5. Go through the lists at the end of this text. A search made them, so they
    hold harmless lines too; settle every line, and say in the review how many
    you looked at and which ones stand.
