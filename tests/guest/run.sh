@@ -463,20 +463,37 @@ PY
       fi
     done
     # c_<name>.c: a program that writes memory the game may only read (VRAM) or a page the game
-    # freed. The host must kill it (SIGSEGV, exit 139) after its line "debug: VRAM read", before
-    # any PASS. tests/guest/c_<name>.input, if there is one, is passed as --input-script. No core
-    # file: qemu would write one into the working directory.
+    # freed, or reads through null. The host must kill it (SIGSEGV: exit 139) after its line
+    # "debug: VRAM read", before any PASS. The kill comes after exactly one named line,
+    # "guest: STOP data abort at pc 0x<8 digits> (guest code), address 0x<8 digits>, ..."
+    # (svc.cpp on_fatal); a first line "// expect-stop: <text>", if there is one, must be on it
+    # too. tests/guest/c_<name>.input, if there is one, is passed as --input-script. No core file:
+    # qemu would write one into the working directory.
+    abort_re='^guest: STOP data abort at pc 0x[0-9a-f]\{8\} (guest code), address 0x[0-9a-f]\{8\}, lr 0x[0-9a-f]\{8\}, thread slot [0-9]* (SIGSEGV)$'
     rm -f "$FIX"/guest-c_*.rc
     for src in tests/guest/c_*.c; do
       [ -e "$src" ] || continue
       tname=$(basename "$src" .c)
       sh tests/guest/run-one.sh "$tname" || { echo "FAIL: tests/guest/run-one.sh failed for $tname"; fail=1; }
+      want=$(sed -n '1s|^// expect-stop: ||p' "$src")
       grc=$(cat "$FIX/guest-$tname.rc" 2>/dev/null || echo missing)
+      stopline=$(grep -a '^guest: STOP ' "$FIX/guest-$tname.txt" | head -n 1)
+      # A line "// expect-pc-in: <function>" names the function the faulting instruction is in;
+      # the line's pc must lie inside it (tests/guest/pc-in-symbol.py), so a pc that is lr or
+      # another guest address is refused.
+      pcin=$(sed -n 's|^// expect-pc-in: ||p' "$src" | head -n 1)
+      linepc=$(printf '%s\n' "$stopline" | sed -n 's|^guest: STOP data abort at pc 0x\([0-9a-f]\{8\}\) .*|\1|p')
       if [ "$grc" -eq 139 ] && grep -aq '^debug: VRAM read$' "$FIX/guest-$tname.txt" &&
+         [ "$(grep -ac '^guest: STOP ' "$FIX/guest-$tname.txt")" -eq 1 ] &&
+         printf '%s\n' "$stopline" | grep -aq "$abort_re" &&
+         { [ -z "$want" ] || printf '%s\n' "$stopline" | grep -aqF -- "$want"; } &&
+         { [ -z "$pcin" ] || python3 -I tests/guest/pc-in-symbol.py "$FIX/guest/$tname.elf" "$pcin" "${linepc:-0}"; } &&
          ! grep -aq '^debug: PASS\|^debug: FAIL' "$FIX/guest-$tname.txt"; then
-        echo "ok:   guest program $tname is killed as it must be, after its VRAM read"
+        echo "ok:   guest program $tname is killed as it must be, after its data abort line"
       else
-        echo "FAIL: $tname was not killed by SIGSEGV after its VRAM read (exit $grc):"
+        echo "FAIL: $tname was not killed by a named data abort (exit $grc):"
+        echo "      expected a STOP line containing: ${want:-data abort ... (guest code)}"
+        echo "      actual STOP line:                ${stopline:-<none>}"
         tail -5 "$FIX/guest-$tname.txt"; fail=1
       fi
     done
@@ -596,6 +613,7 @@ PY
     set -e
     if [ "$ck" -eq 139 ] && grep -aq '^debug: VRAM read$' "$FIX/guest-cap-k.txt" &&
        ! grep -aq '^debug: PASS\|^debug: FAIL' "$FIX/guest-cap-k.txt" &&
+       grep -a '^guest: STOP ' "$FIX/guest-cap-k.txt" | head -n 1 | grep -aq "$abort_re" &&
        grep -q '^CAPTURE KILLED: PASS ' "$FIX/capture-killed-k.txt"; then
       echo "ok:   a killed captured run leaves its finished frames whole on disk"
     else
@@ -696,7 +714,8 @@ PY
     for c in a b; do
       eval "rc=\$f${c}r"
       if [ "$rc" -eq 139 ] && grep -aq '^debug: VRAM read$' "$FIX/guest-fa-$c.txt" &&
-         ! grep -aq '^debug: PASS\|^debug: FAIL' "$FIX/guest-fa-$c.txt"; then
+         ! grep -aq '^debug: PASS\|^debug: FAIL' "$FIX/guest-fa-$c.txt" &&
+         grep -a '^guest: STOP ' "$FIX/guest-fa-$c.txt" | head -n 1 | grep -aq "$abort_re"; then
         echo "ok:   under --capture the access to a freed linear page still kills the process ($c)"
       else
         echo "FAIL: c_ahead_freed / c_bridge_freed ($c) under --capture was not killed (exit $rc):"; tail -n 3 "$FIX/guest-fa-$c.txt"; fail=1
@@ -718,7 +737,8 @@ PY
       echo "FAIL: the capture of f_capture_track (exit $ctr):"; cat "$FIX/capture-track.txt"; tail -n 3 "$FIX/guest-cap-tr.txt"; fail=1
     fi
     if [ "$cfr" -eq 139 ] && grep -aq '^debug: VRAM read$' "$FIX/guest-cap-fr.txt" &&
-       ! grep -aq '^debug: PASS\|^debug: FAIL' "$FIX/guest-cap-fr.txt"; then
+       ! grep -aq '^debug: PASS\|^debug: FAIL' "$FIX/guest-cap-fr.txt" &&
+       grep -a '^guest: STOP ' "$FIX/guest-cap-fr.txt" | head -n 1 | grep -aq "$abort_re"; then
       echo "ok:   under --capture a write to a freed linear page still kills the process"
     else
       echo "FAIL: c_capture_freed under --capture was not killed (exit $cfr):"; tail -n 3 "$FIX/guest-cap-fr.txt"; fail=1
@@ -766,6 +786,208 @@ PY
     else
       echo "FAIL: f_boundary_draw through the boundary (exit $lrc, $nli of 3 images, differ $d1 $d2):"
       cat "$LV/check.txt"; grep -a '^pica-live\|^guest: ' "$LV/run.txt" | tail -n 4; fail=1
+    fi
+    # The kept service-call ring: with --boundary the per-call svc lines are kept in memory
+    # (runtime/hle/svc.cpp) and only the last 64 are written, after the END line, under their
+    # header. Host runs, without --boundary, still print each call.
+    ROMFS="$FIX/guest/romfs.bin:0x1000:0x1800"
+    svc_before=$(sed -n '/^guest: END after 6 frames$/q;p' "$LV/run.txt" | grep -ac '^svc 0x' || true)
+    svc_after=$(sed -n '/^svc: the last 64 of [0-9]* calls (kept in memory with --boundary):$/,$p' "$LV/run.txt" | grep -ac '^svc 0x' || true)
+    if [ "$svc_before" -eq 0 ] && [ "$svc_after" -eq 64 ]; then
+      echo "ok:   with --boundary no svc line is written per call; the last 64 follow the END line"
+    else
+      echo "FAIL: --boundary's svc lines: $svc_before before the END line (want 0), $svc_after under the header (want 64)"; fail=1
+    fi
+    # The 64 kept are the last 64, in order: the same lines a host run of the same program
+    # writes last before its END. A STOP with --boundary is followed by the ring too, whose
+    # last line is the call that stopped.
+    rm -rf "$LV/h"; mkdir -p "$LV/h"
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/f_boundary_draw.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$LV/h" --frames 6 >"$LV/host.txt" 2>&1; hrc=$?
+    "$BUILD/pica-live" "$LV/s.bin" "$LV/sout" 2000 -- sh tools/run-guest.sh "$FIX/guest/stop.elf" 30 "$FIX/guest/guest" --boundary "$LV/s.bin" >"$LV/stop.txt" 2>&1; src=$?
+    set -e
+    grep -a '^svc 0x' "$LV/host.txt" | tail -n 64 >"$LV/host64.txt"
+    sed -n '/^svc: the last 64 of [0-9]* calls (kept in memory with --boundary):$/,$p' "$LV/run.txt" | grep -a '^svc 0x' >"$LV/ring64.txt"
+    if [ "$hrc" -eq 4 ] && [ "$(wc -l <"$LV/host64.txt")" -eq 64 ] && cmp -s "$LV/host64.txt" "$LV/ring64.txt"; then
+      echo "ok:   --boundary's 64 kept svc lines are the host run's last 64, in order"
+    else
+      echo "FAIL: --boundary's kept svc lines are not the host run's last 64 (host exit $hrc)"; diff "$LV/host64.txt" "$LV/ring64.txt" | head -4; fail=1
+    fi
+    if [ "$src" -eq 0 ] && grep -qx 'pica-live: command exit 3' "$LV/stop.txt" &&
+       [ "$(grep -a '^guest: STOP\|^svc' "$LV/stop.txt" | tr '\n' '|')" = "guest: STOP unimplemented svc 0x04 GetProcessAffinityMask at site 0x00110000|svc: the last 1 of 1 calls (kept in memory with --boundary):|svc 0x04 GetProcessAffinityMask r0=00000000 r1=00000000 r2=00000000 r3=00000000 r4=00000000 lr=01000000 site=00110000|" ]; then
+      echo "ok:   a STOP with --boundary is followed by the kept svc lines, the stopping call last"
+    else
+      echo "FAIL: a STOP with --boundary did not write its kept svc lines after the STOP line (exit $src)"; grep -a '^guest: STOP\|^svc\|^pica-live' "$LV/stop.txt" | head -5; fail=1
+    fi
+    # The kept lines also reach the log when no atexit handler runs (svc.cpp on_fatal and
+    # svc_kept_flush). ring <log>: the svc lines under the header.
+    ring() { sed -n '/^svc: the last [0-9]* of [0-9]* calls (kept in memory with --boundary):$/,$p' "$1" | grep -a '^svc 0x' || true; }
+    # (a) A fault: c_vram_write's write to VRAM under --boundary (and so under the capture's
+    # write tracking, which hands the fault on) still ends with SIGSEGV (139), and after its
+    # last line the ring holds its one call, the same line as the host run without --boundary
+    # printed. The data abort line comes first, then the kept svc lines.
+    set +e
+    "$BUILD/pica-live" "$LV/f.bin" "$LV/fault" 300 -- sh tools/run-guest.sh "$FIX/guest/c_vram_write.elf" 30 "$FIX/guest/guest" --boundary "$LV/f.bin" >"$LV/fault.txt" 2>&1
+    set -e
+    if grep -qx 'pica-live: command exit 139' "$LV/fault.txt" &&
+       [ "$(grep -a '^debug: \|^svc' "$LV/fault.txt" | sed 's/^\(svc 0x..\) .*/\1/' | tr '\n' '|')" = "debug: VRAM read|svc: the last 1 of 1 calls (kept in memory with --boundary):|svc 0x3d|" ] &&
+       [ "$(ring "$LV/fault.txt")" = "$(grep -a '^svc 0x' "$FIX/guest-c_vram_write.txt")" ] &&
+       grep -a '^guest: STOP \|^svc: the last ' "$LV/fault.txt" | head -n 1 |
+         grep -aq '^guest: STOP data abort at pc 0x[0-9a-f]\{8\} (guest code), address 0x1f000400, '; then
+      echo "ok:   a guest that dies by SIGSEGV with --boundary writes its kept svc lines first (exit 139 kept)"
+    else
+      echo "FAIL: a SIGSEGV with --boundary did not write the kept svc lines:"; grep -a '^debug\|^svc\|^pica-live\|^guest' "$LV/fault.txt" | tail -5; fail=1
+    fi
+    # (b) The _exit path: the recording cannot be written (a file-size limit, SIGXFSZ ignored, so
+    # the write fails with EFBIG; the log goes through a pipe outside the limit), the capture's
+    # fail() ends with _exit(2), and the ring follows its FAIL line: the host run's calls at the
+    # positions the header names.
+    rm -rf "$LV/x" "$LV/xcap" "$LV/x.rc"; mkdir -p "$LV/xs"
+    set +e
+    "$BUILD/pica-live" "$LV/x.bin" "$LV/x" 300 -- sh -c '(trap "" XFSZ; ulimit -f 8; sh tools/run-guest.sh "$@"; echo $? >"$0") 2>&1 | cat' "$LV/x.rc" "$FIX/guest/f_boundary_draw.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$LV/xs" --frames 6 --capture "$LV/xcap" --boundary "$LV/x.bin" >"$LV/x.txt" 2>&1
+    set -e
+    xh=$(grep -a -A1 '^guest: FAIL capture: cannot write the recording$' "$LV/x.txt" | sed -n 2p)
+    xn=$(echo "$xh" | sed -n 's/^svc: the last \([0-9]*\) of \([0-9]*\) calls (kept in memory with --boundary):$/\1/p')
+    xm=$(echo "$xh" | sed -n 's/^svc: the last \([0-9]*\) of \([0-9]*\) calls (kept in memory with --boundary):$/\2/p')
+    if [ "$(cat "$LV/x.rc" 2>/dev/null)" = 2 ] && [ -n "$xn" ] && [ "$xn" -ge 1 ] &&
+       [ "$(ring "$LV/x.txt")" = "$(grep -a '^svc 0x' "$LV/host.txt" | sed -n "$((xm - xn + 1)),${xm}p")" ]; then
+      echo "ok:   the capture's _exit(2) with --boundary writes the kept svc lines after its FAIL line"
+    else
+      echo "FAIL: the capture's _exit with --boundary (exit $(cat "$LV/x.rc" 2>/dev/null), header '$xh'):"; grep -a '^guest\|^svc:\|^pica-live' "$LV/x.txt" | tail -4; fail=1
+    fi
+    # (c) A sent signal: SIGTERM to a guest running without end ends it with 143, after the ring:
+    # a full one, 64 under its header. The reader runs in the background; t.done marks its end,
+    # which is waited for too, so that nothing still holds the boundary file's lock when the next
+    # test starts. The boundary file is named by its absolute path, which pkill below matches, so
+    # the signal reaches only this tree's guest, never a concurrent run's in another worktree.
+    rm -rf "$LV/t" "$LV/t.rc" "$LV/t.txt" "$LV/t.done"; mkdir -p "$LV/ts"
+    ALV=$(pwd)/$LV
+    # live_ready <tag>: waits until pica-live has drawn frame 9 of <tag>'s run (or the run has
+    # ended), at most 30 s. f_boundary_draw makes 76 service calls by the end of its frame 5
+    # (host run, --frames 6), so by frame 9 the ring holds 64 whatever the load.
+    live_ready() {
+      i=0; while [ ! -e "$LV/$1/bottom-9.png" ] && [ ! -s "$LV/$1.done" ] && [ "$i" -lt 300 ]; do
+        sleep 0.1; i=$((i + 1)); done
+    }
+    ("$BUILD/pica-live" "$ALV/t.bin" "$LV/t" 2000 -- sh -c 'sh tools/run-guest.sh "$@"; echo $? >"$0"' "$LV/t.rc" "$FIX/guest/f_boundary_draw.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$LV/ts" --frames 999999 --boundary "$ALV/t.bin" >"$LV/t.txt" 2>&1; echo end >"$LV/t.done") &
+    live_ready t
+    pkill -TERM -f "^qemu-arm .*--boundary $ALV/t.bin" || true
+    i=0; while [ ! -s "$LV/t.done" ] && [ "$i" -lt 200 ]; do sleep 0.2; i=$((i + 1)); done
+    if [ "$(cat "$LV/t.rc" 2>/dev/null)" = 143 ] &&
+       grep -aqx 'svc: the last 64 of [0-9]* calls (kept in memory with --boundary):' "$LV/t.txt" &&
+       [ "$(ring "$LV/t.txt" | wc -l)" -eq 64 ]; then
+      echo "ok:   a guest ended by SIGTERM with --boundary writes its 64 kept svc lines (exit 143 kept)"
+    else
+      echo "FAIL: a SIGTERM with --boundary (exit $(cat "$LV/t.rc" 2>/dev/null)):"; grep -a '^guest\|^svc:\|^pica-live' "$LV/t.txt" | tail -4; fail=1
+    fi
+    # endless <tag> [signal to start ignored]: f_boundary_draw under --boundary without end, as
+    # in (c); sets epid to its qemu-arm process once its ring is full (live_ready). endless_end
+    # <tag>: waits for its reader to end. <tag>.rc is the guest's exit.
+    endless() {
+      rm -rf "$LV/$1" "$LV/$1.rc" "$LV/$1.txt" "$LV/$1.done"; mkdir -p "$LV/$1s"
+      # env --default-signal: SIGINT and SIGQUIT at their default, as in a run from a terminal
+      # (a background job of sh starts with them ignored, which svc.cpp keeps; (e)).
+      (if [ -n "${2:-}" ]; then trap '' "$2"; fi
+       env --default-signal=INT,QUIT "$BUILD/pica-live" "$ALV/$1.bin" "$LV/$1" 2000 -- sh -c 'sh tools/run-guest.sh "$@"; echo $? >"$0"' "$LV/$1.rc" "$FIX/guest/f_boundary_draw.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$LV/$1s" --frames 999999 --boundary "$ALV/$1.bin" >"$LV/$1.txt" 2>&1; echo end >"$LV/$1.done") &
+      live_ready "$1"
+      epid=$(pgrep -f "^qemu-arm .*--boundary $ALV/$1.bin" | head -n 1 || true)
+    }
+    endless_end() { i=0; while [ ! -s "$LV/$1.done" ] && [ "$i" -lt 200 ]; do sleep 0.2; i=$((i + 1)); done; }
+    # (d) Each fatal signal the handler names that a run can be sent here ends the guest with
+    # its own status (128 + n), after the 64 kept lines. SIGINT is in (g); SIGQUIT is not here.
+    # SIGABRT is not here: the host's qemu-arm ends by a SIGABRT sent to it without passing it to
+    # the program. SIGILL, SIGFPE and SIGSEGV are sent to the guest's main thread (tgkill; its
+    # tid is epid) so that qemu-arm's own helper thread does not receive them; the others go to
+    # the process (kill). The guest's handler treats SI_TKILL as it treats SI_USER (si_code <= 0:
+    # raised again).
+    for sg in HUP:129 BUS:135 ILL:132 TRAP:133 FPE:136 SEGV:139; do
+      s=${sg%:*} want=${sg#*:}
+      endless "d$s"
+      case $s in
+        ILL|FPE|SEGV)
+          [ -n "$epid" ] && python3 -I -c 'import ctypes, os, signal, sys
+nr = {"x86_64": 234, "aarch64": 131}[os.uname().machine]
+sys.exit(ctypes.CDLL(None, use_errno=True).syscall(nr, int(sys.argv[1]), int(sys.argv[1]), signal.Signals["SIG" + sys.argv[2]].value) != 0)' "$epid" "$s" || true ;;
+        *) [ -n "$epid" ] && kill -s "$s" "$epid" 2>/dev/null || true ;;
+      esac
+      endless_end "d$s"
+      # A sent signal (si_code <= 0) is no data abort and has no such line.
+      if [ "$(cat "$LV/d$s.rc" 2>/dev/null)" = "$want" ] &&
+         ! grep -aq '^guest: STOP data abort' "$LV/d$s.txt" &&
+         grep -aqx 'svc: the last 64 of [0-9]* calls (kept in memory with --boundary):' "$LV/d$s.txt" &&
+         [ "$(ring "$LV/d$s.txt" | wc -l)" -eq 64 ]; then
+        echo "ok:   a guest sent SIG$s with --boundary writes its 64 kept svc lines (exit $want kept)"
+      else
+        echo "FAIL: a SIG$s with --boundary (exit $(cat "$LV/d$s.rc" 2>/dev/null), want $want):"; grep -a '^guest\|^svc:\|^pica-live' "$LV/d$s.txt" | tail -4; fail=1
+      fi
+    done
+    # (e) A signal the guest started with ignored stays ignored (svc.cpp installs only over a
+    # default action): SIGHUP to it neither ends it nor writes the ring; only the SIGKILL does (137).
+    endless eHUP HUP
+    [ -n "$epid" ] && kill -s HUP "$epid" 2>/dev/null
+    sleep 1.5
+    ealive=no; [ -n "$epid" ] && kill -0 "$epid" 2>/dev/null && ealive=yes
+    [ -n "$epid" ] && kill -s KILL "$epid" 2>/dev/null
+    endless_end eHUP
+    if [ "$ealive" = yes ] && [ "$(cat "$LV/eHUP.rc" 2>/dev/null)" = 137 ] &&
+       ! grep -aq '^svc: the last' "$LV/eHUP.txt"; then
+      echo "ok:   a signal the guest started with ignored stays ignored with --boundary, and writes no kept svc lines"
+    else
+      echo "FAIL: an ignored SIGHUP with --boundary (alive after it: $ealive, exit $(cat "$LV/eHUP.rc" 2>/dev/null), ring headers $(grep -ac '^svc: the last' "$LV/eHUP.txt"))"; fail=1
+    fi
+    # (f) SIGTERM to the guest's own second thread (f_boundary_draw's reader, the newest thread
+    # of the process; tgkill) ends the run as one to the process does: 143, after the 64 lines.
+    endless fT
+    ftid=$(ls "/proc/${epid:-none}/task" 2>/dev/null | sort -n | tail -n 1 || true)
+    fn=$(ls "/proc/${epid:-none}/task" 2>/dev/null | wc -l || true)
+    [ -n "$ftid" ] && python3 -c 'import ctypes, os, sys
+nr = {"x86_64": 234, "aarch64": 131}[os.uname().machine]
+sys.exit(ctypes.CDLL(None, use_errno=True).syscall(nr, int(sys.argv[1]), int(sys.argv[2]), 15) != 0)' "$epid" "$ftid" || true
+    endless_end fT
+    if [ "$fn" -ge 3 ] && [ "$ftid" != "$epid" ] && [ "$(cat "$LV/fT.rc" 2>/dev/null)" = 143 ] &&
+       [ "$(ring "$LV/fT.txt" | wc -l)" -eq 64 ]; then
+      echo "ok:   a SIGTERM to a guest thread other than the main one writes the 64 kept svc lines (exit 143 kept)"
+    else
+      echo "FAIL: a SIGTERM to the guest's second thread ($fn threads, exit $(cat "$LV/fT.rc" 2>/dev/null)):"; grep -a '^guest\|^svc:\|^pica-live' "$LV/fT.txt" | tail -4; fail=1
+    fi
+    # (g) A signal the kernel sends with a positive si_code (tests/guest/sigio-send.py, which
+    # checks the code on itself first) is no fault: SIGINT, SIGHUP and SIGTERM end the guest
+    # within 1 s with their own status (128 + n), after the 64 kept lines.
+    for sg in INT:130 HUP:129 TERM:143; do
+      s=${sg%:*} want=${sg#*:}
+      endless "g$s"
+      galive=none gsent=no
+      if [ -n "$epid" ] && python3 -I tests/guest/sigio-send.py "$epid" "$s" >"$LV/g$s.send" 2>&1; then
+        gsent=yes; sleep 1
+        galive=no; kill -0 "$epid" 2>/dev/null && galive=yes
+      fi
+      [ "$galive" = yes ] && kill -s KILL "$epid" 2>/dev/null
+      endless_end "g$s"
+      if [ "$gsent" = yes ] && [ "$galive" = no ] && [ "$(cat "$LV/g$s.rc" 2>/dev/null)" = "$want" ] &&
+         [ "$(ring "$LV/g$s.txt" | wc -l)" -eq 64 ]; then
+        echo "ok:   a kernel-sent SIG$s (si_code > 0) with --boundary ends the guest within 1 s (exit $want, 64 kept svc lines)"
+      else
+        echo "FAIL: a kernel-sent SIG$s with --boundary (sent: $gsent, alive 1 s after: $galive, exit $(cat "$LV/g$s.rc" 2>/dev/null), want $want):"; cat "$LV/g$s.send"; grep -a '^guest\|^svc:\|^pica-live' "$LV/g$s.txt" | tail -4; fail=1
+      fi
+    done
+    # (h) A real SIGBUS, in host code. The boundary file shrunk to 0 bytes under a running guest:
+    # its next access to the mapping faults (man7.org mmap(2),
+    # https://man7.org/linux/man-pages/man2/mmap.2.html: SIGBUS on a page beyond the end of the
+    # mapped file), and on_fatal names it "(host code) ... (SIGBUS)" before the signal ends the
+    # guest (135). pica-live maps the same file and dies by its own SIGBUS first (no core file:
+    # ulimit -c 0); so the guest's exit is waited for, not the reader's.
+    rm -rf "$LV/hB" "$LV/hB.rc" "$LV/hB.txt" "$LV/hB.done"; mkdir -p "$LV/hBs"
+    (ulimit -c 0; "$BUILD/pica-live" "$ALV/hB.bin" "$LV/hB" 2000 -- sh -c 'sh tools/run-guest.sh "$@"; echo $? >"$0"' "$LV/hB.rc" "$FIX/guest/f_boundary_draw.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$LV/hBs" --frames 999999 --boundary "$ALV/hB.bin" >"$LV/hB.txt" 2>&1; echo end >"$LV/hB.done") 2>/dev/null &
+    live_ready hB
+    truncate -s 0 "$ALV/hB.bin"
+    i=0; while [ ! -s "$LV/hB.rc" ] && [ "$i" -lt 200 ]; do sleep 0.2; i=$((i + 1)); done
+    if [ "$(cat "$LV/hB.rc" 2>/dev/null)" = 135 ] &&
+       [ "$(grep -ac '^guest: STOP ' "$LV/hB.txt")" -eq 1 ] &&
+       grep -aq '^guest: STOP data abort at pc 0x[0-9a-f]\{8\} (host code), address 0x[0-9a-f]\{8\}, lr 0x[0-9a-f]\{8\}, thread slot -\{0,1\}[0-9]* (SIGBUS)$' "$LV/hB.txt"; then
+      echo "ok:   a SIGBUS in host code (the boundary file shrunk under the guest) is named as a data abort (exit 135 kept)"
+    else
+      echo "FAIL: a SIGBUS from the shrunk boundary file (exit $(cat "$LV/hB.rc" 2>/dev/null), want 135 and one '(host code) ... (SIGBUS)' data abort line):"; grep -a '^guest: STOP\|^pica-live' "$LV/hB.txt" | tail -3; fail=1
+      pkill -KILL -f "^qemu-arm .*--boundary $ALV/hB.bin" || true
     fi
     # (3) The app's stop request wakes the guest waiting on a full ring: after 2 frames the reader
     # waits until the guest has published 5 (the ring is full) and waits, then asks; the guest
