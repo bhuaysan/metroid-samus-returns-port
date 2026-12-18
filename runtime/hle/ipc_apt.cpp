@@ -262,6 +262,7 @@ void apt_request(uint32_t* cmd) {
       // AppIDs and Command); other values stop. No Home Menu runs here: the parameter is for it
       // alone and nothing reads it. ASSUMPTION: a parameter for the Home Menu never comes back
       // to the application; flips if the application is seen to receive it.
+      if (g_resume == nullptr) hle_stop("APT:A SendParameter before Initialize");
       const uint32_t size = cmd[4];
       if (cmd[1] != 0x300 || cmd[2] != kHomeMenu || cmd[3] != 0x10 || size > 0x1000 ||
           cmd[5] != 0 || cmd[6] != 0 || cmd[7] != ((size << 14) | 2))
@@ -297,6 +298,7 @@ void apt_request(uint32_t* cmd) {
       // COMMAND_WAKEUP_BY_PAUSE (11), sender 0x101, no data and no handle; flips if a Home Menu
       // is seen to wake an application from HOME with another command (NS and APT Services
       // also lists 10, WAKEUP_BY_EXIT, and others).
+      if (g_resume == nullptr) hle_stop("APT:A JumpToHomeMenu before Initialize");
       if (!g_home_prepared) hle_stop("APT:A JumpToHomeMenu without PrepareToJumpToHomeMenu");
       if (cmd[1] != 0 || cmd[2] != 0 || cmd[3] != 0 || cmd[4] != 2)
         hle_stop("APT:A JumpToHomeMenu size 0x%x handle 0x%08x descriptor 0x%08x",
