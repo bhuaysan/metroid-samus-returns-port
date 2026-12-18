@@ -3,17 +3,18 @@
 // version 1) holds one entry per frame. Without --capture every function here returns at once
 // and nothing else in the process changes.
 //
-// What the GPU can read is VRAM and the linear heap. VRAM is written only by RequestDMA, so its
-// records rebuild it from zeros. The bytes of every range the game flushes from the CPU's data
-// cache are recorded at the flush: FlushDataCache calls svcFlushProcessDataCache with the given
-// handle, address and size (3dbrew "GSPGPU:FlushDataCache",
-// https://www.3dbrew.org/wiki/GSPGPU:FlushDataCache, listed in docs/reference/SOURCES.md);
-// FlushCacheRegions calls svcFlushProcessDataCache for each buffer (3dbrew "GSP Shared Memory",
-// https://www.3dbrew.org/wiki/GSP_Shared_Memory). Linear-heap buffers that a draw reads may have
-// been rewritten without a flush, so before every GX command that reads memory the linear-heap
-// bytes that changed since they were last recorded are recorded too, found by comparing the heap
-// with a copy of what the recording holds; only the pages written since their last compare are
-// compared (write tracking, below). Nothing here decodes a PICA200 register.
+// What the GPU can read is VRAM and the linear heap. VRAM is written only by GSP's RequestDMA
+// and MemoryFill (both recorded), so its records rebuild it from zeros. The bytes of every range
+// the game flushes from the CPU's data cache are recorded at the flush: FlushDataCache calls
+// svcFlushProcessDataCache with the given handle, address and size (3dbrew
+// "GSPGPU:FlushDataCache", https://www.3dbrew.org/wiki/GSPGPU:FlushDataCache, listed in
+// docs/reference/SOURCES.md); FlushCacheRegions calls svcFlushProcessDataCache for each buffer
+// (3dbrew "GSP Shared Memory", https://www.3dbrew.org/wiki/GSP_Shared_Memory). Linear-heap
+// buffers that a draw reads may have been rewritten without a flush, so before every GX command
+// that reads memory the linear-heap bytes that changed since they were last recorded are
+// recorded too, found by comparing the heap with a copy of what the recording holds; only the
+// pages written since their last compare are compared (write tracking, below). Nothing here
+// decodes a PICA200 register.
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
