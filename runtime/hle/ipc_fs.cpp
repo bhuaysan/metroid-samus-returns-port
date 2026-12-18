@@ -738,6 +738,8 @@ void fs_file_request(KObject* file, uint32_t* cmd) {
         hle_stop("FSFile Read into 0x%08x, 0x%x bytes: read-only memory", unsigned(cmd[5]),
                  unsigned(size));
       char* to = reinterpret_cast<char*>(static_cast<uintptr_t>(cmd[5]));
+      // --capture's write tracking: the kernel writes the bytes, so no fault marks them.
+      capture_will_write(cmd[5], size);
       for (uint32_t done = 0; done < size;) {
         const ssize_t n = pread64(fd, to + done, size - done,
                                   off64_t(base + offset + done));

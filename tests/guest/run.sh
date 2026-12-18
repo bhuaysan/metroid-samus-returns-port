@@ -461,6 +461,267 @@ PY
         grep -v '^svc ' "$FIX/guest-$tname.txt" | tail -5; fail=1
       fi
     done
+    # c_<name>.c: a program that writes memory the game may only read (VRAM) or a page the game
+    # freed. The host must kill it (SIGSEGV, exit 139) after its line "debug: VRAM read", before
+    # any PASS. tests/guest/c_<name>.input, if there is one, is passed as --input-script. No core
+    # file: qemu would write one into the working directory.
+    rm -f "$FIX"/guest-c_*.rc
+    for src in tests/guest/c_*.c; do
+      [ -e "$src" ] || continue
+      tname=$(basename "$src" .c)
+      sh tests/guest/run-one.sh "$tname" || { echo "FAIL: tests/guest/run-one.sh failed for $tname"; fail=1; }
+      grc=$(cat "$FIX/guest-$tname.rc" 2>/dev/null || echo missing)
+      if [ "$grc" -eq 139 ] && grep -aq '^debug: VRAM read$' "$FIX/guest-$tname.txt" &&
+         ! grep -aq '^debug: PASS\|^debug: FAIL' "$FIX/guest-$tname.txt"; then
+        echo "ok:   guest program $tname is killed as it must be, after its VRAM read"
+      else
+        echo "FAIL: $tname was not killed by SIGSEGV after its VRAM read (exit $grc):"
+        tail -5 "$FIX/guest-$tname.txt"; fail=1
+      fi
+    done
+    # --capture, --measure and --title: bad values and duplicates are refused before the guest
+    # starts; --title eur supplies the EUR row for an image without one, and no capture or measure
+    # output appears without the matching option.
+    rm -rf "$FIX/cap-bad" "$FIX/cap-bad2"
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --capture "" >"$FIX/guest-cap-empty.txt" 2>&1; ce=$?
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --capture "$FIX/cap-bad" --capture "$FIX/cap-bad2" >"$FIX/guest-cap-two.txt" 2>&1; ct=$?
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --measure 0 >"$FIX/guest-measure-zero.txt" 2>&1; mz=$?
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --measure 100001 >"$FIX/guest-measure-big.txt" 2>&1; mb=$?
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --measure 1 --measure 2 >"$FIX/guest-measure-two.txt" 2>&1; mt=$?
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --measure 1 >"$FIX/guest-measure-smoke.txt" 2>&1; ms=$?
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --title aus >"$FIX/guest-title-bad.txt" 2>&1; tb=$?
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --title eur --title eur >"$FIX/guest-title-two.txt" 2>&1; tt=$?
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --title eur >"$FIX/guest-title-eur.txt" 2>&1; te=$?
+    set -e
+    if [ "$ce" -eq 2 ] && grep -aqx 'guest: FAIL capture: the directory name is empty' "$FIX/guest-cap-empty.txt" &&
+       [ "$ct" -eq 2 ] && grep -q '^usage: guest <code.elf> \[--romfs' "$FIX/guest-cap-two.txt" &&
+       ! grep -q '^guest: enter' "$FIX/guest-cap-empty.txt" "$FIX/guest-cap-two.txt" && [ ! -e "$FIX/cap-bad" ]; then
+      echo "ok:   guest refuses an empty --capture and a second one"
+    else
+      echo "FAIL: guest accepted a bad --capture (exit $ce, $ct)"; tail -n 2 "$FIX/guest-cap-empty.txt" "$FIX/guest-cap-two.txt"; fail=1
+    fi
+    if [ "$mz" -eq 2 ] && grep -aqx 'guest: FAIL measure: not a number of frames from 1 to 100000' "$FIX/guest-measure-zero.txt" &&
+       [ "$mb" -eq 2 ] && grep -aqx 'guest: FAIL measure: not a number of frames from 1 to 100000' "$FIX/guest-measure-big.txt" &&
+       [ "$mt" -eq 2 ] && grep -q '^usage: guest <code.elf> \[--romfs' "$FIX/guest-measure-two.txt" &&
+       ! grep -q '^guest: enter' "$FIX/guest-measure-zero.txt" "$FIX/guest-measure-big.txt" "$FIX/guest-measure-two.txt" &&
+       [ "$ms" -eq 0 ] && grep -aqx 'guest: EXIT ExitProcess' "$FIX/guest-measure-smoke.txt" &&
+       ! grep -aq 'MEASURE\|STALL' "$FIX/guest-measure-smoke.txt"; then
+      echo "ok:   guest refuses a bad or second --measure, and --measure without --capture prints nothing"
+    else
+      echo "FAIL: guest --measure option (exit $mz, $mb, $mt, $ms)"; tail -n 2 "$FIX/guest-measure-zero.txt" "$FIX/guest-measure-big.txt" "$FIX/guest-measure-two.txt" "$FIX/guest-measure-smoke.txt"; fail=1
+    fi
+    if [ "$tb" -eq 2 ] && grep -aqx 'guest: FAIL title: no row is named aus (eur)' "$FIX/guest-title-bad.txt" &&
+       [ "$tt" -eq 2 ] && grep -q '^usage: guest <code.elf> \[--romfs' "$FIX/guest-title-two.txt" &&
+       ! grep -q '^guest: enter' "$FIX/guest-title-bad.txt" "$FIX/guest-title-two.txt" &&
+       [ "$te" -eq 0 ] && grep -aqx 'guest: title Samus Returns EUR' "$FIX/guest-title-eur.txt" &&
+       grep -aqx 'guest: EXIT ExitProcess' "$FIX/guest-title-eur.txt"; then
+      echo "ok:   --title eur names the title row for an image without one; an unknown or second --title is refused"
+    else
+      echo "FAIL: guest --title option (exit $tb, $tt, $te)"; tail -n 2 "$FIX/guest-title-bad.txt" "$FIX/guest-title-two.txt" "$FIX/guest-title-eur.txt"; fail=1
+    fi
+    # --capture records what f_hid_no_input sent into five framebuffer-info frames, the same bytes
+    # in two runs, and adds only its own log line.
+    rm -rf "$FIX/cap-a" "$FIX/cap-b" "$FIX/cap-e" "$FIX/cap-f"
+    set +e
+    for c in a b; do
+      sh tools/run-guest.sh "$FIX/guest/f_hid_no_input.elf" 30 "$FIX/guest/guest" --title eur --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 4 --capture "$FIX/cap-$c" >"$FIX/guest-cap-$c.txt" 2>&1
+      echo $? >"$FIX/guest-cap-$c.code"
+    done
+    for c in e f; do
+      sh tools/run-guest.sh "$FIX/guest/f_capture.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 3 --capture "$FIX/cap-$c" >"$FIX/guest-cap-$c.txt" 2>&1
+      echo $? >"$FIX/guest-cap-$c.code"
+    done
+    set -e
+    if [ "$(cat "$FIX/guest-cap-a.code")" -eq 4 ] && [ "$(grep -ac '^guest: capture ' "$FIX/guest-cap-a.txt")" -eq 1 ] &&
+       grep -aqx "guest: capture $FIX/cap-a" "$FIX/guest-cap-a.txt" &&
+       grep -av '^guest: capture ' "$FIX/guest-cap-a.txt" | cmp -s - "$FIX/guest-f_hid_no_input.txt"; then
+      echo "ok:   guest --capture adds one line to the log and changes nothing else"
+    else
+      echo "FAIL: guest --capture changed the run (exit $(cat "$FIX/guest-cap-a.code")):"; tail -3 "$FIX/guest-cap-a.txt"; fail=1
+    fi
+    if [ "$(cat "$FIX/guest-cap-b.code")" -eq 4 ] && [ "$(head -c 7 "$FIX/cap-a/capture.bin")" = PICACAP ] &&
+       [ "$(wc -c <"$FIX/cap-a/index.bin")" -eq 96 ] &&
+       cmp -s "$FIX/cap-a/capture.bin" "$FIX/cap-b/capture.bin" && cmp -s "$FIX/cap-a/index.bin" "$FIX/cap-b/index.bin"; then
+      echo "ok:   two captured runs write the same recording of frames 0-4"
+    else
+      echo "FAIL: the two captured runs of f_hid_no_input differ or are not frames 0-4"; fail=1
+    fi
+    python3 tests/capture-check.py "$FIX/cap-e" --synthetic >"$FIX/capture-check-e.txt" 2>&1
+    python3 tests/capture-check.py "$FIX/cap-a" >"$FIX/capture-check-a.txt" 2>&1
+    if [ "$(cat "$FIX/guest-cap-e.code")" -eq 4 ] && [ "$(cat "$FIX/guest-cap-f.code")" -eq 4 ] &&
+       cmp -s "$FIX/cap-e/capture.bin" "$FIX/cap-f/capture.bin" && cmp -s "$FIX/cap-e/index.bin" "$FIX/cap-f/index.bin" &&
+       grep -qx 'CAPTURE CHECK: PASS 4 frames, 25 records' "$FIX/capture-check-e.txt"; then
+      echo "ok:   the capture holds what f_capture sent, field by field, the same in two runs"
+    else
+      echo "FAIL: the capture of f_capture (exit $(cat "$FIX/guest-cap-e.code")):"; cat "$FIX/capture-check-e.txt"; fail=1
+    fi
+    if grep -qx 'CAPTURE CHECK: PASS 5 frames, 5 records' "$FIX/capture-check-a.txt"; then
+      echo "ok:   the capture of a program that draws nothing is five framebuffer-info frames"
+    else
+      echo "FAIL: the capture of f_hid_no_input:"; cat "$FIX/capture-check-a.txt"; fail=1
+    fi
+    set +e
+    "$BUILD/pica-replay" replay "$FIX/cap-e" >"$FIX/replay-cap-e.txt" 2>&1; rc=$?
+    set -e
+    if [ "$rc" -eq 3 ] && [ "$(tail -n 1 "$FIX/replay-cap-e.txt")" = "pica: STOP FBINFO top header 0xFB000000 frame 0" ]; then
+      echo "ok:   pica-replay replays f_capture's recording through its DisplayTransfer"
+    else
+      echo "FAIL: pica-replay on f_capture's recording (exit $rc):"; sed 's/^/      /' "$FIX/replay-cap-e.txt"; fail=1
+    fi
+    # The capture rebuilds the guest's linear heap at each command (edge pages, blocks, halves).
+    rm -rf "$FIX/cap-h" "$FIX/cap-he"
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/f_capture_heap.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 3 --capture "$FIX/cap-h" >"$FIX/guest-cap-h.txt" 2>&1; ch=$?
+    python3 tests/capture-heap-check.py heap "$FIX/cap-h" >"$FIX/capture-heap-h.txt" 2>&1
+    sh tools/run-guest.sh "$FIX/guest/f_capture_heap_edge.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 3 --capture "$FIX/cap-he" >"$FIX/guest-cap-he.txt" 2>&1; che=$?
+    python3 tests/capture-heap-edge-check.py "$FIX/cap-he" >"$FIX/capture-heap-edge.txt" 2>&1
+    set -e
+    if [ "$ch" -eq 4 ] && grep -qx 'CAPTURE HEAP: PASS 4 frames, the model equals the guest heap at 3 commands' "$FIX/capture-heap-h.txt"; then
+      echo "ok:   the capture rebuilds the guest's linear heap at each command (edge pages, blocks, halves)"
+    else
+      echo "FAIL: the capture of f_capture_heap (exit $ch):"; cat "$FIX/capture-heap-h.txt"; fail=1
+    fi
+    if [ "$che" -eq 4 ] && grep -qx 'CAPTURE HEAP EDGE: PASS 4 frames, the model equals the guest heap at 3 commands' "$FIX/capture-heap-edge.txt"; then
+      echo "ok:   the capture records a change in the first or last byte of a page and of a block"
+    else
+      echo "FAIL: the capture of f_capture_heap_edge (exit $che):"; cat "$FIX/capture-heap-edge.txt"; fail=1
+    fi
+    # A killed run leaves whole frames: both files are flushed at every frame's end.
+    rm -rf "$FIX/cap-k"
+    set +e
+    (ulimit -c 0; sh tools/run-guest.sh "$FIX/guest/c_capture_kill.elf" 30 "$FIX/guest/guest" --save-dir "$(mktemp -d)" --capture "$FIX/cap-k" >"$FIX/guest-cap-k.txt" 2>&1); ck=$?
+    python3 tests/capture-heap-check.py killed "$FIX/cap-k" >"$FIX/capture-killed-k.txt" 2>&1
+    set -e
+    if [ "$ck" -eq 139 ] && grep -aq '^debug: VRAM read$' "$FIX/guest-cap-k.txt" &&
+       ! grep -aq '^debug: PASS\|^debug: FAIL' "$FIX/guest-cap-k.txt" &&
+       grep -q '^CAPTURE KILLED: PASS ' "$FIX/capture-killed-k.txt"; then
+      echo "ok:   a killed captured run leaves its finished frames whole on disk"
+    else
+      echo "FAIL: the capture of c_capture_kill (exit $ck):"; cat "$FIX/capture-killed-k.txt"; tail -n 3 "$FIX/guest-cap-k.txt"; fail=1
+    fi
+    # --measure names the write-fault handler's faults and time (FPSCR and d0-d15 kept across the
+    # fault), per frame and over the block.
+    rm -rf "$FIX/cap-mf" "$FIX/cap-mf2"
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/f_measure_fault.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 4 --capture "$FIX/cap-mf" --measure 1 >"$FIX/guest-measure-fault.txt" 2>&1; mfr=$?
+    sh tools/run-guest.sh "$FIX/guest/f_measure_fault.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 4 --capture "$FIX/cap-mf2" --measure 2 >"$FIX/guest-measure-fault2.txt" 2>&1; mfr2=$?
+    set -e
+    mf_ok=$(python3 - "$FIX/guest-measure-fault.txt" <<'PY'
+import re, sys
+lines = [l for l in open(sys.argv[1], errors="replace") if l.startswith("guest: MEASURE frames ")]
+pat = re.compile(r"([0-9.]+) write faults, .* \| in the game: dsp ([0-9.]+) ms per frame, the write-fault handler over the block: ([0-9]+) faults, ([0-9]+) us$")
+got = [pat.search(l.rstrip("\n")) for l in lines]
+ok = len(lines) == 3 and all(got)
+if ok:
+    faults = [int(m.group(3)) for m in got]
+    us = [int(m.group(4)) for m in got]
+    ok = faults == [1, 0, 0] and us[0] >= 1 and us[1] == 0 and us[2] == 0 and \
+         all(float(m.group(1)) == f for m, f in zip(got, faults))
+print(1 if ok else 0)
+PY
+)
+    mf2_ok=0
+    if [ "$mfr2" -eq 4 ] && grep -aq '^guest: MEASURE frames 1-2, .* 0\.5 write faults, .* the write-fault handler over the block: 1 faults, [1-9][0-9]* us$' "$FIX/guest-measure-fault2.txt"; then mf2_ok=1; fi
+    if [ "$mfr" -eq 4 ] && grep -aqx 'debug: PASS measure_fault' "$FIX/guest-measure-fault.txt" && [ "$mf_ok" = 1 ] && [ "$mf2_ok" = 1 ]; then
+      echo "ok:   --measure names the write-fault handler's faults and time (FPSCR and d0-d15 kept across the fault)"
+    else
+      echo "FAIL: --measure's fault times (exit $mfr, $mfr2):"; grep -a '^guest: MEASURE\|^debug:' "$FIX/guest-measure-fault.txt" "$FIX/guest-measure-fault2.txt" | tail -n 8; fail=1
+    fi
+    # --measure's second line counts the faults' shape and the re-guard; without --measure no
+    # MEASURE line is printed at all.
+    rm -rf "$FIX/cap-ms" "$FIX/cap-ms0"
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/f_measure_shape.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 4 --capture "$FIX/cap-ms" --measure 1 >"$FIX/guest-measure-shape.txt" 2>&1; msr=$?
+    sh tools/run-guest.sh "$FIX/guest/f_measure_shape.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 4 --capture "$FIX/cap-ms0" >"$FIX/guest-measure-shape0.txt" 2>&1; ms0r=$?
+    set -e
+    ms_ok=$(python3 - "$FIX/guest-measure-shape.txt" <<'PY'
+import re, sys
+lines = [l.rstrip("\n") for l in open(sys.argv[1], errors="replace") if l.startswith("guest: MEASURE faults ")]
+pat = re.compile(r"frames (\d+)-(\d+), per frame: ([0-9.]+) faults, ([0-9.]+) distinct pages, ([0-9.]+) re-faults, "
+                 r"([0-9.]+) adjacent to an earlier page \| hot pages ([0-9.]+) of those ([0-9.]+) \(([0-9.]+)%\) \| "
+                 r"re-guard per frame: ([0-9.]+) mprotect calls, ([0-9.]+) pages, ([0-9.]+) multi-page, "
+                 r"([0-9.]+) bridgeable, ([0-9.]+) ms \(([0-9.]+) us a call\)$")
+got = [pat.search(l) for l in lines]
+want = [  # faults distinct refaults adjacent hot calls pages multi bridge
+    (2, 1, 1, 0, 0, 1, 8, 1, 0),
+    (2, 2, 0, 0, 1, 2, 16, 2, 0),
+    (0, 0, 0, 0, 0, 0, 0, 0, 0)]
+ok = len(lines) == 3 and all(got)
+if ok:
+    for m, w in zip(got, want):
+        g = tuple(float(m.group(k)) for k in (3, 4, 5, 6, 7, 10, 11, 12, 13))
+        ok = ok and g == tuple(float(x) for x in w)
+    ok = ok and float(got[1].group(9)) == 50.0 and float(got[1].group(14)) > 0
+print(1 if ok else 0)
+PY
+)
+    if [ "$msr" -eq 4 ] && grep -aqx 'debug: PASS measure_shape' "$FIX/guest-measure-shape.txt" && [ "$ms_ok" = 1 ] &&
+       [ "$ms0r" -eq 4 ] && ! grep -aq 'MEASURE' "$FIX/guest-measure-shape0.txt"; then
+      echo "ok:   --measure counts the faults' shape (re-faults, distinct, adjacent, hot pages) and the re-guard's mprotect calls; nothing without --measure"
+    else
+      echo "FAIL: --measure's fault shape (exit $msr, $ms0r, counts $ms_ok):"; grep -a '^guest: MEASURE faults\|^debug:' "$FIX/guest-measure-shape.txt" | tail -n 5; fail=1
+    fi
+    # A write fault unguards up to 8 pages ahead and the re-guard bridges up to 8 guarded pages,
+    # stops at a freed or read-only page, and does not bridge 9 pages.
+    rm -rf "$FIX/cap-fa" "$FIX/cap-fbl" "$FIX/cap-fca" "$FIX/cap-fcb"
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/f_fault_ahead.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 5 --capture "$FIX/cap-fa" --measure 1 >"$FIX/guest-fa.txt" 2>&1; echo "$?" >"$FIX/guest-fa.rc"
+    sh tools/run-guest.sh "$FIX/guest/f_bridge_limit.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 4 --capture "$FIX/cap-fbl" --measure 1 >"$FIX/guest-fbl.txt" 2>&1; echo "$?" >"$FIX/guest-fbl.rc"
+    (ulimit -c 0; sh tools/run-guest.sh "$FIX/guest/c_ahead_freed.elf" 30 "$FIX/guest/guest" --save-dir "$(mktemp -d)" --capture "$FIX/cap-fca" >"$FIX/guest-fa-a.txt" 2>&1); far=$?
+    (ulimit -c 0; sh tools/run-guest.sh "$FIX/guest/c_bridge_freed.elf" 30 "$FIX/guest/guest" --save-dir "$(mktemp -d)" --capture "$FIX/cap-fcb" >"$FIX/guest-fa-b.txt" 2>&1); fbr=$?
+    set -e
+    fa_ok=$(python3 - "$FIX/guest-fa.txt" "$FIX/guest-fbl.txt" <<'PY'
+import re, sys
+pat = re.compile(r"per frame: ([0-9.]+) faults, .* re-guard per frame: ([0-9.]+) mprotect calls, ([0-9.]+) pages,")
+want = {  # per frame 1..: faults, guard calls, guard pages
+    0: [(2, 1, 18), (3, 3, 3), (2, 1, 19), (0, 0, 0)],
+    1: [(2, 1, 26), (2, 2, 18), (0, 0, 0)]}
+ok = True
+for k, path in enumerate(sys.argv[1:3]):
+    got = [pat.search(l) for l in open(path, errors="replace") if l.startswith("guest: MEASURE faults ")]
+    ok = ok and len(got) == len(want[k]) and all(got) and \
+        [tuple(float(m.group(j)) for j in (1, 2, 3)) for m in got] == [tuple(float(x) for x in w) for w in want[k]]
+print(1 if ok else 0)
+PY
+)
+    if [ "$(cat "$FIX/guest-fa.rc")" -eq 4 ] && [ "$(cat "$FIX/guest-fbl.rc")" -eq 4 ] &&
+       grep -aqx 'debug: PASS fault_ahead' "$FIX/guest-fa.txt" && grep -aqx 'debug: PASS bridge_limit' "$FIX/guest-fbl.txt" &&
+       [ "$fa_ok" = 1 ]; then
+      echo "ok:   a write fault unguards up to 8 pages ahead and the re-guard bridges up to 8 guarded pages (fewer faults and mprotect calls), stops at a freed or read-only page, not 9 pages"
+    else
+      echo "FAIL: the fault ahead and the bridged re-guard (exit $(cat "$FIX/guest-fa.rc") $(cat "$FIX/guest-fbl.rc"), counts $fa_ok):"; grep -a '^guest: MEASURE faults\|^debug:' "$FIX/guest-fa.txt" "$FIX/guest-fbl.txt" | cut -c1-160 | tail -n 10; fail=1
+    fi
+    for c in a b; do
+      eval "rc=\$f${c}r"
+      if [ "$rc" -eq 139 ] && grep -aq '^debug: VRAM read$' "$FIX/guest-fa-$c.txt" &&
+         ! grep -aq '^debug: PASS\|^debug: FAIL' "$FIX/guest-fa-$c.txt"; then
+        echo "ok:   under --capture the access to a freed linear page still kills the process ($c)"
+      else
+        echo "FAIL: c_ahead_freed / c_bridge_freed ($c) under --capture was not killed (exit $rc):"; tail -n 3 "$FIX/guest-fa-$c.txt"; fail=1
+      fi
+    done
+    # Every writer of the linear heap reaches the recording: the program's own store, FSFile
+    # Read's pread, a service's memcpy, a page committed after the tracking began, and a second
+    # store after the page was protected again.
+    rm -rf "$FIX/cap-tr" "$FIX/cap-fr"
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/f_capture_track.elf" 30 "$FIX/guest/guest" --title eur --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 4 --capture "$FIX/cap-tr" >"$FIX/guest-cap-tr.txt" 2>&1; ctr=$?
+    python3 tests/capture-track-check.py "$FIX/cap-tr" >"$FIX/capture-track.txt" 2>&1
+    (ulimit -c 0; sh tools/run-guest.sh "$FIX/guest/c_capture_freed.elf" 30 "$FIX/guest/guest" --save-dir "$(mktemp -d)" --capture "$FIX/cap-fr" >"$FIX/guest-cap-fr.txt" 2>&1); cfr=$?
+    set -e
+    if [ "$ctr" -eq 4 ] && grep -aqx 'debug: PASS capture_track' "$FIX/guest-cap-tr.txt" &&
+       grep -qx 'CAPTURE TRACK: PASS 5 frames, the model equals the guest heap at 4 commands' "$FIX/capture-track.txt"; then
+      echo "ok:   the capture's write tracking records every writer of the linear heap (store, pread, service, new page)"
+    else
+      echo "FAIL: the capture of f_capture_track (exit $ctr):"; cat "$FIX/capture-track.txt"; tail -n 3 "$FIX/guest-cap-tr.txt"; fail=1
+    fi
+    if [ "$cfr" -eq 139 ] && grep -aq '^debug: VRAM read$' "$FIX/guest-cap-fr.txt" &&
+       ! grep -aq '^debug: PASS\|^debug: FAIL' "$FIX/guest-cap-fr.txt"; then
+      echo "ok:   under --capture a write to a freed linear page still kills the process"
+    else
+      echo "FAIL: c_capture_freed under --capture was not killed (exit $cfr):"; tail -n 3 "$FIX/guest-cap-fr.txt"; fail=1
+    fi
   else
     echo "FAIL: guest loader or its synthetic programs do not build:"; cat "$FIX/guest-build.txt"; fail=1
   fi
