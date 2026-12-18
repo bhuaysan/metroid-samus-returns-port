@@ -328,6 +328,24 @@ else
   echo "FAIL: fs:USER archive-changed flag across a save and load (exit $rc):"
   grep -a '^guest: STATE\|^guest: STOP\|^debug: PASS' "$T/changed.save.log" "$T/changed.load.log"; fail=1
 fi
+# The archive-changed flag with every archive closed: a change pending after CloseArchive while
+# the file session stays open is a valid state and the flag survives the load. The next
+# CloseArchive stops on it in both the uninterrupted run and the loaded run.
+mkdir -p "$T/closed.full.sd" "$T/closed.save.sd" "$T/closed.load.sd"
+cls=$FX/s_state_fs_closed.elf
+run "$T/closed.full.log" "$cls" 30 "$G" $romfs_args --save-dir "$T/closed.full.sd"
+run "$T/closed.save.log" "$cls" 30 "$G" $romfs_args --save-dir "$T/closed.save.sd" --state-save-at 1 "$T/closed.state"
+run "$T/closed.load.log" "$cls" 30 "$G" $romfs_args --save-dir "$T/closed.load.sd" --state-load "$T/closed.state"
+if [ "$rc" -eq 3 ] && grep -aq "^guest: STATE saved at frame 1 " "$T/closed.save.log" &&
+   grep -aq '^guest: STATE loaded from ' "$T/closed.load.log" &&
+   grep -aq '^guest: STOP CloseArchive 0x2: uncommitted changes$' "$T/closed.full.log" &&
+   grep -aq '^guest: STOP CloseArchive 0x2: uncommitted changes$' "$T/closed.load.log" &&
+   ! grep -aq '^debug: PASS' "$T/closed.load.log"; then
+  checks=$((checks + 1))
+else
+  echo "FAIL: fs:USER archive-changed flag after the last archive closed (exit $rc):"
+  grep -a '^guest: STATE\|^guest: STOP\|^debug: PASS\|^guest: FAIL' "$T/closed.save.log" "$T/closed.load.log"; fail=1
+fi
 # A save refused with a reason returned by the scheduler prints that reason, not an empty one.
 run "$T/refused.log" "$FX/t_state_refused.elf" 30 "$G" $OPTS --state-save-at 1 "$T/refused.state"
 if [ "$rc" -eq 0 ] && [ ! -e "$T/refused.state" ] &&

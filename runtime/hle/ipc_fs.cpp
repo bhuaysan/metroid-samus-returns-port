@@ -867,17 +867,16 @@ uint32_t fs_state_files(StateFsFile* out, uint32_t max) {
 const char* fs_state_check(const StateFs& s, const StateFsFile* files, uint32_t files_n,
                            const StateObject* objects, uint32_t n) {
   // Archive handles: OpenArchive hands out g_archive_next and counts up from 1, so every open
-  // one is below the next, and none twice. SetPriority accepts only 0; the two flags are 0 or 1;
-  // an uncommitted change cannot exist with every archive closed (CloseArchive refuses that).
-  bool any_archive = false;
+  // one is below the next, and none twice. SetPriority accepts only 0; the two flags are 0 or 1.
+  // A change can be pending after the last archive closed while an open save file session still
+  // exists (or after it closes), so the archive-changed flag needs no open archive and survives
+  // a load.
   bool ok = s.archive_next >= 1;
   for (uint32_t i = 0; ok && i < 16; ++i) {
-    any_archive |= s.archives[i] != 0;
     ok = s.archives[i] < s.archive_next;
     for (uint32_t j = 0; ok && j < i; ++j) ok = s.archives[i] == 0 || s.archives[i] != s.archives[j];
   }
-  if (!ok || s.priority != 0 || s.priority_set > 1 || s.archive_changed > 1 || s.pad != 0 ||
-      (s.archive_changed != 0 && !any_archive))
+  if (!ok || s.priority != 0 || s.priority_set > 1 || s.archive_changed > 1 || s.pad != 0)
     return "the fs:USER record is malformed";
   for (uint32_t k = 0; k < files_n; ++k) {
     const StateFsFile& f = files[k];
