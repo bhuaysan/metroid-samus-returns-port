@@ -317,6 +317,24 @@ void gsp_request(uint32_t* cmd) {
       cmd[0] = ipc_header(0xB, 1, 0);
       cmd[1] = 0;               // result
       return;
+    case 0x00100040:  // SetAxiConfigQoSMode (3dbrew "GSPGPU:SetAxiConfigQoSMode",
+                      // https://www.3dbrew.org/wiki/GSPGPU:SetAxiConfigQoSMode)
+      // Word 1 is the quality of service: bits 2-0 the tidemark, bits 15-8 the access control
+      // (the page). It "is used to program the QoS (Quality of Service)", and its response
+      // table is header code and result code. 3dbrew "GSP Services"
+      // (https://www.3dbrew.org/wiki/GSP_Services) lists no GSP rights required, so no
+      // AcquireRight is needed.
+      // ASSUMPTION: the reply header is ipc_header(0x10, 1, 0); the page's response table says
+      // "Header code" without its value; flips if a saved page or the game shows another header.
+      // ASSUMPTION: bits outside 2-0 and 15-8 must be zero; the page lists only those fields and
+      // gives no error or reserved-bit rule; flips if a saved page or the game sends bits in them.
+      // ASSUMPTION: programming QoS has no observable effect here; the page says it programs the
+      // QoS and names no guest-readable result; flips if the game reads back QoS state.
+      if ((cmd[1] & ~0x0000FF07u) != 0)
+        hle_stop("SetAxiConfigQoSMode 0x%08x", unsigned(cmd[1]));
+      cmd[0] = ipc_header(0x10, 1, 0);
+      cmd[1] = 0;               // result
+      return;
     default:
       hle_stop("service gsp::Gpu command 0x%08x", unsigned(cmd[0]));
   }
