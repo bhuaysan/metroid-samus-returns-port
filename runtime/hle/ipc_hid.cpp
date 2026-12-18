@@ -95,6 +95,11 @@ uint32_t g_pad = 0;           // the buttons held now
 uint32_t g_cpad = 0;          // the circle pad now: X in bits 0-15, Y in 16-31 (s16 each)
 uint32_t g_entry_pad = 0;     // the PAD state of the entry written last, bits 28-31 included
 uint32_t g_pad_updates = 0;   // PAD entries written so far
+// --boundary: the touch and circle pad of the app's last sample, and whether one was taken,
+// for the log lines that name each change; the mark count taken last (app_mark starts 0).
+uint32_t g_app_touch_xy = 0, g_app_touch_down = 0, g_app_cpad = 0;
+bool g_app_seen = false;
+uint32_t g_app_mark = 0;
 
 // Sensor flags from Enable/DisableAccelerometer and Enable/DisableGyroscopeLow, and how many
 // sensor entries were written so far (the index into each ring).
@@ -103,10 +108,13 @@ uint32_t g_accel_updates = 0;
 bool g_gyro_on = false;
 uint32_t g_gyro_entries = 0;
 // The gyroscope's turn of this frame (yaw, pitch, roll in boundary::kGyroUnitsPerDegree units),
-// the gravity held now (x, y, z in boundary::kGravityUnitsPerG units; all 0: none), and the
-// per-ring-word carry in degrees between gyroscope updates. EnableGyroscopeLow drops the carry;
-// turns while disabled are tracked in g_gyro_turn but never added to the carry.
+// the gravity held now (x, y, z in boundary::kGravityUnitsPerG units; all 0: none), the app's
+// accumulated angles read last and whether they can give a difference yet, and the per-ring-word
+// carry in degrees between gyroscope updates. EnableGyroscopeLow drops the carry; turns while
+// disabled are tracked in g_gyro_turn but never added to the carry.
 int32_t g_gyro_turn[3] = {};
+uint32_t g_gyro_angle[3] = {};
+bool g_gyro_angle_taken = false;
 double g_gyro_carry[3] = {};
 int32_t g_grav[3] = {};
 
@@ -115,8 +123,8 @@ constexpr const char* kButtons[12] = {"A",  "B",    "SELECT", "START", "RIGHT", 
                                       "UP", "DOWN", "R",      "L",     "X",     "Y"};
 
 // HID Shared Memory, entry +0xC: "The range for these fields is approximately: -0x9C
-// (bottom/left) - 0x9C(top/right)"; a script value outside it is refused.
-constexpr int32_t kCpadMax = 0x9C;
+// (bottom/left) - 0x9C(top/right)"; a script or app value outside it is refused.
+constexpr int32_t kCpadMax = boundary::kCpadMax;
 
 // One coordinate of " CPAD <x> <y>": an optional '-' and 1 to 3 decimal digits, at most kCpadMax
 // in size. On success *p is past it.
@@ -318,6 +326,149 @@ const Anchor* anchor_watched(AnchorKind kind) {
   return a.kind == kind && g_script_next >= a.first_line ? &a : nullptr;
 }
 
+// --record-input <file>: the input HID took at each frame from the app's samples (--boundary
+// without --input-script), written as an --input-script that replays it: a line at the first
+// frame and at every frame whose buttons (the latch applied), circle pad, touch, gyroscope turn
+// or gravity differ from the line before, in the form script_line reads; its first line has
+// " TOUCH up" when untouched, since the app's samples write the touch section from the first
+// frame on. The app's HOME or SLEEP is written at the frame APT took it, after that frame's
+// line; each OpenFile of the save archive as an anchor "@ open /<name>", the lines after it
+// counted from its frame, so that a replay on a build whose loads take another number of frames
+// presses at the same place. An anchor is written only when a line follows it (a script does not
+// end with one); the end of the run is the comment "# end at frame <n>" (the VBlank pairs
+// raised). The file is line-buffered: a run killed keeps every line but the end comment, and the
+// comment "# frame <n> gx <lists> <hash>" every kRecordEvery frames says how far it got. That
+// comment also carries the GX fingerprint: the command lists the game has handed to the GPU by
+// then, counted and hashed, which a replay with --gx-hash prints at the same frames.
+constexpr uint32_t kRecordEvery = 600;
+// The GX fingerprint, kept with --record-input or --gx-hash: every ProcessCommandList's bytes
+// (ipc_gsp.cpp) hashed in order, FNV-1a over 64 bits, one 32-bit word at a time (a list's size
+// is a multiple of 8), and the lists counted.
+bool g_gx_on = false;
+uint32_t g_gx_every = 0;   // --gx-hash <n>: print the fingerprint every n frames; 0: never
+uint64_t g_gx_hash = 14695981039346656037ull;
+uint32_t g_gx_lists = 0;
+FILE* g_rec = nullptr;
+bool g_rec_any = false;          // the first line is written
+uint32_t g_rec_pad = 0, g_rec_cpad = 0, g_rec_xy = 0, g_rec_down = 0;   // the last line's
+int32_t g_rec_gyro[3] = {};
+int32_t g_rec_grav[3] = {};
+bool g_rec_anchored = false;     // an anchor was written: lines are "+<frames>" from g_rec_base
+uint32_t g_rec_base = 0;
+struct RecAnchor {
+  char name[256];
+  uint32_t frame;
+};
+RecAnchor* g_rec_pending = nullptr;   // seen, not yet written (no line after them yet)
+uint32_t g_rec_pending_n = 0, g_rec_pending_cap = 0;
+
+void record_close() {
+  if (g_rec == nullptr) return;
+  fprintf(g_rec, "# end at frame %u\n", unsigned(g_frame_now));
+  fclose(g_rec);
+  g_rec = nullptr;
+}
+
+// One line at `frame`: the anchors seen since the line before, then the frame (absolute before
+// the first anchor, else counted from the last one: at least 1, since an anchor seen at frame F
+// is seen while the guest runs after hid_input_frame(F), and the next line comes at F + 1 or
+// later) and the body.
+void record_put(uint32_t frame, const char* body) {
+  for (uint32_t i = 0; i < g_rec_pending_n; ++i) {
+    fprintf(g_rec, "@ open %s\n", g_rec_pending[i].name);
+    g_rec_anchored = true;
+    g_rec_base = g_rec_pending[i].frame;
+  }
+  g_rec_pending_n = 0;
+  if (g_rec_anchored && frame <= g_rec_base)
+    hle_stop("record-input: a line at frame %u is not after its anchor's frame %u",
+             unsigned(frame), unsigned(g_rec_base));
+  if (g_rec_anchored) fprintf(g_rec, "+%u %s\n", unsigned(frame - g_rec_base), body);
+  else fprintf(g_rec, "%u %s\n", unsigned(frame), body);
+}
+
+// The sample HID writes at `frame` (hid_input_frame's app source): a line when it differs from
+// the last one written, and at the first frame. `gyro` is the turn HID took at that frame (the
+// difference of the app's angles), written as " GYRO" when it is not 0 on every axis; `grav`
+// is the gravity HID took, written as " GRAV" when it is not 0 on every axis.
+void record_sample(uint32_t frame, uint32_t pad, uint32_t cpad, const int32_t* gyro,
+                   const int32_t* grav, uint32_t touch_xy, uint32_t touch_down) {
+  if (g_rec == nullptr) return;
+  if (g_rec_any && pad == g_rec_pad && cpad == g_rec_cpad && touch_xy == g_rec_xy &&
+      touch_down == g_rec_down && memcmp(gyro, g_rec_gyro, sizeof g_rec_gyro) == 0 &&
+      memcmp(grav, g_rec_grav, sizeof g_rec_grav) == 0)
+    return;
+  char body[224];   // the longest: 12 buttons (42), CPAD (15), GYRO (39), GRAV (24), TOUCH (14)
+  size_t n = 0;
+  for (uint32_t bit = 0; bit < 12; ++bit)
+    if (pad >> bit & 1)
+      n += size_t(snprintf(body + n, sizeof body - n, "%s%s", n != 0 ? "+" : "", kButtons[bit]));
+  if (n == 0) n = size_t(snprintf(body, sizeof body, "none"));
+  if (cpad != 0)
+    n += size_t(snprintf(body + n, sizeof body - n, " CPAD %d %d", int(int16_t(cpad & 0xFFFF)),
+                         int(int16_t(cpad >> 16))));
+  if (gyro[0] != 0 || gyro[1] != 0 || gyro[2] != 0)
+    n += size_t(snprintf(body + n, sizeof body - n, " GYRO %d %d %d", int(gyro[0]), int(gyro[1]),
+                         int(gyro[2])));
+  if (grav[0] != 0 || grav[1] != 0 || grav[2] != 0)
+    n += size_t(snprintf(body + n, sizeof body - n, " GRAV %d %d %d", int(grav[0]), int(grav[1]),
+                         int(grav[2])));
+  if (touch_down != 0)
+    snprintf(body + n, sizeof body - n, " TOUCH %u %u", unsigned(touch_xy & 0xFFFF),
+             unsigned(touch_xy >> 16));
+  else if (!g_rec_any)
+    snprintf(body + n, sizeof body - n, " TOUCH up");
+  record_put(frame, body);
+  g_rec_any = true;
+  g_rec_pad = pad, g_rec_cpad = cpad, g_rec_xy = touch_xy, g_rec_down = touch_down;
+  memcpy(g_rec_gyro, gyro, sizeof g_rec_gyro);
+  memcpy(g_rec_grav, grav, sizeof g_rec_grav);
+}
+
+// At the idle of VBlank pair `frame`: every kRecordEvery frames "# frame <n> gx <lists> <hash>"
+// into the record (a comment: a replay skips it), and every --gx-hash frames "guest: gx frame
+// <n> lists <lists> hash <hash>" into the log.
+void gx_checkpoint(uint32_t frame) {
+  if (g_rec != nullptr && frame % kRecordEvery == 0)
+    fprintf(g_rec, "# frame %u gx %u %016llx\n", unsigned(frame), unsigned(g_gx_lists),
+            (unsigned long long)g_gx_hash);
+  if (g_gx_every != 0 && frame % g_gx_every == 0)
+    fprintf(stderr, "guest: gx frame %u lists %u hash %016llx\n", unsigned(frame),
+            unsigned(g_gx_lists), (unsigned long long)g_gx_hash);
+}
+
+// The app's HOME (notification 1) or SLEEP (3) that APT took at `frame`, after that frame's line.
+void record_event(uint32_t frame, uint32_t notification) {
+  if (g_rec == nullptr) return;
+  record_put(frame, notification == 1 ? "HOME" : "SLEEP");
+}
+
+// A mark of the player (the app's L3), the count `mark`, at `frame`: a comment, which a replay
+// skips, so the record's frames stay as they are.
+void record_mark(uint32_t frame, uint32_t mark) {
+  if (g_rec == nullptr) return;
+  fprintf(g_rec, "# mark %u at frame %u\n", unsigned(mark), unsigned(frame));
+}
+
+// An OpenFile of `name` ("/" and its name) at the frame now: an anchor, written before the next
+// line. A name the script could not take (script_anchor) is left out.
+void record_open(const char* name) {
+  if (g_rec == nullptr) return;
+  char text[300];
+  snprintf(text, sizeof text, "@ open %s", name);
+  Anchor check;
+  if (!script_anchor(text, text + strlen(text), &check)) return;
+  if (g_rec_pending_n == g_rec_pending_cap) {
+    const uint32_t cap = g_rec_pending_cap == 0 ? 8 : g_rec_pending_cap * 2;
+    void* p = realloc(g_rec_pending, cap * sizeof(RecAnchor));
+    if (p == nullptr) hle_stop("record-input: out of memory for %u anchors", unsigned(cap));
+    g_rec_pending = static_cast<RecAnchor*>(p), g_rec_pending_cap = cap;
+  }
+  RecAnchor& a = g_rec_pending[g_rec_pending_n++];
+  snprintf(a.name, sizeof a.name, "%s", name);
+  a.frame = g_frame_now;
+}
+
 // events[n] = event, within the caller's kHidFrameEvents (hid_input_frame): n + 1.
 uint32_t put_event(KObject** events, uint32_t n, KObject* event) {
   if (n >= kHidFrameEvents)
@@ -500,6 +651,7 @@ void grav_take(uint32_t frame, const int32_t* grav) {
 }  // namespace
 
 void hid_input_open_seen(const char* name) {
+  record_open(name);
   const Anchor* a = anchor_watched(AnchorKind::open);
   if (a != nullptr && strcmp(a->name, name) == 0) anchor_seen("open");
 }
@@ -529,6 +681,47 @@ bool hid_input_script_resolve(const char** why) {
     if (!fs_romfs_file(a.name, &a.begin, &size, why)) return false;
     a.end = a.begin + size;
   }
+  return true;
+}
+
+bool hid_input_record_set(const char* path, const char** why) {
+  *why = "cannot create the file";
+  const int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
+  if (fd < 0) return false;
+  g_rec = fdopen(fd, "w");
+  if (g_rec == nullptr) {
+    close(fd);
+    return false;
+  }
+  setvbuf(g_rec, nullptr, _IOLBF, 0);
+  g_gx_on = true;
+  fprintf(g_rec, "# --record-input: the input HID took from the app, per VBlank pair, as an "
+                 "--input-script\n");
+  atexit(record_close);
+  return true;
+}
+
+void hid_input_gx_list(const void* list, uint32_t size) {
+  if (!g_gx_on) return;
+  const uint8_t* p = static_cast<const uint8_t*>(list);
+  uint64_t h = g_gx_hash;
+  for (uint32_t i = 0; i + 4 <= size; i += 4) {
+    uint32_t w;
+    memcpy(&w, p + i, 4);
+    h = (h ^ w) * 1099511628211ull;
+  }
+  g_gx_hash = h;
+  ++g_gx_lists;
+}
+
+bool hid_input_gx_hash_set(const char* every, const char** why) {
+  *why = "not a number of frames from 1 to 1000000";
+  char* end = nullptr;
+  const unsigned long n = strtoul(every, &end, 10);
+  if (end == every || *end != 0 || n == 0 || n > 1000000 || every[0] == '-' || every[0] == '+')
+    return false;
+  g_gx_every = uint32_t(n);
+  g_gx_on = true;
   return true;
 }
 
@@ -613,19 +806,25 @@ bool hid_input_script_set(const char* path, const char** why) {
 // The per-frame HID update at a VBlank pair, called by threads.cpp with the scheduler's lock held
 // and no guest thread running. With no mapped shared block it writes nothing and returns no
 // event. With a script it writes the PAD section and, when the script has a touch part, the touch
-// section, and returns the PAD and touch events (0 and 1). A script GRAV writes the accelerometer
-// entry every VBlank pair even while disabled, its event only while enabled; without a gravity
-// the accelerometer writes zeros only while enabled. With the gyroscope enabled it writes the
-// ring update and its event. Events are in APT notification, PAD, touch, accelerometer,
-// gyroscope order, the notification from a script HOME or SLEEP line first. Without a script it
-// writes no PAD or touch section.
+// section, and returns the PAD and touch events (0 and 1); the script takes precedence over the
+// app's sample. Without a script and with --boundary it writes the PAD and touch sections from
+// the app's latest sample and takes its marks and HOME/SLEEP events. A GRAV writes the
+// accelerometer entry every VBlank pair even while disabled, its event only while enabled;
+// without a gravity the accelerometer writes zeros only while enabled. With the gyroscope
+// enabled it writes the ring update and its event. Events are in APT notification, PAD, touch,
+// accelerometer, gyroscope order, the notification first. Without a script and without --boundary
+// it writes no PAD or touch section.
 uint32_t hid_input_frame(uint32_t frame, uint64_t ticks, KObject** events) {
   g_frame_now = frame;
+  gx_checkpoint(frame);
   if (g_shared == nullptr || g_shared->b == 0) return 0;
-  uint32_t n = 0;
-  uint32_t touch_xy = 0, touch_down = 0;
-  int32_t turn[3], grav[3];
+  // The source of this frame's input: the script when there is one, else the app's latest
+  // sample through the boundary, else none: nothing is written.
+  uint32_t touch_xy = 0, touch_down = 0, n = 0;
+  bool app = false;
+  int32_t turn[3] = {};   // the gyroscope's turn of this frame
   memcpy(turn, g_gyro_turn, sizeof turn);
+  int32_t grav[3] = {};   // the gravity of this frame
   memcpy(grav, g_grav, sizeof grav);
   if (g_script_count != 0) {
     // A line is due at its frame; an anchor's line at the anchor's frame plus its own, once the
@@ -650,62 +849,110 @@ uint32_t hid_input_frame(uint32_t frame, uint64_t ticks, KObject** events) {
     }
     touch_xy = g_script_touch_xy, touch_down = g_script_touch_down;
   } else {
-    memset(turn, 0, sizeof turn);
-    memset(grav, 0, sizeof grav);
+    // pad: this frame's buttons, the latch applied (boundary::take_input): a button pressed and
+    // released since the last frame is pressed in this one.
+    uint32_t pad = 0, latched = 0, cpad = 0, angle[3] = {};
+    if (!capture_boundary_input(&pad, &latched, &touch_xy, &touch_down, &cpad, angle, grav)) {
+      const int32_t none[3] = {};
+      gyro_take(frame, none);   // no input source: no turn, no gravity
+      grav_take(frame, none);
+      return gyro_frame(ticks, events, accel_frame(ticks, events, 0, none));
+    }
+    // A gravity word beyond +-kGravityMax is no sample the app writes (boundary.h, "Motion").
+    for (int i = 0; i < 3; ++i)
+      if (grav[i] < -boundary::kGravityMax || grav[i] > boundary::kGravityMax)
+        hle_stop("boundary input: gravity %d %d %d is not a sample the app writes", int(grav[0]),
+                 int(grav[1]), int(grav[2]));
+    // The turn since the sample before, modulo 2^32 (boundary.h, "Motion"); the process's first
+    // sample only gives the angles to take the next difference to.
+    for (int i = 0; i < 3; ++i)
+      turn[i] = g_gyro_angle_taken ? boundary::gyro_delta(angle[i], g_gyro_angle[i]) : 0;
+    memcpy(g_gyro_angle, angle, sizeof g_gyro_angle);
+    g_gyro_angle_taken = true;
+    // The app writes only the twelve buttons and a pixel of the 320x240 bottom screen
+    // (boundary.h, "Input"); anything else is a broken app, stopped by name, never passed on.
+    const uint32_t x = touch_xy & 0xFFFF, y = touch_xy >> 16;
+    if (((pad | latched) & ~0xFFFu) != 0 || touch_down > 1 || (touch_down == 0 && touch_xy != 0) ||
+        x >= 320 || y >= 240)
+      hle_stop("boundary input: pad 0x%08x touch %u at (%u, %u) is not a sample the app writes",
+               unsigned(pad | latched), unsigned(touch_down), unsigned(x), unsigned(y));
+    // The circle pad: within the range the script's CPAD has, else stopped by name.
+    const int32_t cx = int16_t(cpad & 0xFFFF), cy = int16_t(cpad >> 16);
+    if (cx < -kCpadMax || cx > kCpadMax || cy < -kCpadMax || cy > kCpadMax)
+      hle_stop("boundary input: circle pad (%d, %d) is not a sample the app writes", int(cx),
+               int(cy));
+    if (!g_app_seen || pad != g_pad || touch_xy != g_app_touch_xy ||
+        touch_down != g_app_touch_down)
+      fprintf(stderr, "guest: input frame %u pad 0x%03x touch %s %u %u\n", unsigned(frame),
+              unsigned(pad), touch_down != 0 ? "down" : "up", unsigned(x), unsigned(y));
+    if (cpad != g_app_cpad)   // centred from the start: a line only once the stick moves
+      fprintf(stderr, "guest: input frame %u cpad %d %d\n", unsigned(frame), int(cx), int(cy));
+    g_pad = pad, g_app_touch_xy = touch_xy, g_app_touch_down = touch_down, g_app_seen = true;
+    g_app_cpad = cpad;
+    // The app's HOME or SLEEP goes where a script's HOME or SLEEP line goes: queued with APT,
+    // its event first in events[]; held while APT cannot take it. The record holds the sample as
+    // taken here, then the event taken with it; a new mark count goes into the log and record.
+    record_sample(frame, pad, cpad, turn, grav, touch_xy, touch_down);
+    if (const uint32_t mark = capture_boundary_mark(); mark != g_app_mark) {
+      g_app_mark = mark;
+      fprintf(stderr, "guest: input mark %u at frame %u\n", unsigned(mark), unsigned(frame));
+      record_mark(frame, mark);
+    }
+    if (const uint32_t event = capture_boundary_event(frame, apt_can_notify()); event != 0) {
+      record_event(frame, event);
+      n = put_event(events, n, apt_notify(event));
+    }
+    // The app's circle pad goes where the script's CPAD goes: one path below.
+    g_cpad = cpad;
+    app = true;
   }
   gyro_take(frame, turn);
   grav_take(frame, grav);
-  const bool script = g_script_count != 0;
-  const bool gravity = g_grav[0] != 0 || g_grav[1] != 0 || g_grav[2] != 0;
-  if (!script && !g_accel_on && !g_gyro_on && !gravity) return n;
-  if (script) {
-    uint8_t* block = reinterpret_cast<uint8_t*>(g_shared->b);
-    if (mprotect(block, kSharedSize, PROT_READ | PROT_WRITE) != 0)
-      hle_stop("HID input: mprotect");
-    // HID Shared Memory, offset 0: +0 the tick of this update, +8 the one before, +0x10 the index
-    // of the entry written last, +0x1C the current PAD state (the buttons only: bits 28-31 "only
-    // apply to the PAD fields in the array entries"), +0x20 the raw circle pad (left 0: the page
-    // gives no format for it); the entries of 0x10 bytes at +0x28, index
-    // 0 first, then 1, ..., 7, then 0 again: the PAD state with the circle pad's direction bits,
-    // the bits that went 0 to 1 and those that went 1 to 0 since the last update, and the circle
-    // pad, "the low s16 is the X coordinate, the high s16 is the Y coordinate", centred 0.
-    // The game maps the block read-only (docs/titles/msr.md, section 12): it is made writable
-    // here, while no guest thread runs, and read-only again before any does.
-    const uint32_t index = g_pad_updates++ % 8;
-    const uint32_t pad = g_pad | cpad_bits(g_cpad), last = g_entry_pad;
-    const uint32_t entry[4] = {pad, pad & ~last, last & ~pad, g_cpad};
-    g_entry_pad = pad;
-    memcpy(block + 0x8, block, 8);
-    memcpy(block, &ticks, 8);
-    memcpy(block + 0x28 + 0x10 * index, entry, sizeof entry);
-    memcpy(block + 0x10, &index, 4);
-    memcpy(block + 0x1C, &g_pad, 4);
-    if (g_script_touch) {
-      // HID Shared Memory, offset 0xA8, the touch screen: +0 the tick of this update, +8 the one
-      // before, +0x10 the index of the entry written last, +0x18 the raw entry (left 0: the page
-      // gives no format for it), the entries of 8 bytes
-      // at +0x20, index 0 to 7 as for the PAD: X (u16), Y (u16), at +4 the u8 "0x1 indicates
-      // that this entry contains actual data"; "all-zero when the touch-screen is not being
-      // touched".
-      uint8_t* touch = block + 0xA8;
-      uint8_t item[8] = {};
-      if (touch_down != 0) {
-        memcpy(item, &touch_xy, 4);   // X in bits 0-15, Y in 16-31: the entry's +0 and +2
-        item[4] = 1;
-      }
-      memcpy(touch + 0x8, touch, 8);
-      memcpy(touch, &ticks, 8);
-      memcpy(touch + 0x20 + 8 * index, item, 8);
-      memcpy(touch + 0x10, &index, 4);
+  uint8_t* block = reinterpret_cast<uint8_t*>(g_shared->b);
+  if (mprotect(block, kSharedSize, PROT_READ | PROT_WRITE) != 0)
+    hle_stop("HID input: mprotect");
+  // HID Shared Memory, offset 0: +0 the tick of this update, +8 the one before, +0x10 the index
+  // of the entry written last, +0x1C the current PAD state (the buttons only: bits 28-31 "only
+  // apply to the PAD fields in the array entries"), +0x20 the raw circle pad (left 0: the page
+  // gives no format for it); the entries of 0x10 bytes at +0x28, index
+  // 0 first, then 1, ..., 7, then 0 again: the PAD state with the circle pad's direction bits,
+  // the bits that went 0 to 1 and those that went 1 to 0 since the last update, and the circle
+  // pad, "the low s16 is the X coordinate, the high s16 is the Y coordinate", centred 0.
+  // The game maps the block read-only (docs/titles/msr.md, section 12): it is made writable
+  // here, while no guest thread runs, and read-only again before any does.
+  const uint32_t index = g_pad_updates++ % 8;
+  const uint32_t pad = g_pad | cpad_bits(g_cpad), last = g_entry_pad;
+  const uint32_t entry[4] = {pad, pad & ~last, last & ~pad, g_cpad};
+  g_entry_pad = pad;
+  memcpy(block + 0x8, block, 8);
+  memcpy(block, &ticks, 8);
+  memcpy(block + 0x28 + 0x10 * index, entry, sizeof entry);
+  memcpy(block + 0x10, &index, 4);
+  memcpy(block + 0x1C, &g_pad, 4);
+  if (app || g_script_touch) {
+    // HID Shared Memory, offset 0xA8, the touch screen: +0 the tick of this update, +8 the one
+    // before, +0x10 the index of the entry written last, +0x18 the raw entry (left 0: the page
+    // gives no format for it), the entries of 8 bytes
+    // at +0x20, index 0 to 7 as for the PAD: X (u16), Y (u16), at +4 the u8 "0x1 indicates
+    // that this entry contains actual data"; "all-zero when the touch-screen is not being
+    // touched".
+    uint8_t* touch = block + 0xA8;
+    uint8_t item[8] = {};
+    if (touch_down != 0) {
+      memcpy(item, &touch_xy, 4);   // X in bits 0-15, Y in 16-31: the entry's +0 and +2
+      item[4] = 1;
     }
-    if (mprotect(block, kSharedSize, PROT_READ) != 0) hle_stop("HID input: mprotect");
-    // "HID:GetIPCHandles": the first two events are each "signaled by HID-module, when the
-    // sharedmem +0(PAD/circle-pad)/+0xA8(touch-screen) region was updated".
-    n = put_event(events, n, g_events[0]);
-    n = put_event(events, n, g_events[1]);
+    memcpy(touch + 0x8, touch, 8);
+    memcpy(touch, &ticks, 8);
+    memcpy(touch + 0x20 + 8 * index, item, 8);
+    memcpy(touch + 0x10, &index, 4);
   }
-  n = accel_frame(ticks, events, n, g_grav);
-  return gyro_frame(ticks, events, n);
+  if (mprotect(block, kSharedSize, PROT_READ) != 0) hle_stop("HID input: mprotect");
+  // "HID:GetIPCHandles": the first two events are each "signaled by HID-module, when the
+  // sharedmem +0(PAD/circle-pad)/+0xA8(touch-screen) region was updated".
+  n = put_event(events, n, g_events[0]);
+  n = put_event(events, n, g_events[1]);
+  return gyro_frame(ticks, events, accel_frame(ticks, events, n, g_grav));
 }
 
 void hid_request(uint32_t* cmd) {
