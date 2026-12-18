@@ -199,14 +199,15 @@ void svc_kept_write() {
 // man7.org sigaction(2), https://man7.org/linux/man-pages/man2/sigaction.2.html) runs its
 // instruction again when the handler returns and faults under the old action; every other one
 // is raised again, blocked until the handler returns. SIGINT, SIGHUP, SIGTERM, SIGQUIT and
-// SIGABRT have no fault codes, so a signal the kernel sends with a positive si_code (a tty's
-// ^C or hangup is SI_KERNEL; an I/O signal with F_SETSIG carries POLL_IN, 1; man7.org
-// sigaction(2) and fcntl(2), https://man7.org/linux/man-pages/man2/fcntl.2.html) is not a
-// fault and is raised again (their default action ends the process, man7.org signal(7),
-// https://man7.org/linux/man-pages/man7/signal.7.html: "Term", "Core").
+// SIGABRT are not fault signals, so one of them sent by the kernel with a positive si_code is
+// not a fault and is raised again (tests/guest/sigio-send.py drives such a signal through
+// F_SETSIG, which passes extra siginfo, man7.org F_SETSIG(2const),
+// https://man7.org/linux/man-pages/man2/F_SETSIG.2const.html; the default action ends the
+// process, man7.org signal(7), https://man7.org/linux/man-pages/man7/signal.7.html: "Term",
+// "Core").
 // ASSUMPTION: the device kernel reports a signal sent through F_SETSIG for a fault signal
-// with a si_code that is not a fault code (<= 0 or SI_KERNEL); flips if it sends a fault code
-// such as POLL_IN (1) there, which would be taken for a fault.
+// with a si_code that is not a fault code (<= 0 or SI_KERNEL); flips if it sends a positive
+// si_code other than SI_KERNEL there, which would be taken for a fault.
 // The exit status stays the signal's (139 SIGSEGV, 134 SIGABRT, 143 SIGTERM). SIGKILL and
 // SIGSTOP cannot be caught, blocked or ignored (man7.org signal(7)): a run killed by SIGKILL
 // writes nothing.
@@ -221,7 +222,8 @@ struct sigaction g_fatal_old[NSIG];
 // pc and lr are the faulting context's (ucontext, as trap.cpp reads them); the address is the
 // kernel's si_addr (man7.org sigaction(2): SIGILL, SIGFPE, SIGSEGV, SIGBUS and SIGTRAP fill
 // si_addr with the address of the fault); the slot is thread_current_slot_or_none(): 0 for the
-// main thread, -1 before threads_init. "guest code" is a pc in kGuestBase..kGuestEnd (the
+// main thread, -1 when no guest thread owns the lock (before threads_init() or while the
+// scheduler is idle). "guest code" is a pc in kGuestBase..kGuestEnd (the
 // game's or a test program's instruction); "host code" is the loader's or the HLE's own. The
 // exit status stays the signal's (139 for SIGSEGV, 135 for SIGBUS), so the process still dies
 // by the signal; only the line is new. The kept svc lines (--boundary) follow it.
@@ -262,7 +264,7 @@ void fatal_install(int sig) {
   struct sigaction sa{};
   sa.sa_sigaction = on_fatal;
   // SA_ONSTACK: on the thread's signal stack (trap.cpp for the main thread, threads.cpp for the
-  // others), never the guest's 16 KiB stack. The other fatal signals wait while it runs.
+  // others), never the guest stack. The other fatal signals wait while it runs.
   sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
   sigemptyset(&sa.sa_mask);
   for (int s : kFatal) sigaddset(&sa.sa_mask, s);

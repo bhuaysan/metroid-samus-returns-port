@@ -142,5 +142,5 @@
 - <https://man7.org/linux/man-pages/man2/sigaction.2.html> — 2026-12-18 — sha256 ce72ebc7631400122688e8b2c2feb7417e9a4be5089b700c710e2cc943510353
 - <https://man7.org/linux/man-pages/man7/signal.7.html> — 2026-12-18 — sha256 73890beb444dc3f3f7ca56f691370a33454fe9f6ee7b3c43ec1d8f076a441bf4
 - <https://man7.org/linux/man-pages/man7/signal-safety.7.html> — 2026-12-18 — sha256 8cc374beda0983f601f0fcc064262c2cf8575f92b590eb102e620ba20c78f887
-- <https://man7.org/linux/man-pages/man2/fcntl.2.html> — 2026-12-18 — sha256 818196f3b0f698b899b06300e4890c6909dbdfa08ca2bbbceb0239febc1de588
 - <https://man7.org/linux/man-pages/man2/mmap.2.html> — 2026-12-18 — sha256 b3665b3ad27a34b2127a83810a4cc52660ba7d90868732ab1aada4332787a4ab
+- <https://man7.org/linux/man-pages/man2/F_SETSIG.2const.html> — 2026-12-18 — sha256 263e63df3542ce15539a011cc26ee419dd7208c899bb7ac1f7a50ceee1c9b3c6
