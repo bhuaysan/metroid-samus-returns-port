@@ -1,0 +1,93 @@
+# Trace the game's svc calls through Azahar's GDB stub.
+# Start the installed, unmodified Azahar with its stub:
+#   flatpak run --user --socket=x11 --env=QT_QPA_PLATFORM=xcb org.azahar_emu.Azahar -g 24689 <rom.cci>
+# then: TRACE_SITES=<file of "addr imm" lines> TRACE_OUT=build/oracle/<name>.txt TRACE_LIMIT=<n> \
+#   gdb -batch -nx -x tools/azahar-svctrace.py
+# The sites are the game's own svc instructions: `python3 tools/trace-diff.py sites <our trace>`
+# lists those our guest's --svc-trace reached. The lines are those of the guest's --svc-trace
+# (runtime/hle/svc.cpp): svc, gdb thread, r0-r4, lr, site, and at SendSyncRequest the first four
+# words of the request and, on a ret line, r0 and the reply's four words.
+# Where the SendSyncRequest wrappers keep TLS + 0x80 is recorded in docs/titles/msr.md
+# section 14. The script reads whichever register holds TLS + 0x80; a site where no register
+# holds it stops by name instead of reading a guessed address.
+# The reply is read two instructions after the svc, not one: a request Azahar answers later
+# reports site + 4 while gdb steps over the entry breakpoint, before the reply is written.
+# Per docs/titles/msr.md section 14, at each site whose following instruction is not `bx lr`,
+# that instruction neither branches nor writes r0; the return breakpoint at site + 8 relies on
+# that. A site followed by `bx lr` stops by name instead: if the command buffer is found in a
+# register, the caller's lr return breakpoint is not implemented; otherwise no register holds
+# TLS + 0x80. The wrapper registers and caller split for this title are recorded in
+# docs/titles/msr.md section 14.
+# Output is game state: build/oracle/, never git.
+import gdb, time, os
+OUT = os.environ["TRACE_OUT"]; LIMIT = int(os.environ.get("TRACE_LIMIT", "1500"))
+sites = [l.split() for l in open(os.environ["TRACE_SITES"])]
+f = open(OUT, "w"); n = [0]; t0 = [0.0]
+TLS_LO, TLS_HI = 0x1ff82000, 0x1ffa0000
+BX_LR = 0xe12fff1e
+pending = {}
+def reg(r): return int(gdb.parse_and_eval("$" + r)) & 0xffffffff
+def word(a):
+    return int.from_bytes(bytes(gdb.selected_inferior().read_memory(a, 4)), "little")
+def is_cmdbuf(a):
+    # A thread-local block is 0x200 bytes (3dbrew "Thread Local Storage"; guest.h), so the
+    # command buffer at TLS + 0x80 is in the TLS area with the low nine bits 0x80.
+    return TLS_LO <= a < TLS_HI and (a & 0x1ff) == 0x80
+def cmd_buffer(site, regs):
+    hits = sorted(set(v for v in regs if is_cmdbuf(v)))
+    if len(hits) == 1:
+        return hits[0], None
+    if len(hits) > 1:
+        return None, "more than one register holds TLS + 0x80 at site 0x%08x" % site
+    return None, "cannot locate the TLS + 0x80 command buffer at site 0x%08x" % site
+def stop_by_name(msg):
+    line = "# azahar-svctrace: STOP " + msg
+    f.write(line + "\n"); f.flush()
+    gdb.write(line + "\n")
+def write_ret(th, site, r0, cmd):
+    line = "ret th=%d site=%08x r0=%08x" % (th, site, r0)
+    line += " reply=" + ",".join("%08x" % word(cmd + 4 * i) for i in range(4))
+    f.write(line + "\n")
+class Entry(gdb.Breakpoint):
+    def __init__(self, addr, imm):
+        super().__init__("*0x" + addr, internal=True)
+        self.imm = imm; self.addr = int(addr, 16); self.bx_lr = word(self.addr + 4) == BX_LR
+    def stop(self):
+        th = gdb.selected_thread().num
+        r = [reg("r%d" % i) for i in range(6)]
+        pc = reg("pc")
+        line = "svc 0x%02x th=%d r0=%08x r1=%08x r2=%08x r3=%08x r4=%08x lr=%08x site=%08x" % (
+            self.imm, th, *r[:5], reg("lr"), pc)
+        if self.imm == 0x32:
+            cmd, why = cmd_buffer(self.addr, [reg("r%d" % i) for i in range(13)])
+            if cmd is None:
+                stop_by_name(why); return True
+            if self.bx_lr:
+                stop_by_name("the return breakpoint at the caller's lr after bx lr at site "
+                             "0x%08x is not implemented" % self.addr); return True
+            line += " cmd=" + ",".join("%08x" % word(cmd + 4 * i) for i in range(4))
+            pending[th] = (self.addr, cmd)
+        f.write(line + "\n"); n[0] += 1
+        return n[0] >= LIMIT
+class Return(gdb.Breakpoint):
+    def __init__(self, addr):
+        super().__init__("*0x%x" % (int(addr, 16) + 8), internal=True)
+    def stop(self):
+        th = gdb.selected_thread().num
+        entry = pending.pop(th, None)
+        if entry is not None:
+            site, cmd = entry
+            write_ret(th, site, reg("r0"), cmd)
+        return False
+gdb.execute("set pagination off"); gdb.execute("set architecture arm")
+gdb.execute("target remote 127.0.0.1:24689")
+for a, imm in sites:
+    Entry(a, int(imm, 16))
+    if int(imm, 16) == 0x32 and word(int(a, 16) + 4) != BX_LR: Return(a)
+t0[0] = time.time()
+try:
+    gdb.execute("continue")
+except gdb.error as e:
+    f.write("# gdb error: %s\n" % e)
+f.write("# %d svc entries in %.2f s wall\n" % (n[0], time.time() - t0[0])); f.close()
+gdb.execute("detach")

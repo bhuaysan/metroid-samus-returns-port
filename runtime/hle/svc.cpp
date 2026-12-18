@@ -101,7 +101,39 @@ void svc_line(uint32_t svc, const char* name, const GuestCpu* cpu) {
           unsigned(svc), name, unsigned(cpu->r[0]), unsigned(cpu->r[1]), unsigned(cpu->r[2]),
           unsigned(cpu->r[3]), unsigned(cpu->r[4]), unsigned(cpu->lr), unsigned(cpu->svc_site));
 }
+
+FILE* g_svc_trace = nullptr;   // --svc-trace
+
+// One line per call in the format tools/azahar-svctrace.py writes: th= is the slot + 1, so
+// the main thread is 1 as in Azahar's GDB stub. At 0x32 the request is the thread-local block
+// +0x80 (3dbrew "IPC", https://www.3dbrew.org/wiki/IPC, and "Thread Local Storage",
+// https://www.3dbrew.org/wiki/Thread_Local_Storage; svc_ipc.cpp reads it there).
+void svc_trace_entry(const GuestCpu* cpu) {
+  fprintf(g_svc_trace, "svc 0x%02x th=%u r0=%08x r1=%08x r2=%08x r3=%08x r4=%08x lr=%08x site=%08x",
+          unsigned(cpu->svc), unsigned(thread_current_slot() + 1), unsigned(cpu->r[0]),
+          unsigned(cpu->r[1]), unsigned(cpu->r[2]), unsigned(cpu->r[3]), unsigned(cpu->r[4]),
+          unsigned(cpu->lr), unsigned(cpu->svc_site));
+  if (cpu->svc == 0x32) {
+    const uint32_t* w = reinterpret_cast<const uint32_t*>(cpu->guest_tls + 0x80);
+    fprintf(g_svc_trace, " cmd=%08x,%08x,%08x,%08x", unsigned(w[0]), unsigned(w[1]),
+            unsigned(w[2]), unsigned(w[3]));
+  }
+  fputc('\n', g_svc_trace);
+}
+
+void svc_trace_return(const GuestCpu* cpu, uint32_t site) {
+  const uint32_t* w = reinterpret_cast<const uint32_t*>(cpu->guest_tls + 0x80);
+  fprintf(g_svc_trace, "ret th=%u site=%08x r0=%08x reply=%08x,%08x,%08x,%08x\n",
+          unsigned(thread_current_slot() + 1), unsigned(site), unsigned(cpu->r[0]), unsigned(w[0]),
+          unsigned(w[1]), unsigned(w[2]), unsigned(w[3]));
+}
 }  // namespace
+
+bool svc_trace_file_set(const char* path) {
+  if (g_svc_trace != nullptr || path == nullptr || *path == '\0') return false;
+  g_svc_trace = fopen(path, "w");
+  return g_svc_trace != nullptr;   // exit() flushes it
+}
 
 extern "C" void svc_dispatch(GuestCpu* cpu) {
   static const Entry kPollYield = {"PollYield", [](GuestCpu*) { threads_poll_yield(); }};
@@ -114,7 +146,11 @@ extern "C" void svc_dispatch(GuestCpu* cpu) {
     hle_stop("unimplemented svc 0x%02x %s at site 0x%08x", unsigned(cpu->svc), name,
              unsigned(cpu->svc_site));
   }
+  if (g_svc_trace != nullptr) svc_trace_entry(cpu);
   threads_clock_step();   // every call moves the virtual clock and wakes due sleepers
+  const uint32_t number = cpu->svc, site = cpu->svc_site;
   e.handler(cpu);
+  // SendSyncRequest answers at once, on the same thread (svc_ipc.cpp): its reply is in place.
+  if (g_svc_trace != nullptr && number == 0x32) svc_trace_return(cpu, site);
   threads_preempt();   // a higher-priority thread made ready by this call runs first
 }
