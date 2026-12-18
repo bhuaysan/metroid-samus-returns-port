@@ -86,9 +86,11 @@ its milestone field. Its description ends with a line the driver can check:
     Goal: tickets
     Goal: the run ends with /^guest: STOP GetServiceHandle/
 
-With the first a milestone is complete when all of its tickets are closed. The
-second asks in addition that the line which ends the game matches the
-expression (`grep -E`). A milestone without such a line does not start.
+With the first a milestone is complete when all of its tickets are closed and
+the planner, asked once more on that state of the branch, writes no new one.
+The second asks instead that all of its tickets are closed and that the line
+which ends the game matches the expression (`grep -E`). A milestone without
+such a line does not start.
 
 1. The driver makes the branch `milestone/<number>-<name>` from `main`, or
    merges `main` into it when it exists.
@@ -105,7 +107,9 @@ expression (`grep -E`). A milestone without such a line does not start.
    is tried once (`runs/renewed.txt`).
 4. While the goal is not reached, the planner writes tickets into the
    milestone: when no ticket is about the line that ends the game, and when no
-   ticket is ready and none waits for the maintainer.
+   ticket is ready and none waits for the maintainer. For a goal of tickets it
+   is asked once more when every ticket is closed, and compares the
+   milestone's text with the branch.
 5. When it is complete, the driver tests the branch as a whole, opens one pull
    request to `main`, lets a last session look back, and ends. The maintainer
    merges with a merge commit; the next start closes the milestone and takes
