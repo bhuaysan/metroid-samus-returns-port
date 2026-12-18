@@ -1,8 +1,9 @@
 #include "hid_test.h"
 
 // hid:USER GetIPCHandles: result 0, the descriptor for six copied handles, a memory block and
-// five events (3dbrew "HID:GetIPCHandles"); the block maps read-only at the game's address and
-// reads as zeros: no button, no touch (3dbrew "HID Shared Memory"). Then EnableAccelerometer and
+// five events (3dbrew "HID:GetIPCHandles"); the test maps the block at 0x10002000 with
+// permission 1 (read-only) and it reads as zeros: no button, no touch (3dbrew "HID Shared
+// Memory", layout ASSUMPTION in runtime/hle/ipc_hid.cpp). Then EnableAccelerometer and
 // EnableGyroscopeLow: header and result 0.
 void test_main(void) {
   const uint32_t hid = hid_session();

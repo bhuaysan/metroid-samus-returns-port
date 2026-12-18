@@ -22,7 +22,8 @@ static inline uint32_t hid_ipc_handles(uint32_t hid) {   // GetIPCHandles; the r
   t_cmd()[0] = 0x000A0000u;                              // t_cmd()[0..8]
   return hid_send(hid);
 }
-// MapMemoryBlock at 0x10002000, in the shared-block area, read-only as the game maps the block.
+// MapMemoryBlock at the test address 0x10002000 in MapMemoryBlock's shared-block area
+// (runtime/hle/svc_memory.cpp); the tests pass permission 1 (read-only).
 static inline uint32_t hid_map(uint32_t block, uint32_t permission) {
   struct Regs m = {{block, 0x10002000u, permission, 0x10000000u, 0, 0}};   // other: DONTCARE
   svc_call(0x1F, &m);
