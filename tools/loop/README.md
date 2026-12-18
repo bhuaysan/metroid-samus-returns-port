@@ -28,7 +28,7 @@ folder there with its prompt, its `/out` files and `events.jsonl.gz`.
 | `publish-check.py` | refuses text with bytes of the game image before anything becomes public, and binary files that the public reference commit does not have |
 | `prompt.md` | what a working session is told; the ticket follows it |
 | `review.md` | what the reviewer is told; the ticket and the pull request's text follow it |
-| `review-hints.sh` | lists the lines of a change a reviewer must settle: possible addresses, claims with a source, assumptions, pages that are not listed, leftovers, checks removed from `tests/` |
+| `review-hints.sh` | lists the lines of a change a reviewer must settle: possible addresses, claims with a source, assumptions, pages that are not listed, leftovers, checks removed from `tests/`, checks of the reference an imported test lacks |
 | `rework.md` | what a repairing session is told; the same and the last review follow it |
 | `release.sh` | gives `ready` to unlabelled open tickets whose `Blocked by` tickets are all closed |
 | `plan.md` | what the planner is told; the files it reads lie in `/in` |

@@ -412,7 +412,8 @@ review() {
         cat "$run/faults.md"
       fi
       printf '\n# Lines to settle\n'
-      sh "$TEXTS/review-hints.sh" "$base" "$tested"; } >"$run/prompt.txt"
+      # The reference checkout at its commit, not the maintainer's working copy of it.
+      REFERENCE=${OKARINA:+$OKARINA_REF} sh "$TEXTS/review-hints.sh" "$base" "$tested"; } >"$run/prompt.txt"
     session review "$REVIEW_TIMEOUT" "$REVIEW_ARGS"
     verdict=$(word verdict)
     take review.md 30000 >"$here/review.md"

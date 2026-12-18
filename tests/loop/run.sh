@@ -287,6 +287,41 @@ check "and the assumption, and the page that is not listed, but not the one that
     grep -q "does not list (1)" "$1" && grep -q "runtime/x.cpp:7: https://example.org/wiki/Other$" "$1"' \
   _ "$(last_run 37)/2-review/prompt.txt"
 
+check "without a reference checkout the driver says so, and does not look in the maintainer's copy" \
+  sh -c 'grep -q "Checks of the reference that an imported test lacks (0)" "$1" &&
+    grep -q "No reference checkout at '"''"'" "$1"' _ "$(last_run 37)/2-review/prompt.txt"
+
+# The checks of an imported test that its reference has and the copy lacks. #87 and #95 imported
+# tests cut short, and "Checks removed from tests/" saw none: a new file removes no lines.
+RH=$FIX/refhints; rm -rf "$RH"; mkdir -p "$RH/ref/tests/area" "$RH/repo"
+cat >"$RH/ref/tests/area/t_x.c" <<'C'
+// expect-stop: Thing 0x14000000 size 4
+// frames: 3
+// A comment that says CHECK is no check.
+  CHECK(kept() == 1);        // a comment of the reference
+  CHECK(cut() == 2);
+  CHECK(moved(0x14001000) == 0);
+C
+printf '%s\n' '[ "$x" -gt 0 ] || exit 1' >"$RH/ref/tests/area/run.sh"
+printf '%s\n' 'CHECK(other() == 1);' >"$RH/ref/tests/area/t_y.c"
+(
+  cd "$RH/repo" && git init -q && git config user.email t@t && git config user.name t &&
+    git commit -q --allow-empty -m base &&
+    mkdir -p tests/area && printf '%s\n' '// expect-stop: Thing 0x30000000 size 4' '// frames: 3' \
+      '#include "x.h"' '    CHECK(kept() == 1);' '  CHECK(moved(0x30001000) == 0);' >tests/area/t_x.c &&
+    printf '%s\n' 'echo new' >tests/area/run.sh && printf '%s\n' 'CHECK(new() == 1);' >tests/area/t_new.c &&
+    printf '%s\n' 'int y;' >tests/area/t_y.c &&
+    git add -A && git commit -qm import
+)
+(cd "$RH/repo" && REFERENCE="$RH/ref" sh "$ROOT/tools/loop/review-hints.sh" HEAD~ HEAD) >"$RH/hints.txt" 2>&1
+check "an imported test lists the reference's checks it lacks, by the reference's line" \
+  sh -c 'grep -q "imported test lacks (4)" "$1" && grep -q "tests/area/t_x.c:5: CHECK(cut() == 2);$" "$1" &&
+    grep -q "tests/area/t_x.c:1: \[other numbers\] // expect-stop: Thing 0x14000000 size 4$" "$1" &&
+    grep -q "tests/area/t_x.c:6: \[other numbers\] CHECK(moved(0x14001000) == 0);$" "$1" &&
+    grep -q "tests/area/t_y.c:1: CHECK(other() == 1);$" "$1"' _ "$RH/hints.txt"
+check "but not one kept with other blanks or comments, a comment, a runner or a file of its own" \
+  sh -c '! grep -qE "t_x.c:(2|3|4):|area/run.sh|t_new.c" "$1"' _ "$RH/hints.txt"
+
 # The reviewer's verdicts, the repairs and the merge.
 cat >"$LP/rework" <<'S'
 git log -1 --format=%s >>"$FAKE_LOG/rework"; echo more >>work.txt; git commit -qam "Repair"
