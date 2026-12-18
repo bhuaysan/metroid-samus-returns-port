@@ -461,6 +461,76 @@ PY
         grep -v '^svc ' "$FIX/guest-$tname.txt" | tail -5; fail=1
       fi
     done
+    # --svc-trace and tools/trace-diff.py.
+    # (1) --svc-trace writes each call with the thread slot plus one, and at SendSyncRequest the
+    # request's first four words and a ret line with the reply's; the stderr svc lines stay as
+    # they were; a file that cannot be made is refused before the game starts. This title asks
+    # for APT:A, whose request words are 3a545041, 00000041, 5.
+    if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/s_apt_no_commands.elf" ]; then
+      TD="$FIX/trace-diff"; rm -rf "$TD"; mkdir -p "$TD"
+      ROMFS="$FIX/guest/romfs.bin:0x1000:0x1800"
+      set +e
+      sh tools/run-guest.sh "$FIX/guest/s_apt_no_commands.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$TD/save-trace" --svc-trace "$TD/t.txt" >"$TD/log.txt" 2>&1; trc=$?
+      sh tools/run-guest.sh "$FIX/guest/s_apt_no_commands.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$TD/save-plain" >"$TD/plain.txt" 2>&1
+      sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --svc-trace "$TD/no-such-dir/t.txt" >"$TD/bad.txt" 2>&1; brc=$?
+      sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --svc-trace "$TD/dup1.txt" --svc-trace "$TD/dup2.txt" >"$TD/dup.txt" 2>&1; drc=$?
+      set -e
+      got=$(grep -a '^svc 0x32\|^ret' "$TD/t.txt" | sed 's/ r0=.* site=/ site=/' | sed 's/^\(ret th=1\) site=[0-9a-f]* /\1 /' | tr '\n' '|')
+      want='svc 0x32 th=1 site=*cmd=00050100,3a545041,00000041,00000005|ret th=1 r0=00000000 reply=00050042,00000000,*|svc 0x32 th=1 site=*cmd=002d0000,*|'
+      # shellcheck disable=SC2254
+      case "$got" in
+        $want) shape=1 ;;
+        *) shape=0 ;;
+      esac
+      if [ "$trc" -eq 3 ] && [ "$shape" -eq 1 ] && [ "$(grep -c '^svc 0x2d th=1 ' "$TD/t.txt")" -eq 1 ] &&
+         [ "$(grep -a '^svc ' "$TD/log.txt")" = "$(grep -a '^svc ' "$TD/plain.txt")" ] &&
+         [ "$brc" -eq 2 ] && grep -q '^guest: FAIL svc-trace: cannot create the file$' "$TD/bad.txt" &&
+         ! grep -q '^guest: enter' "$TD/bad.txt" &&
+         [ "$drc" -eq 2 ] && grep -q '^guest: FAIL svc-trace: duplicate --svc-trace$' "$TD/dup.txt" &&
+         ! grep -q '^guest: enter' "$TD/dup.txt"; then
+        echo "ok:   --svc-trace writes the thread, the request's and the reply's words, keeps the log, and refuses a bad or duplicate file"
+      else
+        echo "FAIL: --svc-trace (exit $trc, bad file exit $brc, duplicate exit $drc): $got"; fail=1
+      fi
+    fi
+    # (2) tools/trace-diff.py on synthetic traces: other handle values, thread numbers and
+    # interleaving are no difference; a changed result is, with both values; a request one side
+    # makes more is an "only in" run and does not shift the later replies.
+    e() { printf 'svc 0x32 th=%s r0=%s r1=00000000 r2=00000000 r3=00000000 r4=1ff82080 lr=00000000 site=%s cmd=%s\n' "$@"; }
+    r() { printf 'ret th=%s site=%s r0=00000000 reply=%s\n' "$@"; }
+    TS="$FIX/trace-diff-syn"; rm -rf "$TS"; mkdir -p "$TS"
+    { e 1 00010003 00100010 00010002,00000020,00000000,00000000; r 1 00100010 00010040,00000000,00000000,00000000
+      e 1 00010003 00100020 00050100,3a545041,00000041,00000005; r 1 00100020 00050042,00000000,04000000,00010005
+      echo 'svc 0x08 th=1 r0=00000018 r1=00447f48 r2=005b9368 r3=005b9368 r4=fffffffe lr=0030dcac site=0042218c'
+      e 2 00010005 00100030 00010040,00000000,00000000,00000000; r 2 00100030 00010080,00000000,00000000,00000000
+      e 1 00010005 00100040 00020080,00000000,00000000,00000000; r 1 00100040 00020040,00000000,00000000,00000000
+      e 1 00010005 00100060 00030000,00000000,00000000,00000000; r 1 00100060 00030040,00000000,00000000,00000000
+    } >"$TS/ours.txt"
+    azahar() {  # <th=1's 2nd APT result> <1: a poll more before it>
+      e 1 00020004 00100010 00010002,00000020,00000000,00000000; r 1 00100010 00010040,00000000,00000000,00000000
+      e 1 00020004 00100020 00050100,3a545041,00000041,00000005; r 1 00100020 00050042,00000000,04000000,00030009
+      e 1 00030009 00100040 00020080,00000000,00000000,00000000; r 1 00100040 00020040,00000000,00000000,00000000
+      if [ "$2" -eq 1 ]; then e 1 00030009 00100050 00040000,00000000,00000000,00000000; r 1 00100050 00040040,00000000,00000000,00000000; fi
+      e 3 00030009 00100030 00010040,00000000,00000000,00000000; r 3 00100030 00010080,00000000,00000000,00000000
+      e 1 00030009 00100060 00030000,00000000,00000000,00000000; r 1 00100060 00030040,"$1",00000000,00000000
+    }
+    azahar 00000000 0 >"$TS/same.txt"; azahar c8a0cc02 0 >"$TS/result.txt"; azahar 00000000 1 >"$TS/poll.txt"
+    set +e
+    python3 tools/trace-diff.py "$TS/ours.txt" "$TS/same.txt" >"$TS/same.out" 2>&1; d1=$?
+    python3 tools/trace-diff.py "$TS/ours.txt" "$TS/result.txt" >"$TS/result.out" 2>&1; d2=$?
+    python3 tools/trace-diff.py "$TS/ours.txt" "$TS/poll.txt" >"$TS/poll.out" 2>&1; d3=$?
+    python3 tools/trace-diff.py sites "$TS/ours.txt" >"$TS/sites.out" 2>&1; d4=$?
+    set -e
+    if [ "$d1" -eq 0 ] && grep -qx 'trace-diff: no difference' "$TS/same.out" &&
+       [ "$d2" -eq 1 ] && grep -qx '  ours:   site 00100060 APT:A cmd 00030000 -> r0 00000000 reply 00030040 result 00000000' "$TS/result.out" &&
+       grep -qx '  azahar: site 00100060 APT:A cmd 00030000 -> r0 00000000 reply 00030040 result c8a0cc02' "$TS/result.out" &&
+       [ "$d3" -eq 1 ] && grep -qx '  only in azahar: APT:A cmd 00040000 (request): 1, first at our request 4' "$TS/poll.out" &&
+       ! grep -q '^  reply:' "$TS/poll.out" &&
+       [ "$d4" -eq 0 ] && [ "$(tr '\n' '|' <"$TS/sites.out")" = "100010 32|100020 32|100030 32|100040 32|100060 32|42218c 8|" ]; then
+      echo "ok:   trace-diff names handles by service and threads by first request, reports a changed result and a request more"
+    else
+      echo "FAIL: trace-diff (exits $d1 $d2 $d3 $d4)"; cat "$TS/same.out" "$TS/result.out" "$TS/poll.out" | head -20; fail=1
+    fi
   else
     echo "FAIL: guest loader or its synthetic programs do not build:"; cat "$FIX/guest-build.txt"; fail=1
   fi

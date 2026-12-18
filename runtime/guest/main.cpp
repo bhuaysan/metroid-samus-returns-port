@@ -1,5 +1,5 @@
 // guest <code.elf> [--romfs <file>[:<offset>:<size>]] [--save-dir <dir>] [--frames <n>]
-//       [--stop-at-frame <n>] [--input-script <file>]
+//       [--stop-at-frame <n>] [--input-script <file>] [--svc-trace <file>]
 //
 // Loads the decoded 3DS program and runs it natively. --romfs names the RomFS level-3 image:
 // a bare file path is the whole file, or <file>:<offset>:<size> a range inside it; without it,
@@ -8,7 +8,9 @@
 // VBlank pairs (printed as END); --stop-at-frame stops first at the same point (printed as
 // STOP). --input-script names a text file of the buttons, circle pad, touch, gyroscope turn and
 // gravity to hold from given frames on; after all arguments are read its "@ romfs" anchors are
-// looked up in --romfs.
+// looked up in --romfs. --svc-trace writes every service call to <file> in the format of
+// tools/azahar-svctrace.py, with the thread slot plus one and, at SendSyncRequest, the first four
+// words of the request and the reply, for tools/trace-diff.py.
 // Every line this process prints about itself starts with "guest: "; the
 // exit code says how the run ended:
 //   0  the program called ExitProcess
@@ -22,6 +24,7 @@
 
 #include "../hle/ipc.h"
 #include "../hle/state.h"
+#include "../hle/svc_handlers.h"
 #include "guest.h"
 #include "title.h"
 
@@ -83,6 +86,7 @@ int main(int argc, char** argv) {
   const char* frames_spec = nullptr;
   const char* stop_at_spec = nullptr;
   const char* input_script_spec = nullptr;
+  const char* svc_trace_spec = nullptr;
   bool usage = argc < 2;
   for (int i = 2; !usage && i < argc;) {
     if (strcmp(argv[i], "--romfs") == 0) {
@@ -145,6 +149,19 @@ int main(int argc, char** argv) {
       }
       input_script_spec = argv[i + 1];
       i += 2;
+    } else if (strcmp(argv[i], "--svc-trace") == 0) {
+      if (svc_trace_spec != nullptr) {
+        fprintf(stderr, "guest: FAIL svc-trace: duplicate --svc-trace\n");
+        usage = true;
+        break;
+      }
+      if (i + 1 >= argc) {
+        fprintf(stderr, "guest: FAIL svc-trace: missing value\n");
+        usage = true;
+        break;
+      }
+      svc_trace_spec = argv[i + 1];
+      i += 2;
     } else {
       usage = true;
       break;
@@ -153,7 +170,7 @@ int main(int argc, char** argv) {
   if (usage) {
     fprintf(stderr,
             "usage: guest <code.elf> [--romfs <file>[:<offset>:<size>]] [--save-dir <dir>] "
-            "[--frames <n>] [--stop-at-frame <n>] [--input-script <file>]\n");
+            "[--frames <n>] [--stop-at-frame <n>] [--input-script <file>] [--svc-trace <file>]\n");
     return 2;
   }
   if (romfs_spec != nullptr && !fs_romfs_set(romfs_spec, &why)) {
@@ -170,6 +187,10 @@ int main(int argc, char** argv) {
   }
   if (stop_at_spec != nullptr && !threads_stop_at_set(stop_at_spec, &why)) {
     fprintf(stderr, "guest: FAIL stop-at-frame: %s\n", why);
+    return 2;
+  }
+  if (svc_trace_spec != nullptr && !svc_trace_file_set(svc_trace_spec)) {
+    fprintf(stderr, "guest: FAIL svc-trace: cannot create the file\n");
     return 2;
   }
   if (input_script_spec != nullptr && !hid_input_script_set(input_script_spec, &why)) {
