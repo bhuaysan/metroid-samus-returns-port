@@ -130,3 +130,4 @@
 - <https://www.3dbrew.org/wiki/FS:OpenDirectory> — 2026-12-18 — sha256 5ec05204c3501c99e3083a97915db64345d0ad999450a40106e5261abfb83fd3
 - <https://www.3dbrew.org/wiki/FSDir:Read> — 2026-12-18 — sha256 bcb947e5323a50151889fc4564239e40165ae05fcbdf090bd715d1a8d46fc3dd
 - <https://www.3dbrew.org/wiki/FSDir:Close> — 2026-12-18 — sha256 89ae5c6b2a70a1ee3cde3b026df66d2720fe89cd19fc04346356d284f6250e23
+- <https://www.3dbrew.org/wiki/GSPGPU:StoreDataCache> — 2026-12-18 — sha256 c5ecf2f21fd1ba627d9cd75937eee15f82109b4241c9f1afe9695a1e48fd6259
