@@ -1,0 +1,3 @@
+# tests/guest/f_hid_gyro_state.c: yaw 2000 (3.05 steps) and roll -1000 (1.53) a frame, pitch from 6 on.
+1 none GYRO 2000 0 -1000
+6 none GYRO 2000 -3000 -1000

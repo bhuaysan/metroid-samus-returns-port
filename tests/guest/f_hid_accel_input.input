@@ -1,0 +1,4 @@
+# tests/guest/f_hid_accel_input.c: A from frame 2, nothing from frame 5 on, so the PAD section
+# is written from a script while the accelerometer's updates run beside it.
+2 A
+5 none

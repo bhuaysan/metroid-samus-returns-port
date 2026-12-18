@@ -1,13 +1,26 @@
-// guest <code.elf>
+// guest <code.elf> [--romfs <file>[:<offset>:<size>]] [--save-dir <dir>] [--frames <n>]
+//       [--stop-at-frame <n>] [--input-script <file>]
 //
-// Loads the decoded 3DS program and runs it natively. Every line this process prints about
-// itself starts with "guest: "; the exit code says how the run ended:
+// Loads the decoded 3DS program and runs it natively. --romfs names the RomFS level-3 image:
+// a bare file path is the whole file, or <file>:<offset>:<size> a range inside it; without it,
+// opening the RomFS stops. --save-dir names the host directory of the SaveData archive;
+// "build/save" when none is given. --frames ends the run at the first idle after that many
+// VBlank pairs (printed as END); --stop-at-frame stops first at the same point (printed as
+// STOP). --input-script names a text file of the buttons, circle pad, touch, gyroscope turn and
+// gravity to hold from given frames on; after all arguments are read its "@ romfs" anchors are
+// looked up in --romfs.
+// Every line this process prints about itself starts with "guest: "; the
+// exit code says how the run ended:
 //   0  the program called ExitProcess
 //   2  the image could not be loaded or patched, or an option was refused
-//   3  the program issued a service call that has no handler yet (printed as STOP)
+//   3  the program issued a service call that has no handler yet, or --stop-at-frame fired
+//      (printed as STOP)
+//   4  the run reached --frames' VBlank pair (printed as END)
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
+#include "../hle/ipc.h"
 #include "../hle/state.h"
 #include "guest.h"
 #include "title.h"
@@ -64,11 +77,109 @@ bool parse_test_ranges(const char* p, ThumbRange* ranges, uint8_t* count) {
 
 int main(int argc, char** argv) {
   setvbuf(stderr, nullptr, _IOLBF, 0);
-  if (argc != 2) {
-    fprintf(stderr, "usage: guest <code.elf>\n");
+  const char* why = "";
+  const char* romfs_spec = nullptr;
+  const char* save_dir_spec = nullptr;
+  const char* frames_spec = nullptr;
+  const char* stop_at_spec = nullptr;
+  const char* input_script_spec = nullptr;
+  bool usage = argc < 2;
+  for (int i = 2; !usage && i < argc;) {
+    if (strcmp(argv[i], "--romfs") == 0) {
+      if (romfs_spec != nullptr) {
+        fprintf(stderr, "guest: FAIL romfs: duplicate --romfs\n");
+        usage = true;
+        break;
+      }
+      if (i + 1 >= argc) {
+        fprintf(stderr, "guest: FAIL romfs: missing value\n");
+        usage = true;
+        break;
+      }
+      romfs_spec = argv[i + 1];
+      i += 2;
+    } else if (strcmp(argv[i], "--save-dir") == 0) {
+      if (save_dir_spec != nullptr) {
+        fprintf(stderr, "guest: FAIL save-dir: duplicate --save-dir\n");
+        usage = true;
+        break;
+      }
+      if (i + 1 >= argc) {
+        fprintf(stderr, "guest: FAIL save-dir: missing value\n");
+        usage = true;
+        break;
+      }
+      save_dir_spec = argv[i + 1];
+      i += 2;
+    } else if (strcmp(argv[i], "--frames") == 0) {
+      if (frames_spec != nullptr) {
+        fprintf(stderr, "guest: FAIL frames: duplicate --frames\n");
+        usage = true;
+        break;
+      }
+      if (i + 1 >= argc) {
+        fprintf(stderr, "guest: FAIL frames: missing value\n");
+        usage = true;
+        break;
+      }
+      frames_spec = argv[i + 1];
+      i += 2;
+    } else if (strcmp(argv[i], "--stop-at-frame") == 0) {
+      if (stop_at_spec != nullptr) {
+        fprintf(stderr, "guest: FAIL stop-at-frame: duplicate --stop-at-frame\n");
+        usage = true;
+        break;
+      }
+      if (i + 1 >= argc) {
+        fprintf(stderr, "guest: FAIL stop-at-frame: missing value\n");
+        usage = true;
+        break;
+      }
+      stop_at_spec = argv[i + 1];
+      i += 2;
+    } else if (strcmp(argv[i], "--input-script") == 0 && input_script_spec == nullptr) {
+      if (i + 1 >= argc) {
+        fprintf(stderr, "guest: FAIL input-script: missing value\n");
+        usage = true;
+        break;
+      }
+      input_script_spec = argv[i + 1];
+      i += 2;
+    } else {
+      usage = true;
+      break;
+    }
+  }
+  if (usage) {
+    fprintf(stderr,
+            "usage: guest <code.elf> [--romfs <file>[:<offset>:<size>]] [--save-dir <dir>] "
+            "[--frames <n>] [--stop-at-frame <n>] [--input-script <file>]\n");
     return 2;
   }
-  const char* why = "";
+  if (romfs_spec != nullptr && !fs_romfs_set(romfs_spec, &why)) {
+    fprintf(stderr, "guest: FAIL romfs: %s\n", why);
+    return 2;
+  }
+  if (!fs_save_dir_set(save_dir_spec != nullptr ? save_dir_spec : "build/save", &why)) {
+    fprintf(stderr, "guest: FAIL save-dir: %s\n", why);
+    return 2;
+  }
+  if (frames_spec != nullptr && !threads_frames_set(frames_spec, &why)) {
+    fprintf(stderr, "guest: FAIL frames: %s\n", why);
+    return 2;
+  }
+  if (stop_at_spec != nullptr && !threads_stop_at_set(stop_at_spec, &why)) {
+    fprintf(stderr, "guest: FAIL stop-at-frame: %s\n", why);
+    return 2;
+  }
+  if (input_script_spec != nullptr && !hid_input_script_set(input_script_spec, &why)) {
+    fprintf(stderr, "guest: FAIL input-script: %s\n", why);
+    return 2;
+  }
+  if (input_script_spec != nullptr && !hid_input_script_resolve(&why)) {
+    fprintf(stderr, "guest: FAIL input-script: %s\n", why);
+    return 2;
+  }
   Image image;
   if (!load_image(argv[1], &image, &why)) {
     fprintf(stderr, "guest: FAIL load: %s\n", why);
@@ -83,6 +194,8 @@ int main(int argc, char** argv) {
   if (title != nullptr) fprintf(stderr, "guest: title %s\n", title->name);
   else fprintf(stderr, "guest: title none: image 0x%016llx is not a known title (runtime/guest/title.cpp)\n",
                (unsigned long long)image_hash);
+  cfg_title_set(title != nullptr, image_hash, title ? title->cfg_region : 0,
+                title ? title_language(*title, nullptr) : 0);
   Title test_title{};
   const char* const test_ranges = getenv("GUEST_TEST_THUMB_RANGES");
   if (test_ranges != nullptr) {

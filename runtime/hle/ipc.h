@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 // Which service a session talks to. Stored in KObject::a of a session object. kServiceFsFile
-// is a file that fs:USER opened.
+// is a file that fs:USER opened, kServiceFsDir a directory it opened.
 enum ServiceId : uint32_t {
   kServiceSrv = 1,
   kServiceAptU = 2,
@@ -18,6 +18,7 @@ enum ServiceId : uint32_t {
   kServiceNdm = 9,
   kServiceY2r = 10,
   kServiceErrF = 11,   // the port err:f, reached by ConnectToPort (ipc_err.cpp)
+  kServiceFsDir = 12,
 };
 
 // VRAM, mapped read-only under the ASSUMPTION in ipc_gsp.cpp; only GSP writes it (ipc_gsp.cpp
@@ -29,9 +30,9 @@ constexpr uint32_t ipc_header(uint32_t command, uint32_t normal, uint32_t transl
   return (command << 16) | (normal << 6) | translate;
 }
 
-const char* service_name(uint32_t id);     // "srv:", "APT:U", ... for messages
+const char* service_name(uint32_t id);     // "srv:", "APT:A", ... for messages
 void srv_request(uint32_t* cmd);           // the service manager; ipc_srv.cpp
-void apt_request(uint32_t* cmd);           // the applet manager APT:U; ipc_apt.cpp
+void apt_request(uint32_t* cmd);           // the applet manager APT:A; ipc_apt.cpp
 void fs_request(uint32_t* cmd);            // the file system fs:USER; ipc_fs.cpp
 void gsp_request(uint32_t* cmd);           // the graphics service gsp::Gpu; ipc_gsp.cpp
 void dsp_request(uint32_t* cmd);           // the audio service dsp::DSP; ipc_dsp.cpp
@@ -45,6 +46,7 @@ void y2r_request(uint32_t* cmd);           // the YUV-to-RGB converter y2r:u; ip
 void err_request(uint32_t* cmd);           // the error display port err:f; ipc_err.cpp
 struct KObject;
 void fs_file_request(KObject* file, uint32_t* cmd);   // a file fs:USER opened; ipc_fs.cpp
+void fs_dir_request(KObject* dir, uint32_t* cmd);     // a directory fs:USER opened; ipc_fs.cpp
 // When no guest thread can run: queue the pending completions of GX commands or, with none
 // pending, the VBlank of both screens for the game, and return the event to signal, or nullptr
 // if the game cannot be told. *pair is set true only when the VBlank pair was queued; ipc_gsp.cpp.
@@ -63,11 +65,14 @@ bool dsp_started();
 // makes. Called by main() before the game starts; false, with *why the reason, if the file cannot
 // be created. Without it nothing is written; the mixer runs the same either way; ipc_dsp.cpp.
 bool dsp_audio_out_set(const char* path, const char** why);
-// With --input-script, once the game has mapped HID's shared memory: at the idle of VBlank pair
-// `frame` (from 1), write one PAD entry with the buttons the script holds then, stamped with the
-// virtual clock's `ticks`; put the events to signal into events[] and return their count. Without
-// the script but with --boundary: the same, with the app's latest buttons, and one touch-screen
-// entry with its latest touch. Else return 0 and write nothing; ipc_hid.cpp.
+// At the idle of VBlank pair `frame` (from 1), called by threads.cpp with the scheduler's lock
+// held: put the events to signal into events[] and return their count; ipc_hid.cpp. With no
+// mapped shared block it writes nothing and returns 0. With --input-script it writes the PAD
+// section and, when the script has a touch part, the touch section, and returns the PAD and touch
+// events. A script GRAV writes the accelerometer entry every VBlank pair even while disabled,
+// with its event only while enabled; without a gravity the accelerometer writes zeros only while
+// enabled. With the gyroscope enabled it writes the ring update and its event. Events are in PAD,
+// touch, accelerometer, gyroscope order at the virtual clock's `ticks`.
 // Up to kHidFrameEvents events are returned in one frame; one more stops by name, never overruns.
 constexpr uint32_t kHidFrameEvents = 5;
 uint32_t hid_input_frame(uint32_t frame, uint64_t ticks, KObject** events);
@@ -110,9 +115,10 @@ bool fs_save_recover(const char** why);
 void fs_save_check();
 void fs_save_drain();
 void fs_save_end();
-// The guest's --input-script argument: a text file of lines "<frame> <buttons>". Called by
-// main() before the game starts; false, with *why the reason, if the file cannot be read or a
-// line is malformed; ipc_hid.cpp.
+// The guest's --input-script argument: a text file of lines "<frame> <buttons>" with optional
+// CPAD, GYRO, GRAV and TOUCH fields, and "@ open"/"@ romfs" anchors. Called by main() before the
+// game starts; false, with *why the reason, if the file cannot be read or a line is malformed;
+// ipc_hid.cpp.
 bool hid_input_script_set(const char* path, const char** why);
 // The guest's --record-input argument: a file, made anew with owner-only permissions, that
 // receives the input HID takes from the app's samples (--boundary without --input-script), as an

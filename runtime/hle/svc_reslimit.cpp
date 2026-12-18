@@ -1,11 +1,13 @@
-// svc 0x2B GetProcessInfo, 0x35 GetProcessId, 0x38 GetResourceLimit and
+// svc 0x2B GetProcessInfo, 0x35 GetProcessId, 0x37 GetThreadId, 0x38 GetResourceLimit and
 // 0x3A GetResourceLimitCurrentValues.
 // The arguments and their order are those of 3dbrew "SVC" (https://www.3dbrew.org/wiki/SVC); the
 // registers follow from 3dbrew "Kernel ABI" (https://www.3dbrew.org/wiki/Kernel_ABI): inputs from
-// r0 on in that order, outputs in consecutive registers after the result in r0.
+// r0 on in that order, outputs in consecutive registers after the result in r0. GetThreadId has
+// no Kernel ABI row; its registers are the game site's (docs/titles/msr.md, section 10).
 #include "handles.h"
 
 #include "svc_handlers.h"
+#include "threads.h"
 
 // svc 0x2B GetProcessInfo. In: r0 unused, r1 process handle, r2 ProcessInfoType.
 // Out: r0 result, r1 value low word, r2 value high word. Only the current process alias and
@@ -38,6 +40,23 @@ void svc_get_process_id(GuestCpu* cpu) {
   }
   constexpr uint32_t kProcessIdSelf = 0x28;   // the ASSUMPTION above: any ID would do
   cpu->r[1] = kProcessIdSelf;
+  cpu->r[0] = kResultSuccess;
+}
+
+// svc 0x37 GetThreadId. In: r1 thread handle (an open KThread handle or 0xFFFF8000). Out: r0
+// result, r1 the thread ID. 3dbrew "SVC" lists GetThreadId(u32* threadId, Handle thread), but
+// the saved Kernel ABI page has no 0x37 row; the game's only site saves r0 itself, passes the
+// thread handle in r1 and stores the returned r1 into the saved r0 (docs/titles/msr.md, section
+// 10). r0 is not read as a handle and no memory is written through it.
+// ASSUMPTION: the game only stores and passes the thread ID; any stable unique non-zero value works; flips if a saved page gives its format or the game compares it.
+void svc_get_thread_id(GuestCpu* cpu) {
+  const uint32_t handle = cpu->r[1];
+  KObject* thread = handle == kHandleCurrentThread ? thread_current() : handle_get(handle, ObjKind::thread);
+  if (thread == nullptr) {
+    cpu->r[0] = kResultInvalidHandle;
+    return;
+  }
+  cpu->r[1] = thread->a;
   cpu->r[0] = kResultSuccess;
 }
 

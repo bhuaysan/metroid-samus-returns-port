@@ -1,0 +1,818 @@
+// The file system service "fs:USER", the RomFS file sessions it opens, the SaveData archive,
+// save-file sessions and directory sessions.
+// Request and reply layouts: 3dbrew "FS:InitializeWithSdkVersion"
+// (https://www.3dbrew.org/wiki/FS:InitializeWithSdkVersion), "FS:SetPriority"
+// (https://www.3dbrew.org/wiki/FS:SetPriority), "FS:GetPriority"
+// (https://www.3dbrew.org/wiki/FS:GetPriority), "FS:OpenFileDirectly"
+// (https://www.3dbrew.org/wiki/FS:OpenFileDirectly), "FS:OpenArchive"
+// (https://www.3dbrew.org/wiki/FS:OpenArchive), "FS:CloseArchive"
+// (https://www.3dbrew.org/wiki/FS:CloseArchive), "FS:OpenDirectory"
+// (https://www.3dbrew.org/wiki/FS:OpenDirectory), "FS:OpenFile"
+// (https://www.3dbrew.org/wiki/FS:OpenFile), "FS:DeleteFile"
+// (https://www.3dbrew.org/wiki/FS:DeleteFile), "FS:ControlArchive"
+// (https://www.3dbrew.org/wiki/FS:ControlArchive), "FSDir:Read"
+// (https://www.3dbrew.org/wiki/FSDir:Read), "FSDir:Close"
+// (https://www.3dbrew.org/wiki/FSDir:Close), "FSFile:Read"
+// (https://www.3dbrew.org/wiki/FSFile:Read), "FSFile:Write"
+// (https://www.3dbrew.org/wiki/FSFile:Write), "FSFile:SetSize"
+// (https://www.3dbrew.org/wiki/FSFile:SetSize), "FSFile:Close"
+// (https://www.3dbrew.org/wiki/FSFile:Close), "Filesystem services"
+// (https://www.3dbrew.org/wiki/Filesystem_services) and "RomFS"
+// (https://www.3dbrew.org/wiki/RomFS). These pages are listed in
+// docs/reference/SOURCES.md.
+// Reply headers: the FS:OpenFile page gives 0x08020042 for the success reply and the FSDir:Read
+// page gives 0x08010080; the other FS pages only say "Header code" or list response words without
+// a header value (FS:OpenDirectory lists indices 0, 1 and 3). Such a reply uses the request's
+// command id with one normal word per non-handle reply field and the translate count of its moved
+// handles (0 when none; 2 for OpenFileDirectly, OpenFile and OpenDirectory's handles), as srv:
+// does (3dbrew "IPC", https://www.3dbrew.org/wiki/IPC); flips if a saved page or the game shows
+// another header.
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "handles.h"
+#include "ipc.h"
+#include "svc_handlers.h"
+
+namespace {
+
+// The RomFS level-3 image: a byte range of the user's file, read in place. Set once from the
+// --romfs argument; -1 while none was given.
+int g_romfs_fd = -1;
+uint64_t g_romfs_offset = 0;
+uint64_t g_romfs_size = 0;
+char g_romfs_spec[4096];
+
+// The accepted priority and whether SetPriority answered; GetPriority stops before it because
+// no saved page gives a default.
+uint32_t g_priority = 0;
+bool g_priority_set = false;
+
+// The host directory of the save data and the SaveData archive's open handles.
+char g_save_dir[4096] = "build/save";
+// ASSUMPTION: the SaveData archive's file cap is 0x100000 bytes (the reference's cap; no saved
+// page gives one); flips if a saved page or the game shows another.
+constexpr uint32_t kSaveFileMax = 0x100000;
+constexpr uint32_t kSaveArchives = 16;
+uint64_t g_archives[kSaveArchives];
+uint64_t g_archive_next = 1;
+bool g_archive_changed = false;
+constexpr size_t kHostPathSize = 4096 + 16 + 256;
+
+bool parse_u64(const char* text, uint64_t* out) {
+  if (*text == 0) return false;
+  int base = 10;
+  if (text[0] == '0' && (text[1] == 'x' || text[1] == 'X')) {
+    base = 16;
+    text += 2;
+    if (*text == 0) return false;
+  }
+  uint64_t value = 0;
+  for (; *text != 0; ++text) {
+    unsigned digit;
+    const char c = *text;
+    if (c >= '0' && c <= '9')
+      digit = unsigned(c - '0');
+    else if (base == 16 && c >= 'a' && c <= 'f')
+      digit = unsigned(c - 'a' + 10);
+    else if (base == 16 && c >= 'A' && c <= 'F')
+      digit = unsigned(c - 'A' + 10);
+    else
+      return false;
+    if (digit >= unsigned(base)) return false;
+    if (value > (~uint64_t(0) - digit) / unsigned(base)) return false;
+    value = value * unsigned(base) + digit;
+  }
+  *out = value;
+  return true;
+}
+
+bool ensure_dir(const char* path) {
+  if (mkdir(path, 0777) == 0) return true;
+  if (errno != EEXIST) return false;
+  struct stat64 st;
+  return stat64(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+bool make_dirs(const char* path) {
+  char tmp[kHostPathSize];
+  const size_t length = strlen(path);
+  if (length == 0 || length >= sizeof tmp) return false;
+  memcpy(tmp, path, length + 1);
+  for (char* p = tmp + 1; *p != 0; ++p) {
+    if (*p != '/') continue;
+    *p = 0;
+    if (!ensure_dir(tmp)) return false;
+    *p = '/';
+  }
+  return ensure_dir(tmp);
+}
+
+void savedata_dir(char* out, size_t cap) {
+  const int n = snprintf(out, cap, "%s/savedata", g_save_dir);
+  if (n < 0 || size_t(n) >= cap) hle_stop("save directory name is too long");
+}
+
+void save_host_path(char* out, size_t cap, const char* name) {
+  const int n = snprintf(out, cap, "%s/savedata%s", g_save_dir, name);
+  if (n < 0 || size_t(n) >= cap) hle_stop("save path is too long");
+}
+
+int archive_open(uint64_t handle) {
+  if (handle == 0) return -1;
+  for (uint32_t i = 0; i < kSaveArchives; ++i)
+    if (g_archives[i] == handle) return int(i);
+  return -1;
+}
+
+void archive_mark_changed() { g_archive_changed = true; }
+void archive_clear_changed() { g_archive_changed = false; }
+
+// Decode a UTF-16 file path for OpenFile and DeleteFile: type UTF16, an even byte size from 6
+// to 0x200 including the NUL, descriptor (size << 14) | 2, and a guest buffer. The first unit is
+// '/', the ones before the final NUL are letters, digits, '_', '-', or '.' (not the first name
+// character), and the final unit is NUL; any other unit stops with `what` in the message.
+// ASSUMPTION: these UTF-16 path bounds and character rules hold for this title; no saved page
+// lists them; flips if a saved page or the game shows another.
+void save_path_name(const char* what, uint32_t type, uint32_t size, uint32_t desc, uint32_t addr,
+                    char* out) {
+  if (type != 4 || size < 6 || size > 0x200 || size % 2 != 0 || desc != ((size << 14) | 2) ||
+      !guest_range_ok(addr, size))
+    hle_stop("%s path type %u size %u", what, unsigned(type), unsigned(size));
+  const uint32_t chars = size / 2 - 1;
+  for (uint32_t i = 0; i <= chars; ++i) {
+    uint16_t c;
+    memcpy(&c, reinterpret_cast<const char*>(static_cast<uintptr_t>(addr)) + 2 * i, 2);
+    const bool letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                        (c >= '0' && c <= '9') || c == '_' || c == '-';
+    const bool ok = i == chars ? c == 0 : i == 0 ? c == '/' : letter || (c == '.' && i > 1);
+    if (!ok)
+      hle_stop("%s path character %u of %u: 0x%04x", what, unsigned(i), unsigned(chars),
+               unsigned(c));
+    out[i] = char(c);
+  }
+}
+
+// True when `name` matches the file-name part of the UTF16 paths OpenFile reads: 1 to 254
+// ASCII letters, digits, '_' or '-', with '.' allowed after the first character.
+bool save_name_ok(const char* name) {
+  const size_t n = strlen(name);
+  if (n == 0 || n > 254) return false;
+  for (size_t i = 0; i < n; ++i) {
+    const char c = name[i];
+    const bool plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                       (c >= '0' && c <= '9') || c == '_' || c == '-';
+    if (!plain && !(c == '.' && i > 0)) return false;
+  }
+  return true;
+}
+
+struct FsDirEntry {
+  char* name;      // without the leading slash
+  uint64_t size;   // host file size at OpenDirectory
+};
+
+struct FsDirSnapshot {
+  FsDirEntry* entries;
+  uint32_t count;
+};
+
+void fs_dir_free(FsDirSnapshot* snap) {
+  if (snap == nullptr) return;
+  for (uint32_t i = 0; i < snap->count; ++i) free(snap->entries[i].name);
+  free(snap->entries);
+  free(snap);
+}
+
+// The regular files directly in --save-dir/savedata, excluding "." and "..", in the order
+// readdir gives them. A non-regular entry or a name OpenFile's path rules reject stops by name.
+// ASSUMPTION: the entries are snapshotted at OpenDirectory and have a fixed order for
+// successive reads; no saved page gives an order, so tests look entries up by name rather than
+// by position; flips if a saved page or the game shows an order requirement.
+FsDirSnapshot* fs_dir_snapshot() {
+  char dir[kHostPathSize];
+  savedata_dir(dir, sizeof dir);
+  DIR* d = opendir(dir);
+  if (d == nullptr) hle_stop("OpenDirectory: cannot read %s", dir);
+  FsDirSnapshot* snap = static_cast<FsDirSnapshot*>(malloc(sizeof *snap));
+  if (snap == nullptr) hle_stop("OpenDirectory: out of memory");
+  snap->entries = nullptr;
+  snap->count = 0;
+  uint32_t cap = 0;
+  while (const dirent* e = readdir(d)) {
+    if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+    if (!save_name_ok(e->d_name))
+      hle_stop("OpenDirectory %s: not a save file name", e->d_name);
+    char path[kHostPathSize];
+    const int n = snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
+    if (n < 0 || size_t(n) >= sizeof path)
+      hle_stop("OpenDirectory %s: save path is too long", e->d_name);
+    struct stat64 st;
+    if (lstat64(path, &st) != 0) hle_stop("OpenDirectory %s: cannot stat", e->d_name);
+    if (!S_ISREG(st.st_mode)) hle_stop("OpenDirectory %s is not a regular file", e->d_name);
+    if (snap->count == cap) {
+      const uint32_t next = cap != 0 ? cap * 2 : 8;
+      FsDirEntry* grown =
+          static_cast<FsDirEntry*>(realloc(snap->entries, size_t(next) * sizeof *grown));
+      if (grown == nullptr) hle_stop("OpenDirectory: out of memory");
+      snap->entries = grown;
+      cap = next;
+    }
+    char* name = strdup(e->d_name);
+    if (name == nullptr) hle_stop("OpenDirectory: out of memory");
+    snap->entries[snap->count].name = name;
+    snap->entries[snap->count].size = uint64_t(st.st_size);
+    ++snap->count;
+  }
+  closedir(d);
+  return snap;
+}
+
+// `n` bytes at `at` of the level-3 image; false when they do not lie inside it.
+bool romfs_pread(uint64_t at, void* to, size_t n) {
+  if (at > g_romfs_size || n > g_romfs_size - at) return false;
+  for (size_t done = 0; done < n;) {
+    const ssize_t r = pread64(g_romfs_fd, static_cast<char*>(to) + done, n - done,
+                              off64_t(g_romfs_offset + at + done));
+    if (r <= 0) return false;
+    done += size_t(r);
+  }
+  return true;
+}
+
+// One metadata entry of a table (3dbrew "RomFS", "Directory Metadata Structure", "File Metadata
+// Structure"): `words` words at `at` of the table, the last of them the name's length in bytes,
+// the name (UTF-16) right after them. True when it lies inside the table and its name is the `n`
+// ASCII characters at `name`.
+bool romfs_entry(uint32_t table, uint32_t length, uint32_t at, uint32_t* w, uint32_t words,
+                 const char* name, size_t n, bool* same) {
+  const uint64_t head = uint64_t(words) * 4;
+  if (at > length || head > length - at || !romfs_pread(uint64_t(table) + at, w, head))
+    return false;
+  const uint32_t bytes = w[words - 1];
+  if (bytes > length - at - head) return false;
+  *same = false;
+  if (bytes != 2 * n) return true;
+  uint16_t text[255];
+  if (!romfs_pread(uint64_t(table) + at + head, text, bytes)) return false;
+  for (size_t i = 0; i < n; ++i)
+    if (text[i] != uint16_t(static_cast<unsigned char>(name[i]))) return true;
+  *same = true;
+  return true;
+}
+
+}  // namespace
+
+bool fs_romfs_set(const char* spec, const char** why) {
+  *why = "the file name is empty";
+  const size_t length = strlen(spec);
+  if (length == 0) return false;
+  *why = "the file name is too long";
+  if (length >= sizeof g_romfs_spec) return false;
+  memcpy(g_romfs_spec, spec, length + 1);
+
+  char* path = g_romfs_spec;
+  uint64_t offset = 0, size = 0;
+  bool has_range = false;
+  char* size_text = strrchr(g_romfs_spec, ':');
+  if (size_text != nullptr) {
+    *size_text++ = 0;
+    char* offset_text = strrchr(g_romfs_spec, ':');
+    if (offset_text == nullptr) {
+      *why = "expected <file>:<offset>:<size>";
+      return false;
+    }
+    *offset_text++ = 0;
+    if (path[0] == 0) {
+      *why = "the file name is empty";
+      return false;
+    }
+    if (!parse_u64(offset_text, &offset) || !parse_u64(size_text, &size) || size == 0) {
+      *why = "expected <file>:<offset>:<size>";
+      return false;
+    }
+    has_range = true;
+  }
+  if (path[0] == 0) {
+    *why = "the file name is empty";
+    return false;
+  }
+  const int fd = open(path, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) {
+    *why = "cannot open the file";
+    return false;
+  }
+  struct stat64 st;
+  if (fstat64(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0) {
+    close(fd);
+    *why = "cannot open the file";
+    return false;
+  }
+  const uint64_t total = uint64_t(st.st_size);
+  if (!has_range) {
+    size = total;
+  } else if (offset > total || size > total - offset) {
+    close(fd);
+    *why = "the range does not lie inside the file";
+    return false;
+  }
+  g_romfs_fd = fd;
+  g_romfs_offset = offset;
+  g_romfs_size = size;
+  return true;
+}
+
+bool fs_romfs_given() { return g_romfs_fd >= 0; }
+
+bool fs_romfs_file(const char* path, uint64_t* offset, uint64_t* size, const char** why) {
+  *why = "an \"@ romfs\" anchor needs --romfs";
+  if (g_romfs_fd < 0) return false;
+  static char text[320];
+  snprintf(text, sizeof text, "the RomFS has no file %s with data", path);
+  *why = text;
+  // 3dbrew "RomFS", "Level 3 Header Format": words 3/4 the directory metadata table's offset and
+  // length, 7/8 the file metadata table's, 9 the file data's offset. The root directory is the
+  // directory table's first entry (offset 0, its parent "self if Root"); every unused link is
+  // 0xFFFFFFFF.
+  uint32_t h[10];
+  if (*path != '/' || !romfs_pread(0, h, sizeof h)) return false;
+  const uint32_t dirs = h[3], dirs_length = h[4], files = h[7], files_length = h[8];
+  // Every entry is at least 0x18 bytes: more steps than that is a loop in the links.
+  uint32_t steps = (dirs_length + files_length) / 0x18 + 1;
+  uint32_t dir = 0;
+  for (const char* p = path + 1;;) {
+    const char* slash = strchr(p, '/');
+    const size_t n = slash != nullptr ? size_t(slash - p) : strlen(p);
+    // A directory: parent, next sibling, first child directory, first file, next in the hash
+    // bucket, name length. A file: parent, next sibling, the u64 data offset (from the file
+    // data's offset), the u64 data size, next in the hash bucket, name length.
+    uint32_t d[6], f[8];
+    bool same = false;
+    if (n == 0 || n > 255 || !romfs_entry(dirs, dirs_length, dir, d, 6, "", 0, &same)) return false;
+    uint32_t at = slash != nullptr ? d[2] : d[3];
+    for (;; at = slash != nullptr ? d[1] : f[1]) {
+      if (at == 0xFFFFFFFFu || steps-- == 0) return false;
+      const bool ok = slash != nullptr ? romfs_entry(dirs, dirs_length, at, d, 6, p, n, &same)
+                                       : romfs_entry(files, files_length, at, f, 8, p, n, &same);
+      if (!ok) return false;
+      if (same) break;
+    }
+    if (slash != nullptr) {
+      dir = at;
+      p = slash + 1;
+      continue;
+    }
+    const uint64_t begin = uint64_t(h[9]) + (f[2] | uint64_t(f[3]) << 32);
+    const uint64_t bytes = f[4] | uint64_t(f[5]) << 32;
+    if (bytes == 0 || begin > g_romfs_size || bytes > g_romfs_size - begin) return false;
+    *offset = begin;
+    *size = bytes;
+    return true;
+  }
+}
+
+bool fs_save_dir_set(const char* dir, const char** why) {
+  const size_t length = strlen(dir);
+  if (length == 0 || length >= sizeof g_save_dir) {
+    *why = "the directory name is empty or too long";
+    return false;
+  }
+  memcpy(g_save_dir, dir, length + 1);
+  return true;
+}
+
+const char* fs_save_dir() { return g_save_dir; }
+
+void fs_request(uint32_t* cmd) {
+  switch (cmd[0]) {
+    case 0x08610042:  // InitializeWithSdkVersion (3dbrew "FS:InitializeWithSdkVersion")
+      // Word 1 is Version; the game sends 0x0b0502c8 (measured in the scratch run). The page
+      // states no accepted Version, so another stops.
+      if (cmd[1] != 0x0b0502c8u)
+        hle_stop("fs:USER InitializeWithSdkVersion version 0x%08x", unsigned(cmd[1]));
+      // Word 2 "Must be value 32 (ProcessId Header)" (the page, Request). The request header
+      // 0x08610042 has two translate words: this descriptor in word 2 and the ProcessId in
+      // word 3, which this port does not translate and the handler must not check.
+      if (cmd[2] != 0x20u)
+        hle_stop("fs:USER InitializeWithSdkVersion word 2 0x%08x", unsigned(cmd[2]));
+      cmd[0] = ipc_header(0x861, 1, 0);
+      cmd[1] = 0;  // result
+      return;
+    case 0x08620040:  // SetPriority (3dbrew "FS:SetPriority")
+      // Word 1 is Priority; the game sends 0 (measured in the scratch run). The page states no
+      // range or meaning for Priority.
+      if (cmd[1] != 0)
+        hle_stop("fs:USER SetPriority priority 0x%08x", unsigned(cmd[1]));
+      g_priority = cmd[1];
+      g_priority_set = true;
+      // ASSUMPTION: priority 0 is the only accepted value and only answers GetPriority because
+      // no priority scheduler exists here; flips if a saved page or the game shows another
+      // accepted value or effect.
+      cmd[0] = ipc_header(0x862, 1, 0);
+      cmd[1] = 0;  // result
+      return;
+    case 0x08630000:  // GetPriority (3dbrew "FS:GetPriority"; header in "Filesystem services")
+      if (!g_priority_set) hle_stop("fs:USER GetPriority before SetPriority");
+      cmd[0] = ipc_header(0x863, 2, 0);
+      cmd[1] = 0;           // result
+      cmd[2] = g_priority;  // priority
+      return;
+    case 0x08030204: {  // OpenFileDirectly (3dbrew "FS:OpenFileDirectly")
+      // Words: 1 transaction, 2 archive ID, 3/4 archive path type/size, 5/6 file path type/size,
+      // 7 open flags, 8 attributes, 9/10 and 11/12 the two paths' descriptors and pointers.
+      // Answered: archive 0x3 SelfNCCH, an EMPTY archive path, and a 0xC-byte BINARY file path
+      // of zeros, "the main CXI RomFS", which is the level-3 image; open flags bit 0 Read only
+      // (3dbrew "Filesystem services": Archives, PathType, RomFS, OpenFlags). Anything else
+      // stops.
+      if (cmd[2] != 3) hle_stop("OpenFileDirectly archive 0x%08x", unsigned(cmd[2]));
+      if (cmd[3] != 1 || cmd[4] != 1 || cmd[9] != ((1u << 14) | 0x802))
+        hle_stop("OpenFileDirectly archive path type %u size %u", unsigned(cmd[3]),
+                 unsigned(cmd[4]));
+      if (cmd[5] != 2 || cmd[6] != 12 || cmd[11] != ((12u << 14) | 2) ||
+          !guest_range_ok(cmd[12], 12))
+        hle_stop("OpenFileDirectly file path type %u size %u", unsigned(cmd[5]), unsigned(cmd[6]));
+      uint32_t path[3];
+      memcpy(path, reinterpret_cast<const void*>(static_cast<uintptr_t>(cmd[12])), sizeof path);
+      if ((path[0] | path[1] | path[2]) != 0)
+        hle_stop("OpenFileDirectly SelfNCCH file path %08x %08x %08x", unsigned(path[0]),
+                 unsigned(path[1]), unsigned(path[2]));
+      if (cmd[7] != 1 || cmd[8] != 0)
+        hle_stop("OpenFileDirectly open flags 0x%08x attributes 0x%08x", unsigned(cmd[7]),
+                 unsigned(cmd[8]));
+      if (g_romfs_fd < 0) hle_stop("OpenFileDirectly RomFS: no --romfs was given");
+      KObject* file = object_new(ObjKind::session);
+      file->a = kServiceFsFile;
+      file->b = 1u << 1;   // open flags 1, Read
+      // Reply (the page, Response): header, result, word 2, the file session handle. Word 2 is
+      // the handle's translate descriptor, 0x10: moved (3dbrew "IPC", Handle Translation).
+      cmd[0] = ipc_header(0x803, 1, 2);
+      cmd[1] = 0;       // result
+      cmd[2] = 0x10;
+      cmd[3] = handle_open(file);
+      return;
+    }
+    case 0x080C00C2: {  // OpenArchive (3dbrew "FS:OpenArchive")
+      // Words: 1 archive ID, 2/3 path type/size, 4 path descriptor, 5 path pointer. Only
+      // archive 4 SaveData with the EMPTY archive path is answered.
+      if (cmd[1] != 4) hle_stop("OpenArchive archive 0x%08x", unsigned(cmd[1]));
+      if (cmd[2] != 1 || cmd[3] != 1 || cmd[4] != ((1u << 14) | 2))
+        hle_stop("OpenArchive SaveData path type %u size %u", unsigned(cmd[2]), unsigned(cmd[3]));
+      char dir[kHostPathSize];
+      savedata_dir(dir, sizeof dir);
+      if (!make_dirs(dir)) hle_stop("OpenArchive SaveData: cannot create %s", dir);
+      uint32_t slot = kSaveArchives;
+      for (uint32_t i = 0; i < kSaveArchives; ++i)
+        if (g_archives[i] == 0) {
+          slot = i;
+          break;
+        }
+      if (slot == kSaveArchives) hle_stop("OpenArchive: 16 archives open");
+      uint64_t handle = g_archive_next++;
+      if (handle == 0) handle = g_archive_next++;
+      g_archives[slot] = handle;
+      // Reply (the page, Response): header, result, then the u64 archive handle in words 2-3.
+      cmd[0] = ipc_header(0x80C, 3, 0);
+      cmd[1] = 0;
+      cmd[2] = uint32_t(handle);
+      cmd[3] = uint32_t(handle >> 32);
+      return;
+    }
+    case 0x080E0080: {  // CloseArchive (3dbrew "FS:CloseArchive")
+      const uint64_t handle = uint64_t(cmd[1]) | (uint64_t(cmd[2]) << 32);
+      const int slot = archive_open(handle);
+      if (slot < 0)
+        hle_stop("CloseArchive 0x%llx: not open", (unsigned long long)handle);
+      bool last = true;
+      for (uint32_t i = 0; i < kSaveArchives; ++i)
+        if (uint32_t(slot) != i && g_archives[i] != 0) last = false;
+      if (last && g_archive_changed)
+        hle_stop("CloseArchive 0x%llx: uncommitted changes", (unsigned long long)handle);
+      g_archives[slot] = 0;
+      if (last) archive_clear_changed();
+      cmd[0] = ipc_header(0x80E, 1, 0);
+      cmd[1] = 0;
+      return;
+    }
+    case 0x080B0102: {  // OpenDirectory (3dbrew "FS:OpenDirectory")
+      // Words: 1-2 u64 archive handle, 3 path type, 4 path size, 5 path descriptor,
+      // 6 path pointer. Only an open SaveData archive and the UTF16 archive root "/" (one
+      // code unit plus NUL) are answered.
+      const uint64_t archive = uint64_t(cmd[1]) | (uint64_t(cmd[2]) << 32);
+      if (archive_open(archive) < 0)
+        hle_stop("OpenDirectory archive 0x%llx: not open", (unsigned long long)archive);
+      if (cmd[3] != 4 || cmd[4] != 4 || cmd[5] != ((4u << 14) | 2u))
+        hle_stop("OpenDirectory path type %u size %u descriptor 0x%08x", unsigned(cmd[3]),
+                 unsigned(cmd[4]), unsigned(cmd[5]));
+      if (!guest_range_ok(cmd[6], 4))
+        hle_stop("OpenDirectory path pointer 0x%08x: not guest memory", unsigned(cmd[6]));
+      uint16_t root[2];
+      memcpy(root, reinterpret_cast<const void*>(static_cast<uintptr_t>(cmd[6])), sizeof root);
+      if (root[0] != '/' || root[1] != 0)
+        hle_stop("OpenDirectory path 0x%04x 0x%04x: not the archive root", unsigned(root[0]),
+                 unsigned(root[1]));
+      KObject* dir = object_new(ObjKind::session);
+      dir->a = kServiceFsDir;
+      dir->b = 0;
+      dir->c = 0;
+      dir->p = fs_dir_snapshot();
+      // ASSUMPTION: the FS:OpenDirectory page lists only response indices 0, 1 and 3, so word 2
+      // = 0x10 and header 0x080b0042 follow the saved FS:OpenFile reply shape; flips if a saved
+      // page or the game shows another.
+      cmd[0] = ipc_header(0x80b, 1, 2);
+      cmd[1] = 0;       // result
+      cmd[2] = 0x10;
+      cmd[3] = handle_open(dir);
+      return;
+    }
+    case 0x080201C2: {  // OpenFile (3dbrew "FS:OpenFile")
+      // Words: 1 transaction, 2-3 archive handle, 4/5 path type/size, 6 open flags, 7
+      // attributes, 8 path descriptor, 9 path pointer. Only flags 1 Read and 6 Write|Create are
+      // answered.
+      const uint64_t archive = uint64_t(cmd[2]) | (uint64_t(cmd[3]) << 32);
+      if (archive_open(archive) < 0)
+        hle_stop("OpenFile archive 0x%llx: not open", (unsigned long long)archive);
+      const uint32_t flags = cmd[6];
+      if ((flags != 1 && flags != 6) || cmd[7] != 0)
+        hle_stop("OpenFile open flags 0x%x attributes 0x%x", unsigned(flags),
+                 unsigned(cmd[7]));
+      char name[0x100];
+      save_path_name("OpenFile", cmd[4], cmd[5], cmd[8], cmd[9], name);
+      hid_input_open_seen(name);   // an "@ open" anchor of --input-script
+      char path[kHostPathSize];
+      save_host_path(path, sizeof path, name);
+      const int mode = flags == 1 ? O_RDONLY : O_WRONLY | O_CREAT;
+      struct stat64 st;
+      const bool exists = lstat64(path, &st) == 0;
+      const int fd = open(path, mode | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0644);
+      if (fd < 0) {
+        if (errno != ENOENT) hle_stop("OpenFile: cannot open %s", path);
+        // ASSUMPTION: 0xC8804478 is the result of opening a missing save file; no saved page
+        // gives the code and the imported test uses it; flips if a saved page or the game
+        // shows another code.
+        cmd[0] = ipc_header(0x802, 1, 0);
+        cmd[1] = 0xC8804478u;
+        return;
+      }
+      if (fstat64(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        close(fd);
+        hle_stop("OpenFile: %s is not a file", path);
+      }
+      if (flags == 6 && !exists) archive_mark_changed();
+      KObject* file = object_new(ObjKind::session);
+      file->a = kServiceFsFile;
+      file->b = flags << 1;
+      file->c = uint32_t(fd) + 1;
+      file->p = strdup(name);
+      if (file->p == nullptr) {
+        close(fd);
+        hle_stop("OpenFile: out of memory");
+      }
+      cmd[0] = ipc_header(0x802, 1, 2);
+      cmd[1] = 0;
+      cmd[2] = 0x10;
+      cmd[3] = handle_open(file);
+      return;
+    }
+    case 0x08040142: {  // DeleteFile (3dbrew "FS:DeleteFile")
+      const uint64_t archive = uint64_t(cmd[2]) | (uint64_t(cmd[3]) << 32);
+      if (archive_open(archive) < 0)
+        hle_stop("DeleteFile archive 0x%llx: not open", (unsigned long long)archive);
+      char name[0x100];
+      save_path_name("DeleteFile", cmd[4], cmd[5], cmd[6], cmd[7], name);
+      for (const KObject* o = objects_first(); o != nullptr; o = o->live_next)
+        if (o->kind == ObjKind::session && o->a == kServiceFsFile && o->c != 0 &&
+            (o->b & 1) == 0 && o->p != nullptr &&
+            strcmp(static_cast<const char*>(o->p), name) == 0)
+          hle_stop("DeleteFile %s: still open as a file", name);
+      char path[kHostPathSize];
+      save_host_path(path, sizeof path, name);
+      struct stat64 st;
+      if (lstat64(path, &st) != 0) {
+        if (errno == ENOENT) hle_stop("DeleteFile %s: no such file", name);
+        hle_stop("DeleteFile: cannot stat %s", path);
+      }
+      if (!S_ISREG(st.st_mode)) hle_stop("DeleteFile: %s is not a file", path);
+      if (unlink(path) != 0) hle_stop("DeleteFile: cannot unlink %s", path);
+      archive_mark_changed();
+      cmd[0] = ipc_header(0x804, 1, 0);
+      cmd[1] = 0;
+      return;
+    }
+    case 0x080D0144: {  // ControlArchive (3dbrew "FS:ControlArchive")
+      // Words: 1-2 archive handle, 3 action, 4/5 input/output sizes, 6/7 input descriptor and
+      // pointer, 8/9 output descriptor and pointer. Action 0 commits save data changes.
+      const uint64_t handle = uint64_t(cmd[1]) | (uint64_t(cmd[2]) << 32);
+      if (archive_open(handle) < 0)
+        hle_stop("ControlArchive 0x%llx: not open", (unsigned long long)handle);
+      if (cmd[3] != 0 || cmd[4] != 1 || cmd[5] != 1 || cmd[6] != 0x1Au || cmd[8] != 0x1Cu)
+        hle_stop("ControlArchive action %u input 0x%x output 0x%x", unsigned(cmd[3]),
+                 unsigned(cmd[4]), unsigned(cmd[5]));
+      archive_clear_changed();
+      cmd[0] = ipc_header(0x80D, 1, 0);
+      cmd[1] = 0;
+      return;
+    }
+    default:
+      hle_stop("service fs:USER command 0x%08x", unsigned(cmd[0]));
+  }
+}
+
+// A directory session opened by OpenDirectory. KObject::b bit 0 is set once the game has sent
+// Close; KObject::p is its FsDirSnapshot; KObject::c is the read cursor.
+void fs_dir_request(KObject* dir, uint32_t* cmd) {
+  if ((dir->b & 1) != 0) hle_stop("directory command 0x%08x after Close", unsigned(cmd[0]));
+  switch (cmd[0]) {
+    case 0x08010042: {  // Read (3dbrew "FSDir:Read")
+      // Words: 1 Entry Count, 2 descriptor of an (Entry Count * 0x228)-byte write-only buffer,
+      // 3 Entry Output Pointer. The saved FSFile:Read page's buffer descriptor is
+      // (Size << 4) | 0xC, and this title's FSDir:Read wrapper builds the same
+      // (docs/titles/msr.md, section 13). The descriptor holds the byte count in bits 4-31.
+      const uint32_t count = cmd[1];
+      if (count > 0xFFFFFFFFu / 0x228u)
+        hle_stop("FSDir Read entry count 0x%08x: 0x228-byte product overflows", unsigned(count));
+      const uint32_t bytes = count * 0x228u;
+      if (bytes > 0x0FFFFFFFu || cmd[2] != ((bytes << 4) | 0xCu))
+        hle_stop("FSDir Read descriptor 0x%08x for 0x%x bytes", unsigned(cmd[2]),
+                 unsigned(bytes));
+      if (!guest_range_ok(cmd[3], bytes))
+        hle_stop("FSDir Read into 0x%08x, 0x%x bytes: not guest memory", unsigned(cmd[3]),
+                 unsigned(bytes));
+      if (!guest_range_writable(cmd[3], bytes))
+        hle_stop("FSDir Read into 0x%08x, 0x%x bytes: read-only memory", unsigned(cmd[3]),
+                 unsigned(bytes));
+      FsDirSnapshot* snap = static_cast<FsDirSnapshot*>(dir->p);
+      if (snap == nullptr) hle_stop("FSDir Read: directory has no snapshot");
+      if (dir->c > snap->count)
+        hle_stop("FSDir Read: cursor 0x%08x past %u entries", unsigned(dir->c),
+                 unsigned(snap->count));
+      const uint32_t remaining = snap->count - dir->c;
+      const uint32_t actual = count < remaining ? count : remaining;
+      // DirectoryEntry (3dbrew "Filesystem services", DirectoryEntry): 0x0 0x20C UTF-16 Entry
+      // Name, 0x20C 0xA short filename name, 0x216 4 short filename extension, 0x21A 1 Always 1,
+      // 0x21B 1 Reserved, 0x21C 4 Attributes (bit 0 Is Directory, 1 Is Hidden, 2 Is Archive,
+      // 3 Is Read-Only), 0x220 8 Entry Size.
+      // ASSUMPTION: the 8.3 short filename name/extension at +0x20C/+0x216 are zero and
+      // Attributes at +0x21C are zero for regular SaveData files; the page gives the offsets,
+      // bit names and "Always 1" but not which 8.3 names or attribute bits a SaveData file
+      // carries; flips if a saved page or the game shows otherwise.
+      for (uint32_t i = 0; i < actual; ++i) {
+        const FsDirEntry& e = snap->entries[dir->c + i];
+        uint8_t* out =
+            reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(cmd[3])) + size_t(i) * 0x228;
+        memset(out, 0, 0x228);
+        const size_t length = strlen(e.name);
+        for (size_t k = 0; k < length; ++k) {
+          const uint16_t unit = uint16_t(static_cast<unsigned char>(e.name[k]));
+          memcpy(out + 2 * k, &unit, 2);
+        }
+        out[0x21A] = 1;
+        memcpy(out + 0x220, &e.size, sizeof e.size);
+      }
+      dir->c += actual;
+      cmd[0] = ipc_header(0x801, 2, 0);
+      cmd[1] = 0;       // result
+      cmd[2] = actual;  // actual entry count
+      return;
+    }
+    case 0x08020000:  // Close (3dbrew "FSDir:Close")
+      dir->b |= 1;
+      fs_dir_free(static_cast<FsDirSnapshot*>(dir->p));
+      dir->p = nullptr;
+      dir->c = 0;
+      // ASSUMPTION: the FSDir:Close page gives only "Header code" and "Result code", so the
+      // header value follows the existing FS reply pattern; flips if a saved page or the game
+      // shows another.
+      cmd[0] = ipc_header(0x802, 1, 0);
+      cmd[1] = 0;  // result
+      return;
+    default:
+      hle_stop("service fs:USER directory command 0x%08x", unsigned(cmd[0]));
+  }
+}
+
+// A file session opened by OpenFileDirectly (RomFS) or OpenFile (SaveData). KObject::b: bit 0 is
+// set once the game has sent Close (the handle itself goes with CloseHandle), bits 1-3 are the
+// open flags. KObject::c: 0 for a RomFS file, else the host descriptor plus 1. KObject::p: for a
+// save file, its strdup'd "/name".
+void fs_file_request(KObject* file, uint32_t* cmd) {
+  if ((file->b & 1) != 0) hle_stop("file command 0x%08x after Close", unsigned(cmd[0]));
+  const uint32_t flags = file->b >> 1;
+  const bool save = file->c != 0;
+  if ((cmd[0] == 0x080200C2 && (flags & 1) == 0) ||
+      ((cmd[0] == 0x08050080 || cmd[0] == 0x08030102) && (flags & 2) == 0))
+    hle_stop("file command 0x%08x on a file opened with flags 0x%x", unsigned(cmd[0]),
+             unsigned(flags));
+  switch (cmd[0]) {
+    case 0x080200C2: {  // Read (3dbrew "FSFile:Read")
+      // Words 1-2 the u64 file offset, 3 the size, 4 "(Size << 4) | 0xC" (a buffer mapping
+      // the server writes, 3dbrew "IPC", Buffer Mapping Translation), 5 the buffer.
+      const uint64_t offset = cmd[1] | uint64_t(cmd[2]) << 32;
+      const uint32_t size = cmd[3];
+      if (size > 0x0FFFFFFF || cmd[4] != ((size << 4) | 0xC))
+        hle_stop("FSFile Read descriptor 0x%08x for 0x%x bytes", unsigned(cmd[4]), unsigned(size));
+      int fd = g_romfs_fd;
+      uint64_t base = g_romfs_offset;
+      uint64_t total = g_romfs_size;
+      if (save) {
+        fd = int(file->c) - 1;
+        base = 0;
+        struct stat64 st;
+        if (fstat64(fd, &st) != 0)
+          hle_stop("FSFile Read: the save file cannot be read");
+        total = uint64_t(st.st_size);
+      }
+      if (offset > total || size > total - offset)
+        hle_stop("FSFile Read 0x%x bytes at 0x%llx beyond the %s (0x%llx bytes)", unsigned(size),
+                 (unsigned long long)offset, save ? "save file" : "RomFS image",
+                 (unsigned long long)total);
+      if (!guest_range_ok(cmd[5], size))
+        hle_stop("FSFile Read into 0x%08x, 0x%x bytes: not guest memory", unsigned(cmd[5]),
+                 unsigned(size));
+      if (!guest_range_writable(cmd[5], size))
+        hle_stop("FSFile Read into 0x%08x, 0x%x bytes: read-only memory", unsigned(cmd[5]),
+                 unsigned(size));
+      char* to = reinterpret_cast<char*>(static_cast<uintptr_t>(cmd[5]));
+      for (uint32_t done = 0; done < size;) {
+        const ssize_t n = pread64(fd, to + done, size - done,
+                                  off64_t(base + offset + done));
+        if (n <= 0)
+          hle_stop("FSFile Read: the %s gave no data at 0x%llx",
+                   save ? "save file" : "RomFS file", (unsigned long long)(offset + done));
+        done += uint32_t(n);
+      }
+      if (!save) hid_input_romfs_read_seen(offset, size);   // an "@ romfs" anchor of --input-script
+      // Reply (the page, Response): header, result, "Total read data".
+      cmd[0] = ipc_header(0x802, 2, 0);
+      cmd[1] = 0;  // result
+      cmd[2] = size;
+      return;
+    }
+    case 0x08050080: {  // SetSize (3dbrew "FSFile:SetSize")
+      const uint64_t size = uint64_t(cmd[1]) | (uint64_t(cmd[2]) << 32);
+      if (size > kSaveFileMax)
+        hle_stop("FSFile SetSize 0x%llx: above 0x%llx", (unsigned long long)size,
+                 (unsigned long long)kSaveFileMax);
+      const int fd = int(file->c) - 1;
+      if (ftruncate64(fd, off64_t(size)) != 0)
+        hle_stop("FSFile SetSize: the save file cannot be resized");
+      archive_mark_changed();
+      cmd[0] = ipc_header(0x805, 1, 0);
+      cmd[1] = 0;
+      return;
+    }
+    case 0x08030102: {  // Write (3dbrew "FSFile:Write")
+      // Words 1-2 offset, 3 size, 4 write option, 5 "(Size << 4) | 0xA", 6 data pointer.
+      // WriteOption 0x101 sets Flush and Update Time Stamp (3dbrew "Filesystem services",
+      // WriteOption); the reference accepts only that word.
+      const uint64_t offset = uint64_t(cmd[1]) | (uint64_t(cmd[2]) << 32);
+      const uint32_t size = cmd[3];
+      const int fd = int(file->c) - 1;
+      if (size > 0x0FFFFFFF || cmd[5] != ((size << 4) | 0xA))
+        hle_stop("FSFile Write descriptor 0x%08x for 0x%x bytes", unsigned(cmd[5]),
+                 unsigned(size));
+      if (cmd[4] != 0x101u) hle_stop("FSFile Write option 0x%x", unsigned(cmd[4]));
+      struct stat64 st;
+      if (fstat64(fd, &st) != 0)
+        hle_stop("FSFile Write: the save file cannot be read");
+      const uint64_t total = uint64_t(st.st_size);
+      if (offset > total || size > total - offset)
+        hle_stop("FSFile Write 0x%x bytes at 0x%llx beyond the save file (0x%llx bytes)",
+                 unsigned(size), (unsigned long long)offset, (unsigned long long)total);
+      if (!guest_range_ok(cmd[6], size))
+        hle_stop("FSFile Write from 0x%08x, 0x%x bytes: not guest memory", unsigned(cmd[6]),
+                 unsigned(size));
+      const char* from = reinterpret_cast<const char*>(static_cast<uintptr_t>(cmd[6]));
+      for (uint32_t done = 0; done < size;) {
+        const ssize_t n = pwrite64(fd, from + done, size - done, off64_t(offset + done));
+        if (n <= 0)
+          hle_stop("FSFile Write: the save file took no data at 0x%llx",
+                   (unsigned long long)(offset + done));
+        done += uint32_t(n);
+      }
+      archive_mark_changed();
+      cmd[0] = ipc_header(0x803, 2, 0);
+      cmd[1] = 0;
+      cmd[2] = size;
+      return;
+    }
+    case 0x08080000:  // Close (3dbrew "FSFile:Close"): header and result
+      file->b |= 1;
+      if (save) {
+        close(int(file->c) - 1);
+        file->c = 0;
+      }
+      free(file->p);
+      file->p = nullptr;
+      cmd[0] = ipc_header(0x808, 1, 0);
+      cmd[1] = 0;  // result
+      return;
+    default:
+      hle_stop("service fs:USER file command 0x%08x", unsigned(cmd[0]));
+  }
+}

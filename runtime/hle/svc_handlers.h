@@ -31,15 +31,18 @@ void svc_get_process_info(GuestCpu* cpu);       // 0x2B, svc_reslimit.cpp
 void svc_connect_to_port(GuestCpu* cpu);        // 0x2D, svc_ipc.cpp
 void svc_send_sync_request(GuestCpu* cpu);      // 0x32, svc_ipc.cpp
 void svc_get_process_id(GuestCpu* cpu);         // 0x35, svc_reslimit.cpp
+void svc_get_thread_id(GuestCpu* cpu);          // 0x37, svc_reslimit.cpp
 void svc_get_resource_limit(GuestCpu* cpu);     // 0x38, svc_reslimit.cpp
 void svc_get_resource_limit_current_values(GuestCpu* cpu);  // 0x3A, svc_reslimit.cpp
 void svc_create_thread(GuestCpu* cpu);          // 0x08, threads.cpp
 void svc_exit_thread(GuestCpu* cpu);            // 0x09, threads.cpp
 void svc_sleep_thread(GuestCpu* cpu);           // 0x0A, threads.cpp
+void svc_create_mutex(GuestCpu* cpu);           // 0x13, svc_sync.cpp
 void svc_release_mutex(GuestCpu* cpu);          // 0x14, svc_sync.cpp
 void svc_create_event(GuestCpu* cpu);           // 0x17, svc_sync.cpp
 void svc_signal_event(GuestCpu* cpu);           // 0x18, svc_sync.cpp
 void svc_clear_event(GuestCpu* cpu);            // 0x19, svc_sync.cpp
+void svc_wait_synchronization1(GuestCpu* cpu);  // 0x24, svc_sync.cpp
 void svc_wait_synchronization_n(GuestCpu* cpu);  // 0x25, svc_sync.cpp
 
 #endif  // RUNTIME_HLE_SVC_HANDLERS_H

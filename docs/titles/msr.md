@@ -77,7 +77,9 @@ The value is a constant loaded before the write.
 ## 4. ExHeader (`read`)
 
 The ACI begins at `0x200`; its ARM11 local system capabilities hold Flag1 at
-`+0xC`, Flag2 at `+0xD` and Flag0 at `+0xE` (3dbrew "NCCH/Extended Header").
+`+0xC`, Flag2 at `+0xD`, Flag0 at `+0xE` and the resource limit descriptors at
+`+0x10`, whose first byte controls the maximum CpuTime (3dbrew "NCCH/Extended
+Header").
 
 | field | offset | value |
 | --- | --- | --- |
@@ -87,6 +89,7 @@ The ACI begins at `0x200`; its ARM11 local system capabilities hold Flag1 at
 | ideal processor | `0x20E` bits 0-1 | 0 |
 | affinity mask | `0x20E` bits 2-3 | 1 |
 | Old3DS system mode | `0x20E` bits 4-7 | 0 |
+| maximum CpuTime | `0x210` | `0x9E`: 30 in bits 0-6, and bit 7, which no saved page explains |
 | `.code` compressed | `0x0D` bit 0 | yes |
 | kernel release version | a word of the 28 at `0x370`, bits 0-15 | `0x0234` (2.52) |
 
@@ -210,7 +213,8 @@ Read this before importing or reviewing such code.
 | FPSCR | `0x03000000` | section 3 |
 | VRAM permission | not measured; assumed read-only in `runtime/hle/ipc_gsp.cpp` | no ExHeader dump in this tree; 3dbrew "Memory layout" gives only `0x1F000000`, `0x600000` and "access to this is specified by the exheader" |
 | kernel calls the reference leaves out and this title has | `QueryMemory`, `CreateMutex`, `CreateMemoryBlock`, `UnmapMemoryBlock`, `WaitSynchronization1`, `GetProcessInfo`, `GetThreadId`, `Break` | section 1, against `svc_list.inc` at Okarina-RGDS `6fb560d253cab814765f3bec71058ef5c8ed8950` |
-
+| syscore CPU time | the game asks for 30 %; a higher value is not known to be allowed | section 4, maximum CpuTime |
+| HID shared memory | size `0x2B0`, mapped as one `0x1000` page with permission 1; sections at `+0xA8`, `+0x108`, `+0x158`, `+0x238` | section 12; 3dbrew "HID Shared Memory" (in `docs/reference/SOURCES.md`) gives the layout for System-version v4.4 - 9.0.0-20, and this title's image uses the same size and offsets |
 | region | EUR, 2 | section 9 |
 | languages | `en` 1, `fr` 2, `de` 3, `it` 4, `es` 5, `nl` 8 | section 9 |
 
@@ -236,3 +240,67 @@ Values"). The language values are those of 3dbrew "Config Savegame",
 EN 1, FR 2, DE 3, IT 4, ES 5 and NL 8 have a text file of their own. PT 9 has a
 case of its own, but it ends at the English file. RU 10 and every other value
 take the English file too.
+
+## 10. Kernel call sites for WaitSynchronization1 and GetThreadId (`read`)
+
+Read from `build/import/code.elf` at the addresses below.
+
+- WaitSynchronization1 (svc 0x24): the wrapper at `0x002fd720` is `svc #0x24; bx lr`.
+  It is called from `lr` `0x00100409` with `r0` = the handle and `r2-r3` = timeout `-1`
+  (`0xFFFFFFFFFFFFFFFF`). This agrees with 3dbrew "Kernel ABI" row 0x24 (`r0`
+  handle, `r2-r3` s64 timeout, `r0` result); the game reads only `r0`.
+- GetThreadId (svc 0x37): the wrapper `0x0017e338`-`0x0017e34c` saves `r0` on the stack,
+  issues `svc #0x37` with `r1` = the thread handle, then stores the returned `r1` into the
+  saved `r0` and returns `r0`. It is called from `0x00137c6c`, and the caller stores the
+  value at `[r4, #0x24]`. The register contract is therefore `r1` in = handle, `r0` out =
+  result, `r1` out = thread ID. The saved 3dbrew "SVC" page lists
+  `GetThreadId(u32* threadId, Handle thread)`; its "Kernel ABI" page has no 0x37 register
+  row.
+
+## 11. Kernel call site for CreateMutex (`read`)
+
+Read from `build/import/code.elf` at the addresses below.
+
+- CreateMutex (svc 0x13): the wrapper `0x0021f914`-`0x0021f928` saves `r0` on the stack,
+  issues `svc #0x13` at `0x0021f918`, then stores the returned `r1` into the saved `r0` and
+  returns `r0`. Its caller passes `r0` = a stack output word (`0x00425f4c` moves `sp` into
+  `r0`) and `r1 = 0` (`0x00425f2c` sets `r1` to 0); the call is at `0x00425f50`, returning to
+  `0x00425f54`. The register contract is therefore `r1` in = initially locked,
+  `r0` out = result, `r1` out = mutex handle; `r0` is the caller's output pointer, not a
+  handle to write. The saved 3dbrew "SVC" page lists
+  `CreateMutex(Handle* mutex, bool initialLocked)`; its "Kernel ABI" page has no 0x13
+  register row.
+
+## 12. HID shared memory (`read`)
+
+Read from `build/import/code.elf` at the addresses below.
+
+- The game's GetIPCHandles wrapper at `0x0014eab0` writes command `0x000A0000`
+  (`0x0014ead0`) and sends it with `SendSyncRequest` (`0x0014eae0`).
+- Its caller at `0x00137f34` calls it at `0x00137fc8`. After success it calls the
+  helper at `0x001c90c8` (`0x00137fd8`-`0x00137fe4`) with the block handle, size
+  `0x2B0` and permission 1. The helper rounds the size up to `0x1000`
+  (`0x001c90c8`-`0x001c90e0`), allocates the mapping address for that rounded size
+  through `0x001adc50` at `0x001c9128`, and issues `MapMemoryBlock` (`svc 0x1f`) at
+  `0x001c9150` with the block handle, that returned address, permission 1 and
+  DONTCARE `0x10000000`.
+- The caller then loads the mapped block base (`0x00137fe8`) and stores pointers
+  to block `+0xA8`, `+0x108`, `+0x158` and `+0x238` (`0x00137fe8`-`0x0013800c`).
+
+The `0x2B0` size and these offsets match 3dbrew "HID Shared Memory"
+(`docs/reference/SOURCES.md`), whose size and offsets are noted for System-version
+v4.4 - 9.0.0-20; this title's image shows the same layout.
+
+## 13. Directory commands (`read`)
+
+Read from `build/import/code.elf` at the addresses below.
+
+- FS:OpenDirectory: the wrapper at `0x00423a2c` writes header literal `0x080b0102`
+  (`0x00423a8c`) and sends it with `SendSyncRequest` (`0x00423a70`); the caller
+  `0x00423268` calls it at `0x004232b8`.
+- FSDir:Read: the wrapper at `0x00423df0` writes header literal `0x08010042`
+  (`0x00423e40`) and sends it with `SendSyncRequest` (`0x00423e24`). It computes
+  word 2 as `((Entry Count * 0x228) << 4) | 0xC`: `0x00423e14` multiplies r3 by
+  `0x228` and `0x00423e18` combines it shifted left by 4 with `0xC`.
+- FSDir:Close: the wrapper at `0x00423e44` writes header literal `0x08020000`
+  (`0x00423e6c`) and sends it with `SendSyncRequest` (`0x00423e58`).

@@ -64,6 +64,33 @@ void svc_send_sync_request(GuestCpu* cpu) {
     case kServiceSrv:
       srv_request(cmd);
       break;
+    case kServiceAptU:
+      apt_request(cmd);
+      break;
+    case kServiceFsUser:
+      fs_request(cmd);
+      break;
+    case kServiceGsp:
+      gsp_request(cmd);
+      break;
+    case kServiceDsp:
+      dsp_request(cmd);
+      break;
+    case kServiceCfg:
+      cfg_request(cmd);
+      break;
+    case kServiceHid:
+      hid_request(cmd);
+      break;
+    case kServiceNdm:
+      ndm_request(cmd);
+      break;
+    case kServiceFsFile:
+      fs_file_request(s, cmd);
+      break;
+    case kServiceFsDir:
+      fs_dir_request(s, cmd);
+      break;
     default:
       hle_stop("service %s command 0x%08x", service_name(s->a), unsigned(cmd[0]));
   }

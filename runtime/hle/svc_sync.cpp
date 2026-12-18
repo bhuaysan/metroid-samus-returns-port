@@ -1,7 +1,7 @@
-// svc 0x14 ReleaseMutex, 0x17 CreateEvent, 0x18 SignalEvent, 0x19 ClearEvent and 0x25
-// WaitSynchronizationN. Signatures: 3dbrew "SVC" (https://www.3dbrew.org/wiki/SVC); what waiting
-// on each object kind means: 3dbrew "Multi-threading"
-// (https://www.3dbrew.org/wiki/Multi-threading), Synchronization.
+// svc 0x13 CreateMutex, 0x14 ReleaseMutex, 0x17 CreateEvent, 0x18 SignalEvent, 0x19
+// ClearEvent, 0x24 WaitSynchronization1 and 0x25 WaitSynchronizationN. Signatures: 3dbrew
+// "SVC" (https://www.3dbrew.org/wiki/SVC); what waiting on each object kind means: 3dbrew
+// "Multi-threading" (https://www.3dbrew.org/wiki/Multi-threading), Synchronization.
 #include <string.h>
 
 #include "handles.h"
@@ -10,6 +10,25 @@
 
 namespace {
 constexpr uint32_t kMaxWait = kMaxWaitObjects;   // threads.h: our limit, not the kernel's; more stops
+}
+
+// svc 0x13 CreateMutex. In: r1 initially locked flag. Out: r0 result, r1 mutex handle.
+// The 3dbrew "SVC" page lists CreateMutex(Handle* mutex, bool initialLocked), but the saved
+// Kernel ABI page has no 0x13 register row. The game's only site saves r0, passes a stack output
+// word in r0 and 0 in r1, issues svc 0x13, and stores the returned r1 into the saved r0
+// (docs/titles/msr.md, section 11). So r0 is the result, not a handle to write through, r1 is
+// initially locked in and the mutex handle out, and no guest memory is written.
+// Only an initially unlocked mutex is implemented: no saved page gives the semantics of an
+// initially locked one, and the game's only site sends 0, so any other value stops by name.
+void svc_create_mutex(GuestCpu* cpu) {
+  const uint32_t initial_locked = cpu->r[1];
+  if (initial_locked != 0)
+    hle_stop("CreateMutex initially locked 0x%08x", unsigned(initial_locked));
+  KObject* m = object_new(ObjKind::mutex);
+  m->b = 0;           // lock count: unlocked
+  m->p = nullptr;     // no owner
+  cpu->r[1] = handle_open(m);
+  cpu->r[0] = kResultSuccess;
 }
 
 // svc 0x14 ReleaseMutex. In: r0 mutex handle. Out: r0 result. Signature: Result ReleaseMutex(Handle
@@ -63,6 +82,33 @@ void svc_clear_event(GuestCpu* cpu) {
   }
   e->b = 0;
   cpu->r[0] = kResultSuccess;
+}
+
+// svc 0x24 WaitSynchronization1. In: r0 handle, r2-r3 s64 timeout nanoseconds. Out: r0 result.
+// The registers are the 3dbrew "Kernel ABI" row 0x24 (https://www.3dbrew.org/wiki/Kernel_ABI);
+// the game's wrapper and caller are in docs/titles/msr.md section 10. The waitable kinds and
+// timeout semantics are WaitSynchronizationN's, below: events, threads, semaphores and mutexes,
+// the current-thread alias, -1 waits for ever, 0 and above time out on the virtual clock with
+// 0x09401BFE, below -1 stops, and the current-process alias or another object kind stops.
+void svc_wait_synchronization1(GuestCpu* cpu) {
+  const int64_t timeout = int64_t((uint64_t(cpu->r[3]) << 32) | cpu->r[2]);
+  if (timeout < -1) hle_stop("WaitSynchronization1 with a timeout of %lld ns", (long long)timeout);
+  const uint32_t handle = cpu->r[0];
+  if (handle == kHandleCurrentProcess)
+    hle_stop("WaitSynchronization1 on the current process");
+  KObject* object = handle == kHandleCurrentThread ? thread_current() : handle_get_any(handle);
+  if (object == nullptr) {
+    cpu->r[0] = kResultInvalidHandle;
+    return;
+  }
+  if (object->kind != ObjKind::event && object->kind != ObjKind::thread &&
+      object->kind != ObjKind::semaphore && object->kind != ObjKind::mutex)
+    hle_stop("WaitSynchronization1 on a %s", object_kind_name(object->kind));
+  // threads_wait_any writes WaitSynchronizationN's r1 handle index; WaitSynchronization1's
+  // Kernel ABI row has no r1 output and the game site reads only r0, so keep the caller's r1.
+  const uint32_t caller_r1 = cpu->r[1];
+  threads_wait_any(&object, 1, timeout);
+  cpu->r[1] = caller_r1;
 }
 
 // svc 0x25 WaitSynchronizationN. In: r0 timeout ns low, r1 pointer to the handles, r2 count,

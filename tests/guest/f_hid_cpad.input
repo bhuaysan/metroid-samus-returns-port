@@ -1,0 +1,9 @@
+# The circle pad tests/guest/f_hid_cpad.c is given: from frame 2 up at the page's top value,
+# from 3 right and A, from 4 down-left just past the direction threshold, from 5 just inside it,
+# from 6 the page's bottom/left values with B, from 8 centred again.
+2 none CPAD 0 156
+3 A CPAD 100 0
+4 none CPAD -41 -41
+5 none CPAD 40 -40
+6 B CPAD -156 -156
+8 none
