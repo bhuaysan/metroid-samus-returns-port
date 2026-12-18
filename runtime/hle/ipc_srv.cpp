@@ -36,6 +36,7 @@ constexpr ServiceEntry kServices[] = {
     {"cfg:u", 5, kServiceCfg},
     {"hid:USER", 8, kServiceHid},
     {"ndm:u", 5, kServiceNdm},
+    {"y2r:u", 5, kServiceY2r},
     {nullptr, 0, kServiceSrv},
 };
 
