@@ -63,11 +63,11 @@ bool dsp_started();
 // makes. Called by main() before the game starts; false, with *why the reason, if the file cannot
 // be created. Without it nothing is written; the mixer runs the same either way; ipc_dsp.cpp.
 bool dsp_audio_out_set(const char* path, const char** why);
-// With --input-script, once the game has mapped HID's shared memory: at the idle of VBlank pair
-// `frame` (from 1), write one PAD entry with the buttons the script holds then, stamped with the
-// virtual clock's `ticks`; put the events to signal into events[] and return their count. Without
-// the script but with --boundary: the same, with the app's latest buttons, and one touch-screen
-// entry with its latest touch. Else return 0 and write nothing; ipc_hid.cpp.
+// At the idle of VBlank pair `frame` (from 1), called by threads.cpp with the scheduler's lock
+// held: put the events to signal into events[] and return their count; ipc_hid.cpp. With no
+// mapped shared block it writes nothing and returns 0. Without an input source it writes no PAD
+// or touch section; with the accelerometer or gyroscope enabled it writes that sensor's zero
+// update at the virtual clock's `ticks` and returns its event, accelerometer then gyroscope.
 // Up to kHidFrameEvents events are returned in one frame; one more stops by name, never overruns.
 constexpr uint32_t kHidFrameEvents = 5;
 uint32_t hid_input_frame(uint32_t frame, uint64_t ticks, KObject** events);
