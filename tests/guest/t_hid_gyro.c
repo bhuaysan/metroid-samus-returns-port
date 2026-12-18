@@ -1,9 +1,11 @@
 #include "hid_test.h"
 
-// GetGyroscopeLowCalibrateParam: result 0, words 2-6 the nine s16 of the page, per axis zero
-// point 0, unit points +468 and -468, then a zero halfword (3dbrew
-// "HID:GetGyroscopeLowCalibrateParam"). GetGyroscopeLowRawToDpsCoefficient: result 0, word 2 the
-// float 1.0 (bits 0x3F800000; 3dbrew "HID:GetGyroscopeLowRawToDpsCoefficient"). Nothing beyond.
+// GetGyroscopeLowCalibrateParam: result 0, words 2-6 the nine s16 in x, z, y order from 3dbrew
+// "HID:GetGyroscopeLowCalibrateParam". The checked values (zero point 0, unit points +468 and
+// -468 per axis) and the zero padding halfword are chosen assumptions, not page facts; see the
+// ASSUMPTION in runtime/hle/ipc_hid.cpp. GetGyroscopeLowRawToDpsCoefficient: result 0, word 2 a
+// 32-bit float (3dbrew "HID:GetGyroscopeLowRawToDpsCoefficient"); the checked 1.0f bits
+// 0x3F800000 are an assumption, see runtime/hle/ipc_hid.cpp. Nothing beyond.
 void test_main(void) {
   const uint32_t hid = hid_session();
   uint32_t* cmd = t_cmd();
