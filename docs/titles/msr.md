@@ -214,6 +214,7 @@ Read this before importing or reviewing such code.
 | VRAM permission | not measured; assumed read-only in `runtime/hle/ipc_gsp.cpp` | no ExHeader dump in this tree; 3dbrew "Memory layout" gives only `0x1F000000`, `0x600000` and "access to this is specified by the exheader" |
 | kernel calls the reference leaves out and this title has | `QueryMemory`, `CreateMutex`, `CreateMemoryBlock`, `UnmapMemoryBlock`, `WaitSynchronization1`, `GetProcessInfo`, `GetThreadId`, `Break` | section 1, against `svc_list.inc` at Okarina-RGDS `6fb560d253cab814765f3bec71058ef5c8ed8950` |
 | syscore CPU time | the game asks for 30 %; a higher value is not known to be allowed | section 4, maximum CpuTime |
+| HID shared memory | size `0x2B0`, mapped as one `0x1000` page with permission 1; sections at `+0xA8`, `+0x108`, `+0x158`, `+0x238` | section 12; 3dbrew "HID Shared Memory" (in `docs/reference/SOURCES.md`) gives the layout for System-version v4.4 - 9.0.0-20, and this title's image uses the same size and offsets |
 | region | EUR, 2 | section 9 |
 | languages | `en` 1, `fr` 2, `de` 3, `it` 4, `es` 5, `nl` 8 | section 9 |
 
@@ -269,3 +270,21 @@ Read from `build/import/code.elf` at the addresses below.
   handle to write. The saved 3dbrew "SVC" page lists
   `CreateMutex(Handle* mutex, bool initialLocked)`; its "Kernel ABI" page has no 0x13
   register row.
+
+## 12. HID shared memory (`read`)
+
+Read from `build/import/code.elf` at the addresses below.
+
+- The game's GetIPCHandles wrapper at `0x0014eab0` writes command `0x000A0000`
+  (`0x0014ead0`) and sends it with `SendSyncRequest` (`0x0014eae0`).
+- Its caller at `0x00137f34` calls it at `0x00137fc8`. After success it calls the
+  helper at `0x001c90c8` (`0x00137fd8`-`0x00137fe4`) with the block handle, size
+  `0x2B0` and permission 1. The helper rounds the size up to `0x1000`
+  (`0x001c90c8`-`0x001c90e0`) and issues `MapMemoryBlock` (`svc 0x1f`) at
+  `0x001c9150` with the block handle, the rounded size and permission 1.
+- The caller then loads the mapped block base (`0x00137fe8`) and stores pointers
+  to block `+0xA8`, `+0x108`, `+0x158` and `+0x238` (`0x00137fe8`-`0x0013800c`).
+
+The `0x2B0` size and these offsets match 3dbrew "HID Shared Memory"
+(`docs/reference/SOURCES.md`), whose size and offsets are noted for System-version
+v4.4 - 9.0.0-20; this title's image shows the same layout.
