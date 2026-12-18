@@ -1470,11 +1470,51 @@ EOF
     else
       echo "FAIL: the audio ring without a consumer (exit $ncrc):"; grep -a '^t_audio\|^guest: \|^dsp:' "$LV/au-nc.txt" | tail -n 5; fail=1
     fi
+    # The guest's three audio-ring end paths in capture_boundary_audio. With a consumer that
+    # reads nothing and a high-water mark of 1, the guest writes its first audio frame and waits
+    # at the next inside its audio frame. Asking it to stop ends it with exit 5 and its line.
+    rm -f "$LV/au-stop.bin" "$LV/au-stop.raw"
+    set +e
+    timeout -s KILL 120 "$BUILD/boundary/t_audio" live "$LV/au-stop.bin" "$LV/au-stop.raw" --stop-at-wait 0 --high-water 1 --wait-ms 2000 -- sh tools/run-guest.sh "$FIX/guest/f_dsp_frame_count.elf" 60 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$(save_dir f_dsp_frame_count au-stop)" --frames 100 --boundary "$LV/au-stop.bin" >"$LV/au-stop.txt" 2>&1; stprc=$?
+    set -e
+    if [ "$stprc" -eq 0 ] && grep -aqx 't_audio: command exit 5' "$LV/au-stop.txt" &&
+       grep -aqx 'guest: END the app asked to stop after 0 frames' "$LV/au-stop.txt" &&
+       grep -aq '^t_audio: 0 frames, 0 audio frames, timeouts guest 0 audio 0, dropped 0$' "$LV/au-stop.txt"; then
+      echo "ok:   the app's stop request while the guest waits at the audio ring ends it with exit 5"
+    else
+      echo "FAIL: the app's stop at the audio ring (exit $stprc):"; grep -a '^t_audio\|^guest: END\|^guest: STOP' "$LV/au-stop.txt" | tail -n 4; fail=1
+    fi
+    # The app dies while the guest waits at the ring: it exits at once, releasing its lock, and
+    # the guest's wait times out, counts one audio timeout and ends with exit 6 and its line.
+    rm -f "$LV/au-gone.bin" "$LV/au-gone.raw" "$LV/au-gone.rc"
+    set +e
+    timeout -s KILL 120 "$BUILD/boundary/t_audio" live "$LV/au-gone.bin" "$LV/au-gone.raw" --gone-at-wait 0 --high-water 1 --wait-ms 1000 -- sh -c 'sh tools/run-guest.sh "$@"; echo $? >"$0"' "$LV/au-gone.rc" "$FIX/guest/f_dsp_frame_count.elf" 60 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$(save_dir f_dsp_frame_count au-gone)" --frames 100 --boundary "$LV/au-gone.bin" >"$LV/au-gone.txt" 2>&1; gonerc=$?
+    i=0; while [ ! -s "$LV/au-gone.rc" ] && [ "$i" -lt 150 ]; do sleep 0.2; i=$((i + 1)); done
+    set -e
+    if [ "$gonerc" -eq 0 ] && [ "$(cat "$LV/au-gone.rc" 2>/dev/null)" = 6 ] &&
+       grep -aqx 't_audio: dying at the audio ring wait' "$LV/au-gone.txt" &&
+       grep -aqx 'guest: END the app is gone after 0 frames' "$LV/au-gone.txt"; then
+      echo "ok:   a guest whose app died while waiting at the audio ring ends with exit 6"
+    else
+      echo "FAIL: the app's death at the audio ring (t_audio exit $gonerc, guest exit $(cat "$LV/au-gone.rc" 2>/dev/null)):"; grep -a '^t_audio\|^guest: END\|^guest: STOP' "$LV/au-gone.txt" | tail -n 4; fail=1
+    fi
+    # A ring index ahead of audio_written stops the guest by name (exit 3).
+    rm -f "$LV/au-bad.bin" "$LV/au-bad.raw"
+    set +e
+    timeout -s KILL 120 "$BUILD/boundary/t_audio" live "$LV/au-bad.bin" "$LV/au-bad.raw" --bad-read 1 -- sh tools/run-guest.sh "$FIX/guest/f_dsp_frame_count.elf" 60 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$(save_dir f_dsp_frame_count au-bad)" --frames 100 --boundary "$LV/au-bad.bin" >"$LV/au-bad.txt" 2>&1; badrc=$?
+    set -e
+    if [ "$badrc" -eq 0 ] && grep -aqx 't_audio: command exit 3' "$LV/au-bad.txt" &&
+       grep -aqx 'guest: STOP boundary: audio_read 1 is not within the ring behind audio_written 0' "$LV/au-bad.txt"; then
+      echo "ok:   an audio_read ahead of audio_written stops the guest at the audio ring with exit 3"
+    else
+      echo "FAIL: the broken audio ring index (exit $badrc):"; grep -a '^t_audio\|^guest: END\|^guest: STOP' "$LV/au-bad.txt" | tail -n 4; fail=1
+    fi
     # --measure's dsp time with the audio ring in use. The same program, capture and block size
     # run twice: without a consumer (live-noconsumer: no ring wait) and under t_audio live with
     # a consumer that reads one frame every 1000 us, so the guest waits at the ring's high-water
-    # mark on every audio frame (the measured wait is about 3.4 ms per game frame, 40 times the
-    # DSP work). The ring wait is the wait stage, excluded from the game's figure and from dsp:
+    # mark on every audio frame (the MEASURE lines show about 3.4 ms of wait per game frame
+    # against 0.08 ms of dsp in this run). The ring wait is the wait stage, excluded from the
+    # game's figure and from dsp:
     # the paced dsp stays at the baseline and inside the game's figure, while a ring wait left
     # in dsp would exceed both, and omitting the wait stage would leave wait near the baseline's
     # zero. Every paced line: 0 < dsp <= game and wait > 1 ms per frame; the paced dsp median

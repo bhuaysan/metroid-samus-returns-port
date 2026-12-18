@@ -29,7 +29,11 @@
 //     boundary file's wait timeout in ms (default 2000), --high-water <n> the guest's unread
 //     limit (default 8), --read-max <n> frames the audio thread reads at once (1-8, default 8)
 //     and --read-pause-us <n> its sleep after each read (default 0: it reads as fast as the
-//     guest writes).
+//     guest writes). For the guest's end paths: --stop-at-wait <n> stops reading after n frames,
+//     waits until the guest is at the high-water mark and asks it to stop; --gone-at-wait <n>
+//     does the same but exits at once, releasing the app's lock as its death does (the command
+//     then runs on without the app, so the caller waits for the guest's exit itself); and
+//     --bad-read <n> sets audio_read <n> before the command starts and reads nothing.
 #include "boundary.h"
 
 #include <pthread.h>
@@ -365,6 +369,10 @@ uint32_t g_audio_frames = 0;
 bool g_audio_bad = false;
 uint32_t g_audio_read_max = 8;
 uint32_t g_audio_pause_us = 0;
+enum class LiveAction { kNone, kStop, kGone };
+LiveAction g_live_action = LiveAction::kNone;
+uint32_t g_live_action_after = 0;
+int64_t g_bad_read = -1;
 
 bool parse_u32(const char* text, uint32_t* out) {
   if (text == nullptr || *text < '0' || *text > '9') return false;
@@ -380,6 +388,25 @@ void* audio_thread(void*) {
   for (;;) {
     // Loaded before the read: a guest that ended before it has written all it will write.
     const bool end = __atomic_load_n(&g_live_end, __ATOMIC_ACQUIRE);
+    if (g_live_action != LiveAction::kNone && g_audio_frames >= g_live_action_after) {
+      // Stop reading and wait until the guest has filled the ring and is waiting on it.
+      Control& c = *g_live.control;
+      const uint64_t t0 = now_us();
+      while (!__atomic_load_n(&g_live_end, __ATOMIC_ACQUIRE) &&
+             load(c.audio_written) - load(c.audio_read) < c.audio_high_water &&
+             now_us() - t0 < 10000000)
+        sleep_us(1000);
+      if (__atomic_load_n(&g_live_end, __ATOMIC_ACQUIRE)) return nullptr;
+      sleep_us(50000);   // the guest's next audio frame has entered its wait by now
+      if (__atomic_load_n(&g_live_end, __ATOMIC_ACQUIRE)) return nullptr;
+      if (g_live_action == LiveAction::kStop) {
+        request_stop(g_live);
+        return nullptr;
+      }
+      // The app dies at once: the process's descriptors and mappings go, releasing its lock.
+      printf("t_audio: dying at the audio ring wait\n");
+      _exit(0);
+    }
     bool bad;
     const uint32_t n = read_audio(g_live, buf, g_audio_read_max, &bad);
     if (bad) g_audio_bad = true;
@@ -399,6 +426,9 @@ int live(int argc, char** argv, bool consumer) {
   uint32_t wait_ms = 2000, high_water = kAudioHighWater;
   g_audio_read_max = 8;
   g_audio_pause_us = 0;
+  g_live_action = LiveAction::kNone;
+  g_live_action_after = 0;
+  g_bad_read = -1;
   int at = 4;
   while (at < argc && strcmp(argv[at], "--") != 0) {
     uint32_t v = 0;
@@ -414,6 +444,18 @@ int live(int argc, char** argv, bool consumer) {
     } else if (strcmp(argv[at], "--read-pause-us") == 0 && at + 1 < argc &&
                parse_u32(argv[at + 1], &v)) {
       g_audio_pause_us = v, at += 2;
+    } else if (strcmp(argv[at], "--stop-at-wait") == 0 && at + 1 < argc &&
+               g_live_action == LiveAction::kNone && g_bad_read < 0 &&
+               parse_u32(argv[at + 1], &v)) {
+      g_live_action = LiveAction::kStop, g_live_action_after = v, at += 2;
+    } else if (strcmp(argv[at], "--gone-at-wait") == 0 && at + 1 < argc &&
+               g_live_action == LiveAction::kNone && g_bad_read < 0 &&
+               parse_u32(argv[at + 1], &v)) {
+      g_live_action = LiveAction::kGone, g_live_action_after = v, at += 2;
+    } else if (strcmp(argv[at], "--bad-read") == 0 && at + 1 < argc &&
+               g_live_action == LiveAction::kNone && g_bad_read < 0 &&
+               parse_u32(argv[at + 1], &v)) {
+      g_bad_read = int64_t(v), at += 2;
     } else {
       printf("usage: t_audio live|live-noconsumer <file> <out.raw> [options] -- <command...>\n");
       return 1;
@@ -430,8 +472,10 @@ int live(int argc, char** argv, bool consumer) {
   }
   g_raw = fopen(argv[3], "wb");
   if (g_raw == nullptr) return 1;
+  if (g_bad_read >= 0) store(g_live.control->audio_read, uint32_t(g_bad_read));
   pthread_t t;
-  if (pthread_create(&t, nullptr, audio_thread, nullptr) != 0) return 1;
+  const bool read_thread = g_bad_read < 0;
+  if (read_thread && pthread_create(&t, nullptr, audio_thread, nullptr) != 0) return 1;
   const pid_t child = fork();
   if (child == 0) {
     execvp(argv[at + 1], argv + at + 1);
@@ -462,7 +506,7 @@ int live(int argc, char** argv, bool consumer) {
     while (waitpid(child, &status, 0) < 0) {
     }
   __atomic_store_n(&g_live_end, true, __ATOMIC_RELEASE);
-  pthread_join(t, nullptr);
+  if (read_thread) pthread_join(t, nullptr);
   fclose(g_raw);
   const Control& c = *g_live.control;
   printf("t_audio: %u frames, %u audio frames, timeouts guest %u audio %u, dropped %u%s\n", k,
