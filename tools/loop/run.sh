@@ -644,7 +644,7 @@ covering() {
 }
 
 # plan: one planner session; the driver creates what plan-check.py accepts. Sets `planned`, the
-# number of new tickets.
+# number of new tickets, and `proposed`, 1 when the planner wrote any.
 plan() {
   start_run plan
   mkdir -p "$run/in" "$TREES/$id"
@@ -678,6 +678,8 @@ plan() {
   python3 -I "$TEXTS/plan-check.py" "$out/tickets" "$RUNS/tickets.json" >"$run/accepted.jsonl" 2>"$run/refused.log" ||
     die "plan-check.py failed, see $run/refused.log"
   while IFS= read -r refusal; do say "$refusal"; done <"$run/refused.log"
+  proposed=0
+  if [ -s "$run/accepted.jsonl" ] || [ -s "$run/refused.log" ]; then proposed=1; fi
 
   # made.tsv: <proposal> <ticket>. A ticket's text names another proposal by its number on GitHub,
   # or by its title when that one does not exist yet; "proposal 2" would mean nothing there.
@@ -799,9 +801,24 @@ while :; do
       goal_reached || die "the game ran to its end, but the goal is $goal_line: PLAY_FRAMES=$PLAY_FRAMES does not fit it" ;;
     esac
     all_tickets
-    if [ -n "$mile" ] && complete; then finish; break; fi
     # One plan per state of main and line: the same question gives no better answer.
     asked="$(git rev-parse "refs/remotes/$BASE") $stop"
+    if [ -n "$mile" ] && complete; then
+      # A goal of tickets is reached when the planner, asked on this state of the branch with
+      # every ticket closed, finds nothing more the milestone asks for: it writes at most three
+      # tickets at a time, and milestone 4 ended after its first three with two rows left.
+      if [ -n "$goal_line" ] || [ "$(cat "$RUNS/asked.txt" 2>/dev/null)" = "$asked closed" ]; then finish; break; fi
+      say "planning: every ticket is closed; does the milestone ask for more"
+      plan
+      if [ "$planned" -eq 0 ] && [ "$proposed" -gt 0 ]; then
+        # Not noted in asked.txt: the next start asks again.
+        ended="every ticket is closed, and the planner's tickets were not created: $run"; say "$ended"; break
+      fi
+      if [ "$planned" -eq 0 ]; then printf '%s\n' "$asked closed" >"$RUNS/asked.txt"; finish; break; fi
+      MILE=$mile sh "$ROOT/tools/loop/release.sh" || die "release.sh failed"
+      all_tickets
+      ticket=$(next_ticket)
+    fi
     by=""
     [ -z "$stop" ] || by=$(covering)
     if [ -n "$mile" ]; then waiting=$(mile_tickets 'any(.labels[]; .name == "needs-human" or .name == "blocked")' | wc -l)

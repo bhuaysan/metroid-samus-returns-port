@@ -711,7 +711,10 @@ echo "$n" >"work-$n.txt"; [ "$n" != 19 ] || echo "guest: STOP GetServiceHandle '
 git add .; git commit -q -m "Work on $n"
 echo pr >"$OUT/outcome"; echo "Title $n" >"$OUT/title"; echo "Change, evidence, risk" >"$OUT/body.md"
 S
-{ echo 'cp "$IN/milestone.md" "$FAKE_LOG/in-milestone"'; proposal 1 "Add the missing kernel call" ""; } >"$MS/plan"
+# A milestone whose goal is its tickets is asked whether it is done: here it is.
+{ echo 'cp "$IN/milestone.md" "$FAKE_LOG/in-milestone"'
+  echo 'if grep -q "^Goal: tickets" "$IN/milestone.md"; then echo "Nothing is left." >"$OUT/none.md"; exit 0; fi'
+  proposal 1 "Add the missing kernel call" ""; } >"$MS/plan"
 # mile <case> [milestone] <VAR=value...>: one call of start.sh.
 mile() {
   M=$MS/log/$1 which=""; shift
@@ -773,6 +776,9 @@ check "the ticket behind the maintainer's merge is closed" state '.issues[] | se
 check "main is merged into the milestone's branch" on_branch milestone/2-renderer main-moved.txt
 check "and its pull request is open" state '[.prs[] | select(.base == "main" and .state == "OPEN")] | length == 1'
 
+check "a goal of tickets asked the planner once, with every ticket closed" \
+  sh -c '[ "$(wc -l <"$1/plans")" -eq 1 ] && grep -q "^# Renderer" "$1/in-milestone" && ! grep -q "(OPEN)" "$1/in-milestone"' _ "$MS/log/fourth"
+
 expect 1 "a milestone without a goal does not start" mile nogoal 3
 check "and says what is missing" sh -c 'case "$1" in *"has no line '"'Goal: ...'"'"*) ;; *) exit 1 ;; esac' _ "$LAST_OUT"
 expect 1 "nor one that does not exist" mile none 9
@@ -792,6 +798,34 @@ check "and its pull request says the goal is reached" \
   state '[.prs[] | select(.base == "main" and .state == "OPEN" and (.head | startswith("milestone/3-")))]
     | length == 1 and (.[0].body | contains("The game ends with `guest: END after 1800 frames`"))'
 check "nothing was planned for it" test ! -e "$MS/log/frames/plans"
+
+# A goal of tickets that three tickets do not reach: milestone 4 of the port ended after the
+# planner's first three, with two rows of the map left. Asked when every ticket is closed, the
+# planner writes the next one; asked again on the branch that holds it, it writes none.
+jq '.milestones += [{number:6,title:"Rows",state:"open",description:"Rows 1 and 2.\n\nGoal: tickets"}]
+  | .issues += [.issues[0] | .number = 61 | .title = "Row 1" | .milestone = {number:6} | .labels = [{name:"ready"}]]' \
+  "$MS/gh/state.json" >"$MS/s" && mv "$MS/s" "$MS/gh/state.json"
+{ echo 'if [ "$(wc -l <"$FAKE_LOG/plans")" -gt 1 ]; then echo "Rows 1 and 2 are on the branch." >"$OUT/none.md"; exit 0; fi'
+  proposal 1 "The second row of the map" ""; } >"$MS/plan-rows"
+expect 0 "a goal of tickets asks the planner before it ends" mile rows 6 FAKE_PLAN="$MS/plan-rows"
+check "its ticket is done after the first one, on the branch that holds it" \
+  sh -c '[ "$(wc -l <"$1/bases")" -eq 2 ] && sed -n 2p "$1/bases" | grep -q " work-61.txt "' _ "$MS/log/rows"
+check "the planner was asked twice, and then the milestone ended" \
+  sh -c '[ "$(wc -l <"$1/plans")" -eq 2 ] && grep -q "2 erledigt, 0 offen" "$2"' _ "$MS/log/rows" "$(report_of 6)"
+check "with one pull request to main" state '[.prs[] | select(.base == "main" and (.head | startswith("milestone/6-")))] | length == 1'
+
+# A planner whose ticket is refused: the milestone does not end as if nothing were left.
+jq '.milestones += [{number:7,title:"Refused",state:"open",description:"Goal: tickets"}]
+  | .issues += [.issues[0] | .number = 71 | .title = "Row 1 again" | .milestone = {number:7} | .labels = [{name:"ready"}]]' \
+  "$MS/gh/state.json" >"$MS/s" && mv "$MS/s" "$MS/gh/state.json"
+proposal 1 "Row 1 again" "" >"$MS/plan-refused"
+expect 0 "a refused ticket of the last plan ends the loop" mile refused 7 FAKE_PLAN="$MS/plan-refused"
+check "without a pull request to main, and it says why" \
+  sh -c 'case "$1" in *"the planner'"'"'s tickets were not created"*) ;; *) exit 1 ;; esac' _ "$LAST_OUT"
+check "no pull request to main for it" state '[.prs[] | select(.base == "main" and (.head | startswith("milestone/7-")))] | length == 0'
+expect 0 "the next start asks the planner again" mile refused2 7 FAKE_PLAN="$MS/plan-refused"
+check "and ends the same way" sh -c '[ "$(wc -l <"$1/plans")" -eq 1 ]' _ "$MS/log/refused2"
+check "still without a pull request to main" state '[.prs[] | select(.base == "main" and (.head | startswith("milestone/7-")))] | length == 0'
 
 # A driver that died: one ticket in progress with a pull request, one without. And a stop by hand.
 jq '.milestones += [{number:4,title:"Crash",state:"open",description:"Goal: tickets"}]

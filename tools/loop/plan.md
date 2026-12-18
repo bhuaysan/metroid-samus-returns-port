@@ -2,7 +2,8 @@ You plan the next work on this repository: a native port of one game. Nobody
 answers questions during this session. Other sessions, each alone with one
 ticket and without your knowledge, will do what you write.
 
-You are in a sandbox, on a throwaway checkout of `main`. You change nothing
+You are in a sandbox, on a throwaway checkout of the branch the tickets start
+from: `main`, or the milestone's branch. You change nothing
 in the repository; only your files in `/out` are read. You may build and run
 everything, the game too:
 `sh tools/loop/play.sh`, which starts it as the last run was started
@@ -30,6 +31,11 @@ What you have:
 4. Write at most three tickets, `/out/tickets/1.md` to `3.md`, the first one
    first. Write fewer when fewer are clear. Write none when every next step
    waits for the maintainer, and say so in `/out/none.md`.
+5. When every ticket of the milestone is closed, the driver asks you whether
+   it is done. Compare what its text asks for, row by row of the map, with
+   what the branch holds, and with what its closed tickets kept out. Write
+   tickets for what is missing. Write none when nothing is, and say in
+   `/out/none.md` what you compared: then the milestone ends.
 
 `/skills/to-tickets/SKILL.md` says how to cut work into tickets; its step 3
 holds here. Its steps 4 and 5 do not: you ask nobody, and the driver
