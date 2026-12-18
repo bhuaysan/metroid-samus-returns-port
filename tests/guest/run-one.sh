@@ -24,8 +24,16 @@ case "$tname" in
     set -- --romfs "$romfs" --save-dir "$savedir"
     [ -z "$frames" ] || set -- "$@" --frames "$frames"
     [ ! -e "tests/guest/$tname.input" ] || set -- "$@" --input-script "tests/guest/$tname.input"
+    # cfg:u's language byte in f_capture_track is 1, this title's EUR row.
+    if [ "$tname" = f_capture_track ]; then set -- "$@" --title eur; fi
     ;;
 esac
 rc=0
-sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" "$@" >"$out" 2>&1 || rc=$?
+case "$tname" in
+  c_*)
+    # No core file: qemu would write one into the working directory.
+    (ulimit -c 0; sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" "$@" >"$out" 2>&1) || rc=$? ;;
+  *)
+    sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" "$@" >"$out" 2>&1 || rc=$? ;;
+esac
 echo "$rc" >"$FIX/guest-$tname.rc"
