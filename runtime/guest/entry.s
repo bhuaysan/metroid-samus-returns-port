@@ -119,7 +119,8 @@ svc_common:
     mov   r0, r12
     bl    svc_dispatch
 
-@ The restore tail: everything comes from g_cpu.
+@ The restore tail, also reached from guest_resume with r4 = &g_cpu: everything comes from g_cpu.
+.Lsvc_restore:
     add   r2, r4, #CPU_D
     vldmia r2, {d0-d15}
     ldr   r2, [r4, #CPU_FPSCR]
@@ -137,3 +138,23 @@ svc_common:
 .Lcpu_off_svc:
     .word g_cpu(TPOFF)
     .size svc_common, . - svc_common
+
+@ [[noreturn]] void guest_resume(uint32_t entry)
+@ Continue a guest thread inside the service call it was parked in, on a new host thread of a
+@ process that loaded a savestate: g_cpu holds the registers its call returns with - those
+@ svc_common saved, with the results the waker wrote (runtime/hle/threads.cpp) - so it goes on
+@ exactly as svc_common does after svc_dispatch returns. The stack we were called on becomes the
+@ thread's host stack for its later calls, as guest_enter's does, and the word at host_sp holds
+@ its entry for guest_return_trap.
+    .globl guest_resume
+    .type guest_resume, %function
+guest_resume:
+    mrc   p15, 0, r12, c13, c0, 3
+    ldr   r3, .Lcpu_off_resume
+    add   r4, r12, r3                  @ r4 = &g_cpu, as svc_common's restore tail wants it
+    push  {r0, r1}                     @ the entry, for guest_return_trap; sp stays 8-aligned
+    str   sp, [r4, #CPU_HOST_SP]
+    b     .Lsvc_restore
+.Lcpu_off_resume:
+    .word g_cpu(TPOFF)
+    .size guest_resume, . - guest_resume

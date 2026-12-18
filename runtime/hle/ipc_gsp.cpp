@@ -11,6 +11,7 @@
 #include "../guest/ranges.h"
 #include "handles.h"
 #include "ipc.h"
+#include "state.h"
 #include "svc_handlers.h"
 #include "threads.h"
 
@@ -397,6 +398,49 @@ void gsp_vram_map() {
                       MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
   if (reinterpret_cast<uint32_t>(mapped) != kVram) hle_stop("VRAM mmap failed");
   guest_range_add(kVram, kVramSize, false, kMemoryPermissionR, kMemoryStatePrivate);
+}
+
+// --- savestates (state.h) --------------------------------------------------------------------
+void gsp_state_account() {   // GSP's own references (RegisterInterruptRelayQueue)
+  object_account(g_interrupt_event);
+  object_account(g_shared);
+}
+
+// GX completions pending at a VBlank pair cannot be: gsp_vblank queues them first and raises no
+// pair while any is pending. So they are not stored, and a save that finds one is refused.
+const char* gsp_state_refusal() {
+  return g_done_count != 0 ? "gsp::Gpu: GX completions pending at a VBlank pair" : nullptr;
+}
+
+void gsp_state_save(StateGsp* s) {
+  *s = StateGsp{};
+  s->right = g_right;
+  s->interrupt_event = state_index(g_interrupt_event);
+  s->shared = state_index(g_shared);
+}
+
+const char* gsp_state_check(const StateGsp& s, const StateObject* objects, uint32_t n) {
+  if (s.right > 1 ||
+      !state_index_ok(s.interrupt_event, objects, n, ObjKind::event) ||
+      !state_index_ok(s.shared, objects, n, ObjKind::memory_block) ||
+      (s.interrupt_event == kStateNone) != (s.shared == kStateNone))
+    return "the gsp::Gpu record is malformed";
+  // gsp_vblank and the command queue write the block with no mprotect of their own, so it must
+  // be read-write: RegisterInterruptRelayQueue makes it with c 3 and nothing changes that. Mapped,
+  // its stored range is then writable (memory_state_made_check: writable == (c == 3)).
+  if (s.shared != kStateNone && objects[s.shared].c != 3)
+    return "the gsp::Gpu shared block is not read-write (its permission is not 3)";
+  // RegisterInterruptRelayQueue makes the block with size kSharedSize and nothing changes that
+  // size (its mapped range in the state must be that length, memory_state_made_check).
+  if (s.shared != kStateNone && objects[s.shared].a != kSharedSize)
+    return "the gsp::Gpu shared block is not 0x1000 bytes";
+  return nullptr;
+}
+
+void gsp_state_load(const StateGsp& s, KObject* const* objects) {
+  g_right = s.right != 0;
+  g_interrupt_event = state_object(s.interrupt_event, objects);
+  g_shared = state_object(s.shared, objects);
 }
 
 void gsp_request(uint32_t* cmd) {

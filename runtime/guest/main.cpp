@@ -108,6 +108,8 @@ int main(int argc, char** argv) {
   const char* boundary_spec = nullptr;
   const char* audio_out_spec = nullptr;
   const char* title_option = nullptr;
+  const char* state_load_spec = nullptr;
+  bool state_saves = false;
   bool measure = false;
   bool gx_hash = false;
   bool usage = argc < 2;
@@ -224,6 +226,34 @@ int main(int argc, char** argv) {
         return 2;
       }
       i += 2;
+    } else if (strcmp(argv[i], "--state-save-at") == 0 && !state_save_wanted()) {
+      if (i + 2 >= argc) {
+        usage = true;
+        break;
+      }
+      if (!state_save_set(argv[i + 1], argv[i + 2], &why)) {
+        fprintf(stderr, "guest: FAIL state-save-at: %s\n", why);
+        return 2;
+      }
+      i += 3;
+    } else if (strcmp(argv[i], "--state-load") == 0 && state_load_spec == nullptr) {
+      if (i + 1 >= argc) {
+        usage = true;
+        break;
+      }
+      state_load_spec = argv[i + 1];
+      i += 2;
+    } else if (strcmp(argv[i], "--state-saves") == 0 && !state_saves) {
+      if (i + 1 >= argc) {
+        usage = true;
+        break;
+      }
+      state_saves = true;
+      if (!state_saves_set(argv[i + 1], &why)) {
+        fprintf(stderr, "guest: FAIL state-saves: %s\n", why);
+        return 2;
+      }
+      i += 2;
     } else if (strcmp(argv[i], "--gx-hash") == 0 && !gx_hash) {
       if (i + 1 >= argc) {
         usage = true;
@@ -251,12 +281,21 @@ int main(int argc, char** argv) {
     fprintf(stderr, "guest: FAIL record-input: with --input-script the script is the record\n");
     return 2;
   }
+  if (!usage && record_spec != nullptr && state_load_spec != nullptr) {
+    fprintf(stderr, "guest: FAIL record-input: a run loaded from a state is not recorded (its recording would not replay from the start)\n");
+    return 2;
+  }
+  if (!usage && state_saves && state_load_spec == nullptr) {
+    fprintf(stderr, "guest: FAIL state-saves: only with --state-load\n");
+    return 2;
+  }
   if (usage) {
     fprintf(stderr,
             "usage: guest <code.elf> [--romfs <file>[:<offset>:<size>]] [--save-dir <dir>] "
             "[--frames <n>] [--stop-at-frame <n>] [--input-script <file>] [--svc-trace <file>] "
             "[--capture <dir>] [--boundary <file>] [--measure <n>] [--audio-out <file.wav>] "
-            "[--record-input <file>] [--gx-hash <n>] [--title <option>]\n");
+            "[--record-input <file>] [--gx-hash <n>] [--state-save-at <frame> <dir>] "
+            "[--state-load <dir>] [--state-saves live|copy] [--title <option>]\n");
     return 2;
   }
   if (audio_out_spec != nullptr && !dsp_audio_out_set(audio_out_spec, &why)) {
@@ -348,6 +387,13 @@ int main(int argc, char** argv) {
   fprintf(stderr, "guest: patch svc=%u tls=%u barrier=%u cond_svc_like=%u stub_bytes=%u\n", st.svc,
           st.tls, st.barrier, st.cond_svc_like, st.stub_bytes);
   fprintf(stderr, "guest: net seccomp=%s\n", install_svc_net() ? "on" : "off");
+  if (state_save_wanted() || state_load_spec != nullptr || boundary_spec != nullptr)
+    state_image_set(image);
+  if (state_load_spec != nullptr &&
+      !state_load(state_load_spec, capture_spec != nullptr || boundary_spec != nullptr, &why)) {
+    fprintf(stderr, "guest: FAIL state-load: %s\n", why);
+    return 2;
+  }
   // Before capture_set/capture_boundary_set: their SIGSEGV write tracking keeps the action it
   // finds and goes to it for a fault not its own, which is then the kept ring's writer (svc.cpp).
   fault_stop_install();
@@ -366,6 +412,7 @@ int main(int argc, char** argv) {
     }
     fprintf(stderr, "guest: boundary %s\n", boundary_spec);
   }
+  if (state_load_spec != nullptr) state_run_loaded();
   g_cpu.guest_tls = kTlsBase;   // the main thread owns the first thread-local block
   fprintf(stderr, "guest: enter pc=0x%08x sp=0x%08x\n", unsigned(image.entry), unsigned(kStackTop));
   guest_enter(image.entry, kStackTop, 0);
