@@ -25,5 +25,5 @@ mkdir -p "$OUT"
   runtime/hle/threads.cpp runtime/hle/ipc_gsp.cpp runtime/hle/svc_ipc.cpp \
   runtime/hle/ipc_srv.cpp runtime/hle/ipc_apt.cpp runtime/hle/ipc_fs.cpp \
   runtime/hle/ipc_dsp.cpp runtime/hle/ipc_cfg.cpp runtime/hle/ipc_hid.cpp \
-  runtime/hle/ipc_ndm.cpp runtime/hle/state.cpp
+  runtime/hle/ipc_ndm.cpp runtime/hle/state.cpp runtime/hle/capture.cpp
 echo "GUEST BUILD: PASS $OUT/guest"

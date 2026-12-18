@@ -12,6 +12,12 @@
 // and exits with code 3. Never return a made-up success instead.
 [[noreturn]] void hle_stop(const char* format, ...) __attribute__((format(printf, 1, 2)));
 
+// --svc-trace <file>: writes every service call to <file> in the format of
+// tools/azahar-svctrace.py, with the thread slot plus one and, at SendSyncRequest, the first
+// four words of the request and of the reply, for tools/trace-diff.py. False if the file cannot
+// be created.
+bool svc_trace_file_set(const char* path);
+
 // The poll yield (threads_poll_yield): not a 3DS service call. A loader stub for a patched spin
 // loop enters svc_common with this number, which no `svc` instruction can carry (they are
 // 0x00-0xFF; patch.cpp rewrites those below 0x80).
