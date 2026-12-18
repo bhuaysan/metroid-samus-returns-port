@@ -159,6 +159,32 @@ for at,t,n in recs:
         struct.pack_into('<II',d,at+8+8,0,1)           # writable 0, contents 1
 open(sys.argv[2],'wb').write(d)" "$T/src/guest.bin" "$T/gsp_ro/guest.bin"
 judge gsp_ro "the GSP block stored read-only" "the gsp::Gpu shared block is not read-write"
+# The GSP block's size: OBJECT a 0x1000 changed to 0x2000 with its RANGE length matched, a page
+# multiple inside the shared-block area, so only gsp_state_check's size check can refuse it.
+mkdir -p "$T/gsp_size"
+python3 -c "
+import struct,sys
+d=bytearray(open(sys.argv[1],'rb').read()); at=24; recs=[]
+while at < len(d):
+    t,n=struct.unpack_from('<II',d,at); recs.append((at,t,n)); at+=8+n
+    if t == 0: break
+gsp=[at for at,t,n in recs if t == 9][0]
+block=struct.unpack_from('<I',d,gsp+8+8)[0]            # StateGsp.shared: the block's index
+o=[at for at,t,n in recs if t == 4][block]
+addr=struct.unpack_from('<I',d,o+8+12)[0]; size=struct.unpack_from('<I',d,o+8+8)[0]
+assert size == 0x1000
+new=0x2000
+target=None
+for at,t,n in recs:
+    if t != 1: continue
+    ra,rl=struct.unpack_from('<II',d,at+8)
+    if (ra,rl) == (addr,size): target=at
+    elif ra < addr+new and addr < ra+rl: raise SystemExit('ranges overlap')
+assert target is not None
+struct.pack_into('<I',d,o+8+8,new)                      # a: the block's size
+struct.pack_into('<I',d,target+8+4,new)                 # the stored range's length
+open(sys.argv[2],'wb').write(d)" "$T/src/guest.bin" "$T/gsp_size/guest.bin"
+judge gsp_size "the GSP block of size 0x2000" "the gsp::Gpu shared block is not 0x1000 bytes"
 
 # The seccomp net's sites (NET, record 21: count, then 64 sites) and the frame records' part
 # (CAPTURE 19: frame, shadow size; SHADOW 20: address, then pages).

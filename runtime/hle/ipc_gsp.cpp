@@ -430,6 +430,10 @@ const char* gsp_state_check(const StateGsp& s, const StateObject* objects, uint3
   // its stored range is then writable (memory_state_made_check: writable == (c == 3)).
   if (s.shared != kStateNone && objects[s.shared].c != 3)
     return "the gsp::Gpu shared block is not read-write (its permission is not 3)";
+  // RegisterInterruptRelayQueue makes the block with size kSharedSize and nothing changes that
+  // size (its mapped range in the state must be that length, memory_state_made_check).
+  if (s.shared != kStateNone && objects[s.shared].a != kSharedSize)
+    return "the gsp::Gpu shared block is not 0x1000 bytes";
   return nullptr;
 }
 
