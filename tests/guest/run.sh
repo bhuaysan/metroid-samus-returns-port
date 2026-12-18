@@ -350,6 +350,17 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
         grep -v '^svc ' "$FIX/guest-$tname.txt" | tail -8; fail=1
       fi
     done
+    # The audio frames on the virtual clock. The line before END counts them: those due before
+    # the VBlank pair after the last frame (the formulas in f_dsp_frame.c): 207 for --frames 60,
+    # 4094 for --frames 1200.
+    for case in "f_dsp_frame|207" "f_dsp_frame_count|4094"; do
+      tname=${case%%|*}; want=${case#*|}
+      if [ "$(grep -a '^dsp: ' "$FIX/guest-$tname.txt")" = "dsp: $want audio frames" ]; then
+        echo "ok:   guest program $tname raises $want audio frames on the virtual clock"
+      else
+        echo "FAIL: $tname: want 'dsp: $want audio frames', got '$(grep -a '^dsp: ' "$FIX/guest-$tname.txt")'"; fail=1
+      fi
+    done
     # The gyroscope and gravity logs name where a turn or gravity starts or stops, not every
     # change while it is held.
     grav_log=$(grep -a '^guest: input frame [0-9]* gravity ' "$FIX/guest-f_hid_accel_gravity.txt" | tr '\n' '|')
@@ -651,11 +662,14 @@ PY
       echo "FAIL: the capture of c_capture_kill (exit $ck):"; cat "$FIX/capture-killed-k.txt"; tail -n 3 "$FIX/guest-cap-k.txt"; fail=1
     fi
     # --measure names the write-fault handler's faults and time (FPSCR and d0-d15 kept across the
-    # fault), per frame and over the block.
-    rm -rf "$FIX/cap-mf" "$FIX/cap-mf2"
+    # fault), per frame and over the block; and the DSP's time inside the game's: f_dsp_frame_count
+    # under --capture --measure 100 makes audio frames from its start, every line's dsp time above
+    # 0 and within the game's figure.
+    rm -rf "$FIX/cap-mf" "$FIX/cap-mf2" "$FIX/cap-md"
     set +e
     sh tools/run-guest.sh "$FIX/guest/f_measure_fault.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 4 --capture "$FIX/cap-mf" --measure 1 >"$FIX/guest-measure-fault.txt" 2>&1; mfr=$?
     sh tools/run-guest.sh "$FIX/guest/f_measure_fault.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 4 --capture "$FIX/cap-mf2" --measure 2 >"$FIX/guest-measure-fault2.txt" 2>&1; mfr2=$?
+    sh tools/run-guest.sh "$FIX/guest/f_dsp_frame_count.elf" 60 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 400 --capture "$FIX/cap-md" --measure 100 >"$FIX/guest-measure-dsp.txt" 2>&1; mdr=$?
     set -e
     mf_ok=$(python3 - "$FIX/guest-measure-fault.txt" <<'PY'
 import re, sys
@@ -673,10 +687,19 @@ PY
 )
     mf2_ok=0
     if [ "$mfr2" -eq 4 ] && grep -aq '^guest: MEASURE frames 1-2, .* 0\.5 write faults, .* the write-fault handler over the block: 1 faults, [1-9][0-9]* us$' "$FIX/guest-measure-fault2.txt"; then mf2_ok=1; fi
-    if [ "$mfr" -eq 4 ] && grep -aqx 'debug: PASS measure_fault' "$FIX/guest-measure-fault.txt" && [ "$mf_ok" = 1 ] && [ "$mf2_ok" = 1 ]; then
-      echo "ok:   --measure names the write-fault handler's faults and time (FPSCR and d0-d15 kept across the fault)"
+    md_ok=$(python3 - "$FIX/guest-measure-dsp.txt" <<'PY'
+import re, sys
+lines = [l.rstrip("\n") for l in open(sys.argv[1], errors="replace") if l.startswith("guest: MEASURE frames ")]
+pat = re.compile(r"\| game ([0-9.]+) \|.* \| in the game: dsp ([0-9.]+) ms per frame, the write-fault handler over the block: ([0-9]+) faults, ([0-9]+) us$")
+got = [pat.search(l) for l in lines]
+print(1 if len(lines) == 3 and all(got) and all(0 < float(m.group(2)) <= float(m.group(1)) for m in got) else 0)
+PY
+)
+    if [ "$mfr" -eq 4 ] && grep -aqx 'debug: PASS measure_fault' "$FIX/guest-measure-fault.txt" && [ "$mf_ok" = 1 ] && [ "$mf2_ok" = 1 ] &&
+       [ "$mdr" -eq 4 ] && [ "$md_ok" = 1 ]; then
+      echo "ok:   --measure names the write-fault handler's faults and time (FPSCR and d0-d15 kept across the fault) and the DSP's time inside the game's"
     else
-      echo "FAIL: --measure's fault times (exit $mfr, $mfr2):"; grep -a '^guest: MEASURE\|^debug:' "$FIX/guest-measure-fault.txt" "$FIX/guest-measure-fault2.txt" | tail -n 8; fail=1
+      echo "FAIL: --measure's dsp and fault times (exit $mfr, $mfr2, $mdr):"; grep -a '^guest: MEASURE\|^debug:' "$FIX/guest-measure-fault.txt" "$FIX/guest-measure-fault2.txt" "$FIX/guest-measure-dsp.txt" | tail -n 8; fail=1
     fi
     # --measure's second line counts the faults' shape and the re-guard; without --measure no
     # MEASURE line is printed at all.
@@ -1410,6 +1433,71 @@ EOF
     done
     if [ "$in138f_ok" -eq 1 ]; then
       echo "ok:   an app event during each stretch of a sleep is held until the sleep is over; with a script the app's event is not read"
+    fi
+    # The guest's audio frames into the boundary's audio ring. Under tests/boundary/t_audio live
+    # (a consumer reading the ring on its own thread, and every frame), the guest with --boundary
+    # and --audio-out: the ring carries exactly the bytes of the WAV's data, every audio frame
+    # once, no wait timed out, none dropped. f_dsp_frame_count makes 4094 frames (the ring wraps;
+    # the guest waits at the high-water mark), t_dsp_mix_pcm 8 frames of the mixer's tones.
+    au_ok=1
+    for c in "f_dsp_frame_count|--frames 1200|4|4094" "t_dsp_mix_pcm||0|8"; do
+      an=${c%%|*}; r=${c#*|}; aargs=${r%%|*}; r=${r#*|}; aexit=${r%%|*}; afr=${r#*|}
+      rm -f "$LV/au-$an.bin" "$LV/au-$an.wav" "$LV/au-$an.raw"
+      set +e
+      # shellcheck disable=SC2086
+      timeout -s KILL 120 "$BUILD/boundary/t_audio" live "$LV/au-$an.bin" "$LV/au-$an.raw" -- sh tools/run-guest.sh "$FIX/guest/$an.elf" 60 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$(save_dir "$an" "au-$an")" $aargs --boundary "$LV/au-$an.bin" --audio-out "$LV/au-$an.wav" >"$LV/au-$an.txt" 2>&1; arc=$?
+      set -e
+      if [ "$arc" -ne 0 ] || ! grep -aqx "t_audio: command exit $aexit" "$LV/au-$an.txt" ||
+         ! grep -aq "^t_audio: [0-9]* frames, $afr audio frames, timeouts guest 0 audio 0, dropped 0\$" "$LV/au-$an.txt" ||
+         ! tail -c +45 "$LV/au-$an.wav" | cmp -s - "$LV/au-$an.raw"; then
+        echo "FAIL: the audio ring under $an (exit $arc):"; grep -a '^t_audio\|^guest: \|^dsp:' "$LV/au-$an.txt" | tail -n 4; au_ok=0; fail=1
+      fi
+    done
+    if [ "$au_ok" -eq 1 ]; then
+      echo "ok:   the guest's audio frames cross the boundary's audio ring as --audio-out writes them (4094 and 8 frames)"
+    fi
+    # Without a consumer (audio_consumer 0) the same program, which makes 4094 audio frames,
+    # writes nothing into the ring: audio_written 0, nothing read, no timeout.
+    rm -f "$LV/au-nc.bin" "$LV/au-nc.raw" "$LV/au-nc.wav"
+    set +e
+    timeout -s KILL 120 "$BUILD/boundary/t_audio" live-noconsumer "$LV/au-nc.bin" "$LV/au-nc.raw" -- sh tools/run-guest.sh "$FIX/guest/f_dsp_frame_count.elf" 60 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$(save_dir f_dsp_frame_count au-nc)" --frames 1200 --boundary "$LV/au-nc.bin" --audio-out "$LV/au-nc.wav" >"$LV/au-nc.txt" 2>&1; ncrc=$?
+    set -e
+    if [ "$ncrc" -eq 0 ] && grep -aqx 't_audio: audio_written 0' "$LV/au-nc.txt" &&
+       grep -aqx 't_audio: command exit 4' "$LV/au-nc.txt" &&
+       grep -aq '^t_audio: [0-9]* frames, 0 audio frames, timeouts guest 0 audio 0, dropped 0$' "$LV/au-nc.txt" &&
+       [ "$(grep -a '^dsp: ' "$LV/au-nc.txt")" = "dsp: 4094 audio frames" ]; then
+      echo "ok:   with no consumer the guest's 4094 audio frames never touch the audio ring (audio_written 0)"
+    else
+      echo "FAIL: the audio ring without a consumer (exit $ncrc):"; grep -a '^t_audio\|^guest: \|^dsp:' "$LV/au-nc.txt" | tail -n 5; fail=1
+    fi
+    # --measure's dsp time with the audio ring in use. f_dsp_frame_count under t_audio live with
+    # --boundary, --capture and --measure 25: the guest waits at the ring inside its audio frames
+    # (the wait stage), so a dsp time that kept that wait would exceed the game's figure, which
+    # excludes it; and a dsp time not reset at each block's start would grow block by block.
+    # Every line: 0 < dsp <= game; the last 5 blocks' median dsp at most twice the first 5 blocks'.
+    rm -rf "$LV/fm-cap" "$LV/fm.bin" "$LV/fm.raw"
+    set +e
+    timeout -s KILL 120 "$BUILD/boundary/t_audio" live "$LV/fm.bin" "$LV/fm.raw" -- sh tools/run-guest.sh "$FIX/guest/f_dsp_frame_count.elf" 60 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$(save_dir f_dsp_frame_count fm)" --frames 400 --capture "$LV/fm-cap" --measure 25 --boundary "$LV/fm.bin" >"$LV/fm.txt" 2>&1; fmrc=$?
+    set -e
+    fm_ok=$(python3 - "$LV/fm.txt" <<'PY'
+import re, sys
+lines = [l.rstrip("\n") for l in open(sys.argv[1], errors="replace") if l.startswith("guest: MEASURE frames ")]
+pat = re.compile(r"\| game ([0-9.]+) \|.* \| wait ([0-9.]+) .* \| in the game: dsp ([0-9.]+) ms per frame")
+got = [pat.search(l) for l in lines]
+ok = len(lines) == 15 and all(got)
+if ok:
+    game = [float(m.group(1)) for m in got]
+    dsp = [float(m.group(3)) for m in got]
+    med = lambda v: sorted(v)[len(v) // 2]
+    ok = all(0 < d <= g for d, g in zip(dsp, game)) and med(dsp[-5:]) <= 2 * med(dsp[:5]) and \
+         sum(float(m.group(2)) for m in got) > 0
+print(1 if ok else 0)
+PY
+)
+    if [ "$fmrc" -eq 0 ] && grep -aqx 't_audio: command exit 4' "$LV/fm.txt" && [ "$fm_ok" = 1 ]; then
+      echo "ok:   --measure's dsp time with the audio ring in use: inside the game's figure in each of 15 blocks, without the ring's wait, reset per block"
+    else
+      echo "FAIL: --measure's dsp time with the audio ring (exit $fmrc):"; grep -a '^t_audio\|^guest: MEASURE' "$LV/fm.txt" | tail -n 5; fail=1
     fi
     # --svc-trace and tools/trace-diff.py.
     # (1) --svc-trace writes each call with the thread slot plus one, and at SendSyncRequest the
