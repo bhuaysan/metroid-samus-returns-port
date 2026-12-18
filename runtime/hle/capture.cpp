@@ -1,7 +1,14 @@
 // --capture DIR records what the game hands to the GPU, frame by frame, for pica-replay:
 // capture.bin ("PICACAP", version 1) holds frame records ("FRAM"); index.bin ("PICAIDX",
-// version 1) holds one entry per frame. Without --capture every function here returns at once
-// and nothing else in the process changes.
+// version 1) holds one entry per frame. --boundary PATH publishes each finished frame record
+// into the frame queue of the boundary file the app created (runtime/shared/boundary.h); the
+// record is built by the same code whether it goes to capture.bin, to a slot, or to both.
+// While the ring is full the guest waits for the app (back-pressure). The app asking to stop
+// ends the run with "guest: END the app asked to stop after <n> frames" (exit 5); the app found
+// gone at a wait's timeout (its lock released) ends it with "guest: END the app is gone after
+// <n> frames" (exit 6); a frame larger than a slot stops by name (exit 3). Every end of the
+// process is written to the control page (run_state, exit_code). Without --capture and
+// --boundary every function here returns at once and nothing else in the process changes.
 //
 // What the GPU can read is VRAM and the linear heap. VRAM is written only by GSP's RequestDMA
 // and MemoryFill (both recorded), so its records rebuild it from zeros. The bytes of every range
@@ -28,6 +35,7 @@
 #include <unistd.h>
 
 #include "../guest/guest.h"
+#include "../shared/boundary.h"
 #include "ipc.h"
 #include "svc_handlers.h"
 
@@ -39,10 +47,13 @@ constexpr uint32_t kFrameMagic = 0x4D415246;   // "FRAM"
 constexpr uint32_t kRecordGx = 1, kRecordList = 2, kRecordMemory = 3, kRecordFbInfo = 4;
 constexpr uint32_t kFbInfoBytes = 0x80;   // client 0's top (+0x200) and bottom (+0x240) blocks
 
-FILE* g_data = nullptr;      // DIR/capture.bin
-FILE* g_index = nullptr;     // DIR/index.bin
-bool g_on = false;           // either is open: frame records are built
-int g_exit_code = -1;        // the code the process exits with, once capture_exit_code() named it
+FILE* g_data = nullptr;    // DIR/capture.bin
+FILE* g_index = nullptr;   // DIR/index.bin
+boundary::Map g_boundary;  // --boundary: the mapped file, while frames go there
+bool g_on = false;         // either is open: frame records are built
+bool g_exiting = false;    // at_exit is running: a publish must not call exit() again
+bool g_frame_ended = false;  // the boundary ended the run after the last frame was ended
+int g_exit_code = -1;      // the code the process exits with, once capture_exit_code() named it
 uint64_t g_offset = 0;       // where the next frame record starts in capture.bin
 uint32_t g_frame = 0;        // the frame being recorded: VBlank pairs raised before it
 uint8_t* g_buf = nullptr;    // the frame record being built: header, then its records
@@ -53,7 +64,8 @@ uint32_t g_used = 0, g_size = 0, g_records = 0;
 // run and every other line of the log must not. The stages (ns, summed over the window): the
 // compare of the linear heap with what the recording holds (record_changes without the copies it
 // makes), the copies into the frame record (lists, memory ranges, framebuffer info), the writes
-// of capture.bin, and the boundary slots (zero without the boundary). The rest of the frame's
+// of capture.bin, the wait for a free frame slot of the ring and the copy into it (the boundary
+// stages, zero without --boundary). The rest of the frame's
 // wall time is the game's code and every other service call. Two parts of that rest are named on
 // the line's end, "in the game": the DSP's audio frames, as ms per frame, and the write
 // tracking's fault handler (on_sigsegv), as the faults it let through and their time in us, both
@@ -295,6 +307,58 @@ void fbinfo() {
   put(info != nullptr ? info : zeros, kFbInfoBytes);
 }
 
+// The boundary's end of this run: the line, the control page, and (outside at_exit) the exit.
+// ended: whether the frame being recorded was ended before the run ended (a publish); at_exit
+// ends it otherwise.
+void boundary_end(int code, const char* line, bool ended = true) {
+  fprintf(stderr, "%s\n", line);
+  if (!g_exiting) g_exit_code = code;   // in at_exit the process ends with the code it has
+  boundary::set_state(g_boundary, boundary::kStopped, g_exit_code);
+  g_boundary.control = nullptr;   // nothing more is published
+  // The frame was ended (and recorded) before the publish that ended the run: at_exit must not
+  // end it a second time, or it would be recorded twice and pica-replay would refuse it.
+  g_frame_ended = ended;
+  if (!g_exiting) exit(code);
+}
+
+// --boundary: the finished frame record into the next slot (boundary.h, publish()).
+void publish() {
+  if (g_boundary.control == nullptr) return;
+  char line[160];
+  uint64_t t0 = stage_start();
+  if (g_measure != 0) {
+    // The wait for a free slot apart from the copy into it: publish()'s own wait, run here first
+    // (one wait at most per try, as there); publish() then finds the slot free, or the stop, or
+    // after its own timeout the app gone, and says so as without --measure.
+    boundary::Control& c = *g_boundary.control;
+    for (;;) {
+      const uint32_t seen = boundary::load(c.app_signal);
+      if (boundary::load(c.app_request) == boundary::kStop ||
+          g_frame - boundary::load(c.frame_done) < boundary::kFrameSlots ||
+          !boundary::wait(c.app_signal, seen, c.wait_ms))
+        break;
+    }
+    t0 = stage_add(kWait, t0);
+  }
+  const boundary::Publish published = boundary::publish(g_boundary, g_frame, g_buf, g_used);
+  stage_add(kSlot, t0);
+  switch (published) {
+    case boundary::Publish::kOk:
+      return;
+    case boundary::Publish::kStop:
+      snprintf(line, sizeof line, "guest: END the app asked to stop after %u frames", g_frame);
+      return boundary_end(5, line);
+    case boundary::Publish::kGone:
+      snprintf(line, sizeof line, "guest: END the app is gone after %u frames", g_frame);
+      return boundary_end(6, line);
+    case boundary::Publish::kTooBig:
+      snprintf(line, sizeof line,
+               "guest: STOP boundary: frame %u is %u bytes, a slot holds %u", g_frame, g_used,
+               boundary::kFrameSlotBytes - boundary::kSlotHeaderBytes);
+      return boundary_end(3, line);
+  }
+}
+
 // The frame record ends with the framebuffer info as it is now; it goes to capture.bin and its
 // entry to index.bin, and both are flushed, so a run that is killed leaves whole frames.
 void frame_end() {
@@ -311,6 +375,7 @@ void frame_end() {
     g_offset += g_used;
     stage_add(kFile, t0);
   }
+  publish();
 }
 
 // --measure: a frame whose game time (its wall time less the stages above) reaches kStallNs
@@ -416,17 +481,20 @@ void measure_window(uint32_t frame, uint64_t t) {
   measure_reset(t, frame);
 }
 
-// Any exit (ExitProcess, STOP, END) ends the frame being recorded.
+// Any exit (ExitProcess, STOP, END) ends the frame being recorded; with --boundary it is
+// published and the guest's end written to the control page.
 void at_exit() {
   if (!g_on) return;
-  frame_end();
+  g_exiting = true;
+  if (!g_frame_ended) frame_end();
   if (g_data != nullptr && (fclose(g_data) != 0 || fclose(g_index) != 0))
     fail("cannot write the recording");
   g_data = nullptr;
+  if (g_boundary.control != nullptr) boundary::set_state(g_boundary, boundary::kStopped, g_exit_code);
   g_on = false;
 }
 
-// Frame records are built from the first --capture on, once.
+// Frame records are built from the first --capture or --boundary on, once.
 void start() {
   if (g_on) return;
   g_on = true;
@@ -559,6 +627,17 @@ bool capture_set(const char* dir, const char** why) {
   g_index = create(dir, "index.bin", "PICAIDX", 16);    // version, bytes per entry
   if (g_data == nullptr || g_index == nullptr) return false;
   g_offset = 16;
+  start();
+  return true;
+}
+
+bool capture_boundary_set(const char* path, const char** why) {
+  // The first frame published is the one being recorded: 0 (this guest starts at frame 0).
+  if (!boundary::attach(path, &g_boundary, why, g_frame)) {
+    g_boundary.control = nullptr;
+    return false;
+  }
+  boundary::set_state(g_boundary, boundary::kRunning, 0);
   start();
   return true;
 }
