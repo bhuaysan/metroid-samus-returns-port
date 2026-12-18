@@ -18,14 +18,18 @@
 //                up, with one gap exactly as long as the drop count;
 //     gone       the consumer process dies: the guest's wait times out and it sees the app gone;
 //     bad        an audio_read ahead of audio_written is refused by both sides.
-//   t_audio live|live-noconsumer <file> <out.raw> -- <command...>
+//   t_audio live|live-noconsumer <file> <out.raw> [options] -- <command...>
 //     the app's side for a guest program: creates the boundary file with a consumer, reads the
 //     audio ring on a thread of its own into <out.raw> and every frame on this one, runs the
 //     command (the guest with --boundary <file>) until it ends, drains the ring, prints
 //     "t_audio: <f> frames, <a> audio frames, timeouts guest <g> audio <t>, dropped <d>" and
 //     "t_audio: audio_written <w>" and "t_audio: command exit <n>"; exits 0 when it could do that,
 //     1 otherwise. live-noconsumer creates the file without a consumer (audio_consumer 0): the
-//     guest must then write nothing to the ring (audio_written 0).
+//     guest must then write nothing to the ring (audio_written 0). Options: --wait-ms <n> the
+//     boundary file's wait timeout in ms (default 2000), --high-water <n> the guest's unread
+//     limit (default 8), --read-max <n> frames the audio thread reads at once (1-8, default 8)
+//     and --read-pause-us <n> its sleep after each read (default 0: it reads as fast as the
+//     guest writes).
 #include "boundary.h"
 
 #include <pthread.h>
@@ -359,6 +363,17 @@ FILE* g_raw = nullptr;
 bool g_live_end = false;   // __atomic: set by the main thread, read by the audio thread
 uint32_t g_audio_frames = 0;
 bool g_audio_bad = false;
+uint32_t g_audio_read_max = 8;
+uint32_t g_audio_pause_us = 0;
+
+bool parse_u32(const char* text, uint32_t* out) {
+  if (text == nullptr || *text < '0' || *text > '9') return false;
+  char* end = nullptr;
+  const unsigned long v = strtoul(text, &end, 10);
+  if (*end != 0 || v > 0xFFFFFFFFul) return false;
+  *out = uint32_t(v);
+  return true;
+}
 
 void* audio_thread(void*) {
   int16_t buf[8 * kSamples];
@@ -366,22 +381,50 @@ void* audio_thread(void*) {
     // Loaded before the read: a guest that ended before it has written all it will write.
     const bool end = __atomic_load_n(&g_live_end, __ATOMIC_ACQUIRE);
     bool bad;
-    const uint32_t n = read_audio(g_live, buf, 8, &bad);
+    const uint32_t n = read_audio(g_live, buf, g_audio_read_max, &bad);
     if (bad) g_audio_bad = true;
     if (n != 0 && fwrite(buf, 2 * kSamples, n, g_raw) != n) g_audio_bad = true;
     g_audio_frames += n;
     if (n == 0 && (end || bad)) return nullptr;
-    if (n == 0) sleep_us(1000);
+    if (n == 0) sleep_us(g_audio_pause_us != 0 && g_audio_pause_us < 1000 ? g_audio_pause_us : 1000);
+    else if (g_audio_pause_us != 0) sleep_us(g_audio_pause_us);
   }
 }
 
 int live(int argc, char** argv, bool consumer) {
-  if (argc < 6 || strcmp(argv[4], "--") != 0) {
-    printf("usage: t_audio live <file> <out.raw> -- <command...>\n");
+  if (argc < 6) {
+    printf("usage: t_audio live|live-noconsumer <file> <out.raw> [options] -- <command...>\n");
+    return 1;
+  }
+  uint32_t wait_ms = 2000, high_water = kAudioHighWater;
+  g_audio_read_max = 8;
+  g_audio_pause_us = 0;
+  int at = 4;
+  while (at < argc && strcmp(argv[at], "--") != 0) {
+    uint32_t v = 0;
+    if (strcmp(argv[at], "--wait-ms") == 0 && at + 1 < argc && parse_u32(argv[at + 1], &v) &&
+        v != 0) {
+      wait_ms = v, at += 2;
+    } else if (strcmp(argv[at], "--high-water") == 0 && at + 1 < argc &&
+               parse_u32(argv[at + 1], &v) && v >= 1 && v <= kAudioRingFrames) {
+      high_water = v, at += 2;
+    } else if (strcmp(argv[at], "--read-max") == 0 && at + 1 < argc &&
+               parse_u32(argv[at + 1], &v) && v >= 1 && v <= 8) {
+      g_audio_read_max = v, at += 2;
+    } else if (strcmp(argv[at], "--read-pause-us") == 0 && at + 1 < argc &&
+               parse_u32(argv[at + 1], &v)) {
+      g_audio_pause_us = v, at += 2;
+    } else {
+      printf("usage: t_audio live|live-noconsumer <file> <out.raw> [options] -- <command...>\n");
+      return 1;
+    }
+  }
+  if (at >= argc || strcmp(argv[at], "--") != 0 || at + 1 >= argc) {
+    printf("usage: t_audio live|live-noconsumer <file> <out.raw> [options] -- <command...>\n");
     return 1;
   }
   const char* why = "";
-  if (!create(argv[2], 2000, &g_live, &why, consumer)) {
+  if (!create(argv[2], wait_ms, &g_live, &why, consumer, high_water)) {
     printf("FAIL create: %s\n", why);
     return 1;
   }
@@ -391,7 +434,7 @@ int live(int argc, char** argv, bool consumer) {
   if (pthread_create(&t, nullptr, audio_thread, nullptr) != 0) return 1;
   const pid_t child = fork();
   if (child == 0) {
-    execvp(argv[5], argv + 5);
+    execvp(argv[at + 1], argv + at + 1);
     _exit(127);
   }
   uint32_t k = 0;
@@ -437,7 +480,7 @@ int main(int argc, char** argv) {
   if (argc >= 2 && strcmp(argv[1], "live") == 0) return live(argc, argv, true);
   if (argc >= 2 && strcmp(argv[1], "live-noconsumer") == 0) return live(argc, argv, false);
   if (argc != 2) {
-    printf("usage: t_audio <dir> | t_audio live|live-noconsumer <file> <out.raw> -- <cmd...>\n");
+    printf("usage: t_audio <dir> | t_audio live|live-noconsumer <file> <out.raw> [options] -- <cmd...>\n");
     return 1;
   }
   return tests(argv[1]);

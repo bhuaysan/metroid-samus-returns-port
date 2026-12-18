@@ -1470,34 +1470,55 @@ EOF
     else
       echo "FAIL: the audio ring without a consumer (exit $ncrc):"; grep -a '^t_audio\|^guest: \|^dsp:' "$LV/au-nc.txt" | tail -n 5; fail=1
     fi
-    # --measure's dsp time with the audio ring in use. f_dsp_frame_count under t_audio live with
-    # --boundary, --capture and --measure 25: the guest waits at the ring inside its audio frames
-    # (the wait stage), so a dsp time that kept that wait would exceed the game's figure, which
-    # excludes it; and a dsp time not reset at each block's start would grow block by block.
-    # Every line: 0 < dsp <= game; the last 5 blocks' median dsp at most twice the first 5 blocks'.
-    rm -rf "$LV/fm-cap" "$LV/fm.bin" "$LV/fm.raw"
+    # --measure's dsp time with the audio ring in use. The same program, capture and block size
+    # run twice: without a consumer (live-noconsumer: no ring wait) and under t_audio live with
+    # a consumer that reads one frame every 1000 us, so the guest waits at the ring's high-water
+    # mark on every audio frame (the measured wait is about 3.4 ms per game frame, 40 times the
+    # DSP work). The ring wait is the wait stage, excluded from the game's figure and from dsp:
+    # the paced dsp stays at the baseline and inside the game's figure, while a ring wait left
+    # in dsp would exceed both, and omitting the wait stage would leave wait near the baseline's
+    # zero. Every paced line: 0 < dsp <= game and wait > 1 ms per frame; the paced dsp median
+    # at most 3 times the baseline's; the last 5 blocks' median dsp at most twice the first 5
+    # blocks' (a dsp time not reset at each block's start would grow block by block).
+    rm -rf "$LV/fm-cap" "$LV/fm0-cap" "$LV/fm.bin" "$LV/fm.raw" "$LV/fm0.bin" "$LV/fm0.raw"
     set +e
-    timeout -s KILL 120 "$BUILD/boundary/t_audio" live "$LV/fm.bin" "$LV/fm.raw" -- sh tools/run-guest.sh "$FIX/guest/f_dsp_frame_count.elf" 60 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$(save_dir f_dsp_frame_count fm)" --frames 400 --capture "$LV/fm-cap" --measure 25 --boundary "$LV/fm.bin" >"$LV/fm.txt" 2>&1; fmrc=$?
+    timeout -s KILL 120 "$BUILD/boundary/t_audio" live-noconsumer "$LV/fm0.bin" "$LV/fm0.raw" -- sh tools/run-guest.sh "$FIX/guest/f_dsp_frame_count.elf" 60 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$(save_dir f_dsp_frame_count fm0)" --frames 400 --capture "$LV/fm0-cap" --measure 25 --boundary "$LV/fm0.bin" >"$LV/fm0.txt" 2>&1; fm0rc=$?
+    timeout -s KILL 120 "$BUILD/boundary/t_audio" live "$LV/fm.bin" "$LV/fm.raw" --read-max 1 --read-pause-us 1000 -- sh tools/run-guest.sh "$FIX/guest/f_dsp_frame_count.elf" 60 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$(save_dir f_dsp_frame_count fm)" --frames 400 --capture "$LV/fm-cap" --measure 25 --boundary "$LV/fm.bin" >"$LV/fm.txt" 2>&1; fmrc=$?
     set -e
-    fm_ok=$(python3 - "$LV/fm.txt" <<'PY'
+    fm_ok=$(python3 - "$LV/fm0.txt" "$LV/fm.txt" <<'PY'
 import re, sys
-lines = [l.rstrip("\n") for l in open(sys.argv[1], errors="replace") if l.startswith("guest: MEASURE frames ")]
 pat = re.compile(r"\| game ([0-9.]+) \|.* \| wait ([0-9.]+) .* \| in the game: dsp ([0-9.]+) ms per frame")
-got = [pat.search(l) for l in lines]
-ok = len(lines) == 15 and all(got)
+def read(path):
+    lines = [l.rstrip("\n") for l in open(path, errors="replace") if l.startswith("guest: MEASURE frames ")]
+    got = [pat.search(l) for l in lines]
+    if len(lines) != 15 or not all(got):
+        return None
+    return [(float(m.group(1)), float(m.group(2)), float(m.group(3))) for m in got]
+base = read(sys.argv[1])
+paced = read(sys.argv[2])
+ok = base is not None and paced is not None
 if ok:
-    game = [float(m.group(1)) for m in got]
-    dsp = [float(m.group(3)) for m in got]
     med = lambda v: sorted(v)[len(v) // 2]
-    ok = all(0 < d <= g for d, g in zip(dsp, game)) and med(dsp[-5:]) <= 2 * med(dsp[:5]) and \
-         sum(float(m.group(2)) for m in got) > 0
+    base_game = [g for g, w, d in base]
+    base_dsp = [d for g, w, d in base]
+    game = [g for g, w, d in paced]
+    wait = [w for g, w, d in paced]
+    dsp = [d for g, w, d in paced]
+    ok = all(0 < d <= g for g, d in zip(base_game, base_dsp)) and \
+         all(0 < d <= g for g, d in zip(game, dsp)) and \
+         all(w > 1.0 for w in wait) and \
+         med(dsp) <= 3 * med(base_dsp) and \
+         med(dsp[-5:]) <= 2 * med(dsp[:5])
 print(1 if ok else 0)
 PY
 )
-    if [ "$fmrc" -eq 0 ] && grep -aqx 't_audio: command exit 4' "$LV/fm.txt" && [ "$fm_ok" = 1 ]; then
+    if [ "$fm0rc" -eq 0 ] && [ "$fmrc" -eq 0 ] && grep -aqx 't_audio: command exit 4' "$LV/fm0.txt" &&
+       grep -aqx 't_audio: audio_written 0' "$LV/fm0.txt" && grep -aqx 't_audio: command exit 4' "$LV/fm.txt" &&
+       grep -aq '^t_audio: [0-9]* frames, [1-9][0-9]* audio frames, timeouts guest 0 audio 0, dropped 0$' "$LV/fm.txt" &&
+       [ "$fm_ok" = 1 ]; then
       echo "ok:   --measure's dsp time with the audio ring in use: inside the game's figure in each of 15 blocks, without the ring's wait, reset per block"
     else
-      echo "FAIL: --measure's dsp time with the audio ring (exit $fmrc):"; grep -a '^t_audio\|^guest: MEASURE' "$LV/fm.txt" | tail -n 5; fail=1
+      echo "FAIL: --measure's dsp time with the audio ring (exit $fm0rc, $fmrc, check $fm_ok):"; grep -a '^t_audio\|^guest: MEASURE' "$LV/fm0.txt" "$LV/fm.txt" | tail -n 5; fail=1
     fi
     # --svc-trace and tools/trace-diff.py.
     # (1) --svc-trace writes each call with the thread slot plus one, and at SendSyncRequest the
