@@ -7,8 +7,8 @@
 // field by field, with what is sent here. Each range recorded from the linear heap is changed
 // after it was sent, so a late copy is caught; the change is recorded before the next GX command
 // that reads memory, with the bytes the guest holds then. VERTS is never flushed and rewritten
-// between the two lists, as the game does with its vertex buffers: the second list must see its
-// second contents.
+// between the two lists, so a recording that relied only on flushes would miss the change: the
+// second list must see its second contents.
 #define MEM ((volatile uint8_t*)DT_LINEAR)            // 0x2000 bytes: byte i is i * 7 + 1
 #define LIST_A ((volatile uint32_t*)(DT_LINEAR + 0x100))
 #define LIST_B ((volatile uint32_t*)(DT_LINEAR + 0x200))

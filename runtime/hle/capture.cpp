@@ -9,8 +9,8 @@
 // handle, address and size (3dbrew "GSPGPU:FlushDataCache",
 // https://www.3dbrew.org/wiki/GSPGPU:FlushDataCache, listed in docs/reference/SOURCES.md);
 // FlushCacheRegions calls svcFlushProcessDataCache for each buffer (3dbrew "GSP Shared Memory",
-// https://www.3dbrew.org/wiki/GSP_Shared_Memory). The game also rewrites linear-heap buffers its
-// draws read without flushing them, so before every GX command that reads memory the linear-heap
+// https://www.3dbrew.org/wiki/GSP_Shared_Memory). Linear-heap buffers that a draw reads may have
+// been rewritten without a flush, so before every GX command that reads memory the linear-heap
 // bytes that changed since they were last recorded are recorded too, found by comparing the heap
 // with a copy of what the recording holds; only the pages written since their last compare are
 // compared (write tracking, below). Nothing here decodes a PICA200 register.
