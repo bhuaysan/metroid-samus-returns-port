@@ -10,7 +10,7 @@ static uint32_t y2r_open(void) {
   svc_call(0x32, &r);
   return cmd[3];
 }
-void test_main(void) {   // SetReceiving checks its buffer (AGENTS.md: guest_range_ok)
+void test_main(void) {   // SetReceiving checks its buffer is mapped writable guest memory
   const uint32_t y2r = y2r_open();
   uint32_t* cmd = t_cmd();
   cmd[0] = 0x00180102u; cmd[1] = 0; cmd[2] = 0x300; cmd[3] = 0x180; cmd[4] = 0;
