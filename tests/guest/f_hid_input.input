@@ -1,0 +1,7 @@
+# The buttons tests/guest/f_hid_input.c is given: from frame 2 on A, from 3 on START and A,
+# from 5 on nothing, from 7 on Y, L and DOWN.
+2 A
+3 START+A
+
+5 none
+7 Y+L+DOWN

@@ -65,9 +65,11 @@ bool dsp_started();
 bool dsp_audio_out_set(const char* path, const char** why);
 // At the idle of VBlank pair `frame` (from 1), called by threads.cpp with the scheduler's lock
 // held: put the events to signal into events[] and return their count; ipc_hid.cpp. With no
-// mapped shared block it writes nothing and returns 0. Without an input source it writes no PAD
-// or touch section; with the accelerometer or gyroscope enabled it writes that sensor's zero
-// update at the virtual clock's `ticks` and returns its event, accelerometer then gyroscope.
+// mapped shared block it writes nothing and returns 0. With --input-script it writes the PAD
+// section and, when the script has a touch part, the touch section, and returns the PAD and touch
+// events. Without an input source it writes no PAD or touch section; with the accelerometer or
+// gyroscope enabled it writes that sensor's zero update at the virtual clock's `ticks` and
+// returns its event, accelerometer then gyroscope.
 // Up to kHidFrameEvents events are returned in one frame; one more stops by name, never overruns.
 constexpr uint32_t kHidFrameEvents = 5;
 uint32_t hid_input_frame(uint32_t frame, uint64_t ticks, KObject** events);

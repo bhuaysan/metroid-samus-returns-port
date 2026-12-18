@@ -126,3 +126,4 @@
 - <https://www.3dbrew.org/wiki/HID:DisableGyroscopeLow> — 2026-12-18 — sha256 29b1bd6b153d9aa10b26afe44f8f6511a7a0645f516b2ec61f53a13d2ea14412
 - <https://www.3dbrew.org/wiki/HID:GetGyroscopeLowRawToDpsCoefficient> — 2026-12-18 — sha256 7c97126f39bc74e37b8a0ad46a167542e196477ce2de96a31f565652169dc6b1
 - <https://www.3dbrew.org/wiki/HID:GetGyroscopeLowCalibrateParam> — 2026-12-18 — sha256 dc10af6a2b34f4cbfafaa5c94324e471843c8682b27452761ffd306da4d3a89c
+- <https://www.3dbrew.org/wiki/RomFS> — 2026-12-18 — sha256 95811da23cb560708f5e60dc6ffce84aae2e36f4bb9286ad3304c43581e306f3

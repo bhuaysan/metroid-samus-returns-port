@@ -1,0 +1,8 @@
+# The touch screen tests/guest/f_hid_touch.c is given: from frame 2 touched at (123, 201),
+# from 3 at the last pixel with A, from 5 not touched, from 6 at (0, 0) with B and the circle pad
+# right, from 8 not touched.
+2 none TOUCH 123 201
+3 A TOUCH 319 239
+5 none
+6 B CPAD 100 0 TOUCH 0 0
+8 none

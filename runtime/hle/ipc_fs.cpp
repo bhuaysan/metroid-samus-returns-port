@@ -13,8 +13,9 @@
 // (https://www.3dbrew.org/wiki/FSFile:Read), "FSFile:Write"
 // (https://www.3dbrew.org/wiki/FSFile:Write), "FSFile:SetSize"
 // (https://www.3dbrew.org/wiki/FSFile:SetSize), "FSFile:Close"
-// (https://www.3dbrew.org/wiki/FSFile:Close), and "Filesystem services"
-// (https://www.3dbrew.org/wiki/Filesystem_services). These pages are listed in
+// (https://www.3dbrew.org/wiki/FSFile:Close), "Filesystem services"
+// (https://www.3dbrew.org/wiki/Filesystem_services) and "RomFS"
+// (https://www.3dbrew.org/wiki/RomFS). These pages are listed in
 // docs/reference/SOURCES.md.
 // Reply headers: the FS:OpenFile page gives 0x08020042 for the success reply; the other FS pages
 // only say "Header code". Such a reply uses the request's command id with one normal word per
@@ -152,6 +153,39 @@ void save_path_name(const char* what, uint32_t type, uint32_t size, uint32_t des
   }
 }
 
+// `n` bytes at `at` of the level-3 image; false when they do not lie inside it.
+bool romfs_pread(uint64_t at, void* to, size_t n) {
+  if (at > g_romfs_size || n > g_romfs_size - at) return false;
+  for (size_t done = 0; done < n;) {
+    const ssize_t r = pread64(g_romfs_fd, static_cast<char*>(to) + done, n - done,
+                              off64_t(g_romfs_offset + at + done));
+    if (r <= 0) return false;
+    done += size_t(r);
+  }
+  return true;
+}
+
+// One metadata entry of a table (3dbrew "RomFS", "Directory Metadata Structure", "File Metadata
+// Structure"): `words` words at `at` of the table, the last of them the name's length in bytes,
+// the name (UTF-16) right after them. True when it lies inside the table and its name is the `n`
+// ASCII characters at `name`.
+bool romfs_entry(uint32_t table, uint32_t length, uint32_t at, uint32_t* w, uint32_t words,
+                 const char* name, size_t n, bool* same) {
+  const uint64_t head = uint64_t(words) * 4;
+  if (at > length || head > length - at || !romfs_pread(uint64_t(table) + at, w, head))
+    return false;
+  const uint32_t bytes = w[words - 1];
+  if (bytes > length - at - head) return false;
+  *same = false;
+  if (bytes != 2 * n) return true;
+  uint16_t text[255];
+  if (!romfs_pread(uint64_t(table) + at + head, text, bytes)) return false;
+  for (size_t i = 0; i < n; ++i)
+    if (text[i] != uint16_t(static_cast<unsigned char>(name[i]))) return true;
+  *same = true;
+  return true;
+}
+
 }  // namespace
 
 bool fs_romfs_set(const char* spec, const char** why) {
@@ -214,6 +248,53 @@ bool fs_romfs_set(const char* spec, const char** why) {
 }
 
 bool fs_romfs_given() { return g_romfs_fd >= 0; }
+
+bool fs_romfs_file(const char* path, uint64_t* offset, uint64_t* size, const char** why) {
+  *why = "an \"@ romfs\" anchor needs --romfs";
+  if (g_romfs_fd < 0) return false;
+  static char text[320];
+  snprintf(text, sizeof text, "the RomFS has no file %s with data", path);
+  *why = text;
+  // 3dbrew "RomFS", "Level 3 Header Format": words 3/4 the directory metadata table's offset and
+  // length, 7/8 the file metadata table's, 9 the file data's offset. The root directory is the
+  // directory table's first entry (offset 0, its parent "self if Root"); every unused link is
+  // 0xFFFFFFFF.
+  uint32_t h[10];
+  if (*path != '/' || !romfs_pread(0, h, sizeof h)) return false;
+  const uint32_t dirs = h[3], dirs_length = h[4], files = h[7], files_length = h[8];
+  // Every entry is at least 0x18 bytes: more steps than that is a loop in the links.
+  uint32_t steps = (dirs_length + files_length) / 0x18 + 1;
+  uint32_t dir = 0;
+  for (const char* p = path + 1;;) {
+    const char* slash = strchr(p, '/');
+    const size_t n = slash != nullptr ? size_t(slash - p) : strlen(p);
+    // A directory: parent, next sibling, first child directory, first file, next in the hash
+    // bucket, name length. A file: parent, next sibling, the u64 data offset (from the file
+    // data's offset), the u64 data size, next in the hash bucket, name length.
+    uint32_t d[6], f[8];
+    bool same = false;
+    if (n == 0 || n > 255 || !romfs_entry(dirs, dirs_length, dir, d, 6, "", 0, &same)) return false;
+    uint32_t at = slash != nullptr ? d[2] : d[3];
+    for (;; at = slash != nullptr ? d[1] : f[1]) {
+      if (at == 0xFFFFFFFFu || steps-- == 0) return false;
+      const bool ok = slash != nullptr ? romfs_entry(dirs, dirs_length, at, d, 6, p, n, &same)
+                                       : romfs_entry(files, files_length, at, f, 8, p, n, &same);
+      if (!ok) return false;
+      if (same) break;
+    }
+    if (slash != nullptr) {
+      dir = at;
+      p = slash + 1;
+      continue;
+    }
+    const uint64_t begin = uint64_t(h[9]) + (f[2] | uint64_t(f[3]) << 32);
+    const uint64_t bytes = f[4] | uint64_t(f[5]) << 32;
+    if (bytes == 0 || begin > g_romfs_size || bytes > g_romfs_size - begin) return false;
+    *offset = begin;
+    *size = bytes;
+    return true;
+  }
+}
 
 bool fs_save_dir_set(const char* dir, const char** why) {
   const size_t length = strlen(dir);
@@ -350,6 +431,7 @@ void fs_request(uint32_t* cmd) {
                  unsigned(cmd[7]));
       char name[0x100];
       save_path_name("OpenFile", cmd[4], cmd[5], cmd[8], cmd[9], name);
+      hid_input_open_seen(name);   // an "@ open" anchor of --input-script
       char path[kHostPathSize];
       save_host_path(path, sizeof path, name);
       const int mode = flags == 1 ? O_RDONLY : O_WRONLY | O_CREAT;
@@ -479,6 +561,7 @@ void fs_file_request(KObject* file, uint32_t* cmd) {
                    save ? "save file" : "RomFS file", (unsigned long long)(offset + done));
         done += uint32_t(n);
       }
+      if (!save) hid_input_romfs_read_seen(offset, size);   // an "@ romfs" anchor of --input-script
       // Reply (the page, Response): header, result, "Total read data".
       cmd[0] = ipc_header(0x802, 2, 0);
       cmd[1] = 0;  // result
