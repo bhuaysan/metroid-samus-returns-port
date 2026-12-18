@@ -12,9 +12,10 @@
 # holds it stops by name instead of reading a guessed address.
 # The reply is read two instructions after the svc, not one: a request Azahar answers later
 # reports site + 4 while gdb steps over the entry breakpoint, before the reply is written.
-# ASSUMPTION: at a site whose following instruction is not `bx lr`, that instruction neither
-# branches nor writes r0 or r4; flips if a site's does. At a site followed by `bx lr`, the
-# return breakpoint is put at the caller's return address in lr instead of site + 8.
+# Per docs/titles/msr.md section 14, at each site whose following instruction is not `bx lr`,
+# that instruction neither branches nor writes r0; the return breakpoint at site + 8 relies on
+# that. At a site followed by `bx lr`, the return breakpoint is put at the caller's return
+# address in lr instead of site + 8.
 # Output is game state: build/oracle/, never git.
 import gdb, time, os
 OUT = os.environ["TRACE_OUT"]; LIMIT = int(os.environ.get("TRACE_LIMIT", "1500"))
