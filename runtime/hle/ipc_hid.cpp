@@ -752,15 +752,19 @@ void hid_gx_state_load(const StateGx& s) {
 }
 
 namespace {
-// FNV-1a 64 of the script as hid_input_script_set parsed it: every line's words, then every
-// anchor's kind, name, first line and RomFS range. A load needs the same script.
+// FNV-1a 64 of the script as hid_input_script_set parsed it: whether it has a touch section,
+// every line's words, then every anchor's kind, name, first line and RomFS range. A line with
+// " TOUCH up" has zero touch_xy and touch_down like a line without it, but sets g_script_touch,
+// which decides whether the touch section is written. A load needs the same script.
 uint64_t script_hash() {
   uint64_t h = 14695981039346656037ull;
   auto add = [&h](const void* p, size_t n) {
     for (size_t i = 0; i < n; ++i) h = (h ^ static_cast<const uint8_t*>(p)[i]) * 1099511628211ull;
   };
+  const uint32_t touch = g_script_touch ? 1u : 0u;
   add(&g_script_count, 4);
   add(&g_anchor_count, 4);
+  add(&touch, 4);
   for (uint32_t i = 0; i < g_script_count; ++i) {
     const ScriptLine& l = g_script[i];
     const uint32_t w[10] = {l.frame,    l.pad,        l.cpad,  l.anchor,

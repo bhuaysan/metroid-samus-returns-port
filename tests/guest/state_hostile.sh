@@ -226,6 +226,13 @@ hostile hid_script 12 0 80 0 "another input script" "saved with another --input-
 hostile hid_lines 12 0 48 100 "another number of script lines" "saved with another --input-script"
 hostile hid_anchors 12 0 56 1 "an anchor count without its HIDANCHOR records" "the hid:USER record's anchors are not its HIDANCHOR records"
 hostile hid_touch_y 12 0 68,72 0x00F00000,1 "a touch below the screen (y 240)" "the hid:USER record is malformed"
+# A script line with TOUCH up writes the touch section though touch_xy and touch_down are both 0:
+# the script hash must refuse loading the state under a script without that flag.
+mkdir -p "$T/hid_touch_up"
+cp -R "$T/hid/." "$T/hid_touch_up/"
+sed 's/^5 none$/5 none TOUCH up/' tests/guest/f_hid_input.input >"$T/hid_touch_up.input"
+ARGS="--romfs $FX/romfs.bin:0x1000:0x1800 --frames 10 --input-script $T/hid_touch_up.input"
+judge hid_touch_up "a script line 5 with TOUCH up" "saved with another --input-script"
 # APT:U (record 10, StateApt): f_apt_notify at frame 3. Words: 0 the lock, 4/8 the events, 12
 # Enable, 20 the parameter's command, 24 the notification, 28-40 the sleep and HOME flags.
 source_state apt f_apt_notify 3 --frames 7 --input-script tests/guest/f_apt_notify.input
