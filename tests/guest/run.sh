@@ -501,7 +501,7 @@ PY
     TS="$FIX/trace-diff-syn"; rm -rf "$TS"; mkdir -p "$TS"
     { e 1 00010003 00100010 00010002,00000020,00000000,00000000; r 1 00100010 00010040,00000000,00000000,00000000
       e 1 00010003 00100020 00050100,3a545041,00000041,00000005; r 1 00100020 00050042,00000000,04000000,00010005
-      echo 'svc 0x08 th=1 r0=00000018 r1=00447f48 r2=005b9368 r3=005b9368 r4=fffffffe lr=0030dcac site=0042218c'
+      echo 'svc 0x08 th=1 r0=00000018 r1=00180020 r2=00180028 r3=00180028 r4=fffffffe lr=00100050 site=00100070'
       e 2 00010005 00100030 00010040,00000000,00000000,00000000; r 2 00100030 00010080,00000000,00000000,00000000
       e 1 00010005 00100040 00020080,00000000,00000000,00000000; r 1 00100040 00020040,00000000,00000000,00000000
       e 1 00010005 00100060 00030000,00000000,00000000,00000000; r 1 00100060 00030040,00000000,00000000,00000000
@@ -526,7 +526,7 @@ PY
        grep -qx '  azahar: site 00100060 APT:A cmd 00030000 -> r0 00000000 reply 00030040 result c8a0cc02' "$TS/result.out" &&
        [ "$d3" -eq 1 ] && grep -qx '  only in azahar: APT:A cmd 00040000 (request): 1, first at our request 4' "$TS/poll.out" &&
        ! grep -q '^  reply:' "$TS/poll.out" &&
-       [ "$d4" -eq 0 ] && [ "$(tr '\n' '|' <"$TS/sites.out")" = "100010 32|100020 32|100030 32|100040 32|100060 32|42218c 8|" ]; then
+       [ "$d4" -eq 0 ] && [ "$(tr '\n' '|' <"$TS/sites.out")" = "100010 32|100020 32|100030 32|100040 32|100060 32|100070 8|" ]; then
       echo "ok:   trace-diff names handles by service and threads by first request, reports a changed result and a request more"
     else
       echo "FAIL: trace-diff (exits $d1 $d2 $d3 $d4)"; cat "$TS/same.out" "$TS/result.out" "$TS/poll.out" | head -20; fail=1
