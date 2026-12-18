@@ -328,6 +328,17 @@ else
   echo "FAIL: fs:USER archive-changed flag across a save and load (exit $rc):"
   grep -a '^guest: STATE\|^guest: STOP\|^debug: PASS' "$T/changed.save.log" "$T/changed.load.log"; fail=1
 fi
+# A save refused with a reason returned by the scheduler prints that reason, not an empty one.
+run "$T/refused.log" "$FX/t_state_refused.elf" 30 "$G" $OPTS --state-save-at 1 "$T/refused.state"
+if [ "$rc" -eq 0 ] && [ ! -e "$T/refused.state" ] &&
+   grep -aqx 'guest: STATE refused at frame 1: the main thread has exited' "$T/refused.log" &&
+   grep -aq '^debug: PASS state_refused' "$T/refused.log"; then
+  checks=$((checks + 1))
+else
+  echo "FAIL: a save refusal with a named reason (exit $rc):"
+  grep -a '^guest: STATE\|^debug:' "$T/refused.log"; fail=1
+fi
+
 # c_state_ro_heap: a read-only heap page, mapped anew by the load, stays read-only (V's write at
 # frame 4 kills the loaded run as it kills the uninterrupted one); a thread that exits after the
 # load, and a CreateThread after it, give the uninterrupted run's lines. No core file.

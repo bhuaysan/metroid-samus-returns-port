@@ -1069,8 +1069,8 @@ namespace {
 // The save at this pair into `dir`, its STATE line printed; true when it was saved.
 bool save_now(uint32_t frame, bool timeout, const char* dir) {
   char why[512] = "";
-  if (refusal(why, sizeof why) != nullptr) {
-    fprintf(stderr, "guest: STATE refused at frame %u: %s\n", unsigned(frame), why);
+  if (const char* refused = refusal(why, sizeof why)) {
+    fprintf(stderr, "guest: STATE refused at frame %u: %s\n", unsigned(frame), refused);
     return false;
   }
   g_thread_count = threads_state_save(&g_sched, g_threads, timeout);
