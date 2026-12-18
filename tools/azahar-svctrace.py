@@ -14,8 +14,9 @@
 # reports site + 4 while gdb steps over the entry breakpoint, before the reply is written.
 # Per docs/titles/msr.md section 14, at each site whose following instruction is not `bx lr`,
 # that instruction neither branches nor writes r0; the return breakpoint at site + 8 relies on
-# that. At a site followed by `bx lr`, the return breakpoint is put at the caller's return
-# address in lr instead of site + 8.
+# that. At a site followed by `bx lr` whose command buffer was found in a register at entry, the
+# return breakpoint is put at the caller's return address in lr instead of site + 8; the bare
+# thunk has no register holding TLS + 0x80 and stops by name at entry.
 # Output is game state: build/oracle/, never git.
 import gdb, time, os
 OUT = os.environ["TRACE_OUT"]; LIMIT = int(os.environ.get("TRACE_LIMIT", "1500"))
@@ -65,6 +66,8 @@ class Entry(gdb.Breakpoint):
         f.write(line + "\n"); n[0] += 1
         at_limit = n[0] >= LIMIT
         if self.imm == 0x32 and self.bx_lr and not at_limit:
+            # Reached only when the command buffer was found in a register above; the bare
+            # thunk with none stops by name at entry (docs/titles/msr.md section 14).
             CallerReturn(reg("lr"), th)
         return at_limit
 class Return(gdb.Breakpoint):

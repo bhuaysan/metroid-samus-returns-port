@@ -342,5 +342,8 @@ thread-local-storage block by the kernel (3dbrew "Thread Local Storage", listed 
 At the 50 sites other than `0x002fd750`, the instruction after `svc #0x32` is `and r1, r0, #...`
 (31 sites), `ands r1, r0, #...` (18 sites) or `stm r5, {r6, r8}` (`0x004267a8`, after the site
 at `0x004267a4`); none of them branches or writes `r0` or `r4`. At `0x002fd750` the following
-instruction is `bx lr`, so `site + 8` (`0x002fd758`) lies in the next function; the reply is
-read at the caller's return address in `lr`.
+instruction is `bx lr`, so `site + 8` (`0x002fd758`) lies in the next function. When
+`tools/azahar-svctrace.py` locates the command buffer in a register at a site followed by
+`bx lr`, it puts the return breakpoint at the caller's return address in `lr` instead of
+`site + 8`. At the bare `0x002fd750` thunk no register holds TLS `+0x80` at the `svc`, so the
+script stops by name at entry and never reads a reply there.
