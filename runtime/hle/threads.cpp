@@ -1040,8 +1040,13 @@ const char* threads_state_check(const StateThread* threads, uint32_t n, const St
       return "a thread record is malformed";
     for (uint32_t j = 0; j < k; ++j)
       if (threads[j].object == s.object) return "two thread records name one thread object";
-    for (uint32_t i = 0; i < s.wait_count; ++i)
+    for (uint32_t i = 0; i < s.wait_count; ++i) {
       if (s.wait[i] >= objects_n) return "a thread record is malformed";
+      const uint32_t kind = objects[s.wait[i]].kind;
+      if (kind != uint32_t(ObjKind::event) && kind != uint32_t(ObjKind::thread) &&
+          kind != uint32_t(ObjKind::semaphore) && kind != uint32_t(ObjKind::mutex))
+        return "a thread record is malformed";
+    }
     // The addresses, against what the code that stored them could have stored (the ranges are
     // the state's, already checked). guest_resume (entry.s) pushes pc onto the guest stack at
     // sp - 4, then pops it into the host's pc: unchecked, either runs or writes outside guest

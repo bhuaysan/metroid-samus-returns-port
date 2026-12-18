@@ -96,6 +96,27 @@ hostile stack_top 8 1 324 0x50000000 "a thread's stack top outside guest memory"
 # (threads_state_check).
 hostile poll_mark 8 0 332 1 "a waiting thread marked as in a poll yield" "a thread record is malformed"
 hostile poll_cont 8 0 44 6 "a thread in Cont::poll without the poll mark" "a thread record is malformed"
+# A wait entry naming a session (not an event, thread, semaphore or mutex), with the two objects'
+# reference counts moved to match so only the kind check can refuse it.
+mkdir -p "$T/wait_session"
+python3 -c "
+import struct,sys
+d=bytearray(open(sys.argv[1],'rb').read()); at=24; th=[]; objs=[]
+while at < len(d):
+    t,n=struct.unpack_from('<II',d,at)
+    if t == 4: objs.append(at)
+    if t == 8: th.append(at)
+    at+=8+n
+    if t == 0: break
+thread=th[0]; old=struct.unpack_from('<I',d,thread+8+52)[0]
+sess=next(i for i,o in enumerate(objs) if struct.unpack_from('<I',d,o+8)[0] == 4)
+assert sess != old
+struct.pack_into('<I',d,thread+8+52,sess)
+for idx,delta in ((old,-1),(sess,1)):
+    o=objs[idx]; refs=struct.unpack_from('<I',d,o+8+4)[0]
+    struct.pack_into('<I',d,o+8+4,refs+delta)
+open(sys.argv[2]+'/guest.bin','wb').write(d)" "$SRC" "$T/wait_session"
+judge wait_session "a wait entry naming a session" "a thread record is malformed"
 # OBJECT #5, the GSP block: its size a (offset 8) past the shared-block area; mapped at an
 # address of the area that no stored range has. OBJECT #2, a session: service 4, an fs file
 # (whose c would be a host descriptor).
