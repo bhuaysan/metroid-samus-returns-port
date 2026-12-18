@@ -205,7 +205,8 @@ void svc_kept_write() {
 // fault and is raised again (their default action ends the process, man7.org signal(7),
 // https://man7.org/linux/man-pages/man7/signal.7.html: "Term", "Core").
 // ASSUMPTION: the device kernel reports a signal sent through F_SETSIG for a fault signal
-// with si_code <= 0; flips if it sends POLL_IN (1) there, which would be taken for a fault.
+// with a si_code that is not a fault code (<= 0 or SI_KERNEL); flips if it sends a fault code
+// such as POLL_IN (1) there, which would be taken for a fault.
 // The exit status stays the signal's (139 SIGSEGV, 134 SIGABRT, 143 SIGTERM). SIGKILL and
 // SIGSTOP cannot be caught, blocked or ignored (man7.org signal(7)): a run killed by SIGKILL
 // writes nothing.

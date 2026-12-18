@@ -896,11 +896,10 @@ PY
     # (d) Each fatal signal the handler names that a run can be sent here ends the guest with
     # its own status (128 + n), after the 64 kept lines. SIGINT is in (g); SIGQUIT is not here.
     # SIGABRT is not here: the host's qemu-arm ends by a SIGABRT sent to it without passing it to
-    # the program. SIGILL, SIGFPE and SIGSEGV go to the guest's main thread (tgkill; its tid is
-    # epid), the others to the process (kill). qemu-arm's own helper thread leaves exactly those
-    # three unblocked, and one the kernel hands to it crashes qemu-arm in its host signal handler:
-    # exit 139, no ring written. The device has no such thread; the guest's handler treats
-    # SI_TKILL as it treats SI_USER (si_code <= 0: raised again).
+    # the program. SIGILL, SIGFPE and SIGSEGV are sent to the guest's main thread (tgkill; its
+    # tid is epid) so that qemu-arm's own helper thread does not receive them; the others go to
+    # the process (kill). The guest's handler treats SI_TKILL as it treats SI_USER (si_code <= 0:
+    # raised again).
     for sg in HUP:129 BUS:135 ILL:132 TRAP:133 FPE:136 SEGV:139; do
       s=${sg%:*} want=${sg#*:}
       endless "d$s"
