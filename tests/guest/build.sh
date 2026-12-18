@@ -5,8 +5,8 @@
 #   t_*.c                C tests on guest_test.h; each must print "PASS <name>"
 #   s_*.c                C programs the loader must STOP (exit 3) before they can pass
 #   c_*.c                C programs the host must kill (SIGSEGV, exit 139) after "debug: VRAM read"
-#   b_*.c                f_ programs for the boundary's input block; tests/guest/run.sh runs them
-#                        only under tests/boundary/t_input
+#   b_*.c                f_ programs for the boundary's input block and audio ring; tests/guest/run.sh
+#                        runs them only under tests/boundary's t_input and t_audio checks
 # Usage: sh tests/guest/build.sh <out-dir>
 set -eu
 OUT=$(mkdir -p "${1:?usage: build.sh <out-dir>}" && cd "$1" && pwd)

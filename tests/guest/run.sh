@@ -1473,16 +1473,23 @@ EOF
     # The guest's three audio-ring end paths in capture_boundary_audio. With a consumer that
     # reads nothing and a high-water mark of 1, the guest writes its first audio frame and waits
     # at the next inside its audio frame. Asking it to stop ends it with exit 5 and its line.
+    # The guest has no GSP session or VBlank relay, so no frame publish can take the stop at
+    # the frame queue while it runs; if the audio path ignored kStop, the program would wake
+    # for its three audio frames and exit 0 by ExitProcess instead (with its PASS line, though
+    # at_exit's publish may print the same END line).
     rm -f "$LV/au-stop.bin" "$LV/au-stop.raw"
     set +e
-    timeout -s KILL 120 "$BUILD/boundary/t_audio" live "$LV/au-stop.bin" "$LV/au-stop.raw" --stop-at-wait 0 --high-water 1 --wait-ms 2000 -- sh tools/run-guest.sh "$FIX/guest/f_dsp_frame_count.elf" 60 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$(save_dir f_dsp_frame_count au-stop)" --frames 100 --boundary "$LV/au-stop.bin" >"$LV/au-stop.txt" 2>&1; stprc=$?
+    timeout -s KILL 120 "$BUILD/boundary/t_audio" live "$LV/au-stop.bin" "$LV/au-stop.raw" --stop-at-wait 0 --high-water 1 --wait-ms 2000 -- sh tools/run-guest.sh "$FIX/guest/b_dsp_audio_stop.elf" 60 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$(save_dir b_dsp_audio_stop au-stop)" --boundary "$LV/au-stop.bin" >"$LV/au-stop.txt" 2>&1; stprc=$?
     set -e
     if [ "$stprc" -eq 0 ] && grep -aqx 't_audio: command exit 5' "$LV/au-stop.txt" &&
+       grep -aqx 't_audio: audio_written 1' "$LV/au-stop.txt" &&
        grep -aqx 'guest: END the app asked to stop after 0 frames' "$LV/au-stop.txt" &&
-       grep -aq '^t_audio: 0 frames, 0 audio frames, timeouts guest 0 audio 0, dropped 0$' "$LV/au-stop.txt"; then
+       grep -aq '^t_audio: 0 frames, 0 audio frames, timeouts guest 0 audio 0, dropped 0$' "$LV/au-stop.txt" &&
+       ! grep -aqx 'debug: PASS dsp_audio_stop' "$LV/au-stop.txt" &&
+       ! grep -aqx 'guest: EXIT ExitProcess' "$LV/au-stop.txt"; then
       echo "ok:   the app's stop request while the guest waits at the audio ring ends it with exit 5"
     else
-      echo "FAIL: the app's stop at the audio ring (exit $stprc):"; grep -a '^t_audio\|^guest: END\|^guest: STOP' "$LV/au-stop.txt" | tail -n 4; fail=1
+      echo "FAIL: the app's stop at the audio ring (exit $stprc):"; grep -a '^t_audio\|^guest: END\|^guest: STOP\|^debug: PASS' "$LV/au-stop.txt" | tail -n 4; fail=1
     fi
     # The app dies while the guest waits at the ring: it exits at once, releasing its lock, and
     # the guest's wait times out, counts one audio timeout and ends with exit 6 and its line.
