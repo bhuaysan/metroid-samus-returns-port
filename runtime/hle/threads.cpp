@@ -299,6 +299,7 @@ void end_if_done() {
   if (g_stop_at != 0 && g_frames == g_stop_at)
     hle_stop("forced at frame %u (test)", unsigned(g_frames));
   if (g_frames_max != 0 && g_frames == g_frames_max) {
+    hid_input_report_unseen();
     fprintf(stderr, "dsp: %u audio frames\n", unsigned(g_audio_frames));
     fprintf(stderr, "guest: END after %u frames\n", unsigned(g_frames));
     exit(4);
