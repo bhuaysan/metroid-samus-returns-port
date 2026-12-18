@@ -1,9 +1,8 @@
-// The graphics service "gsp::Gpu": its shared memory, interrupt relay queue, VBlank pair and
-// non-transfer commands. Command headers and shared memory layout: 3dbrew "GSP Shared Memory"
-// (https://www.3dbrew.org/wiki/GSP_Shared_Memory) and each command's saved page (see
-// docs/reference/SOURCES.md). The GX transfer commands 0 (RequestDMA), 3 (DisplayTransfer) and 4
-// (TextureCopy) and the completion queue are not part of this module yet; their GX command ids
-// stop by name.
+// The graphics service "gsp::Gpu": its shared memory, interrupt relay queue, VBlank pair, GX
+// transfer commands and their completion queue. Command headers and shared memory layout: 3dbrew
+// "GSP Shared Memory" (https://www.3dbrew.org/wiki/GSP_Shared_Memory) and each command's saved
+// page (see docs/reference/SOURCES.md). GX transfer commands 3 and 4 are acknowledged without
+// touching their buffers; command 0, RequestDMA, copies its bytes.
 #include <string.h>
 #include <sys/mman.h>
 
@@ -44,13 +43,14 @@ constexpr uint32_t kQueue = 0x800, kQueueEntries = 15;
 // relay event is signalled. PDC entries are capped at a count of 0x20; the other interrupts at
 // 0x34.
 constexpr uint32_t kInterruptList = 0xC, kInterruptEntries = 0x34, kInterruptPdcEntries = 0x20;
-constexpr uint8_t kInterruptPdc0 = 2, kInterruptPdc1 = 3, kInterruptP3D = 5;   // 0=PSC0, 1=PSC1,
-// 2=PDC0/VBlankTop, 3=PDC1/VBlankBottom, 4=PPF, 5=P3D, 6=DMA
+constexpr uint8_t kInterruptPdc0 = 2, kInterruptPdc1 = 3, kInterruptPpf = 4, kInterruptP3D = 5,
+                  kInterruptDma = 6;   // 0=PSC0, 1=PSC1; 2=PDC0/VBlankTop, 3=PDC1/VBlankBottom
 
 // This title's LINEAR memory region: 0x30000000-0x38000000, because its kernel release is
 // 0x0234, at least 0x022c (docs/titles/msr.md sections 4 and 8; 3dbrew "Memory Management",
 // https://www.3dbrew.org/wiki/Memory_Management).
 constexpr uint32_t kLinearBase = 0x30000000, kLinearEnd = 0x38000000;
+constexpr uint32_t kVramEnd = kVram + kVramSize;
 
 // "GSP fills the interrupt list, then triggers the event set with RegisterInterruptRelayQueue"
 // (3dbrew "GSP Shared Memory", Interrupt Queue). An index or count of 0x34 or more stops.
@@ -61,6 +61,154 @@ void gsp_raise_interrupt(uint8_t id) {
   list[kInterruptList + (list[0] + list[1]) % kInterruptEntries] = id;
   list[1] = uint8_t(list[1] + 1);
   threads_signal(g_interrupt_event);
+}
+
+// The completion interrupts of GX commands, in the order the commands finished. They are queued
+// by gsp_vblank when no guest thread can run, before any VBlank; gsp_complete adds one and stops
+// at 0x34, the interrupt list's maximum count (3dbrew "GSP Shared Memory", Interrupt Queue).
+uint8_t g_done[kInterruptEntries];
+uint32_t g_done_count = 0;
+void gsp_complete(uint8_t id) {
+  if (g_done_count == kInterruptEntries) hle_stop("GSP: 0x34 completion interrupts pending");
+  g_done[g_done_count++] = id;
+}
+
+// A buffer of a transfer: "Addresses should be aligned to 8 bytes and should be in linear, QTM or
+// VRAM memory" (3dbrew "GSP Shared Memory",
+// https://www.3dbrew.org/wiki/GSP_Shared_Memory, DisplayTransfer). A VRAM buffer must lie inside
+// VRAM, 0x1F000000-0x1F600000 (3dbrew "Memory layout",
+// https://www.3dbrew.org/wiki/Memory_layout); nothing here reads or writes it for
+// DisplayTransfer or TextureCopy. A linear buffer must lie in this title's LINEAR region
+// 0x30000000-0x38000000 and be mapped guest memory (docs/titles/msr.md sections 4 and 8; 3dbrew
+// "Memory Management", https://www.3dbrew.org/wiki/Memory_Management). QTM is not modelled:
+// false.
+bool gx_buffer_ok(uint32_t addr, uint64_t size) {
+  if ((addr & 7) != 0) return false;
+  if (addr >= kVram && addr < kVramEnd) return size <= kVramEnd - addr;
+  return addr >= kLinearBase && addr < kLinearEnd && size <= kLinearEnd - addr &&
+         guest_range_ok(addr, uint32_t(size));
+}
+
+// GX command 0, RequestDMA: word 1 the source, 2 the destination, 3 the size, 7 "flush source
+// (0 = don't flush, 1 = flush)" (3dbrew "GSP Shared Memory",
+// https://www.3dbrew.org/wiki/GSP_Shared_Memory, RequestDMA). A DMA is a plain copy, so it is
+// done here. "When the destination address is within VRAM, GSP places itself as the destination
+// process: this makes it possible to transfer data in VRAM without needing it listed in the
+// destination process exheader mappings." "The source buffer must be mapped as readable in the
+// source process ... otherwise GSP calls svcBreak." A size of 0 and a flush other than 0 or 1 are
+// on no page: they stop. A flush has nothing to flush (our GPU reads nothing from guest memory
+// yet). Its end queues DMA, interrupt 6, through gsp_complete.
+// ASSUMPTION: only a destination inside VRAM is answered; the page also allows both addresses in
+// the process with rendering rights, but this port models only the VRAM destination; flips if the
+// game sends a RequestDMA to memory outside VRAM.
+void gx_request_dma(const uint32_t* entry) {
+  // "Any process must have acquired rendering rights, otherwise the command does nothing."
+  if (!g_right) hle_stop("RequestDMA without the rendering rights");
+  const uint32_t src = entry[1], dst = entry[2], size = entry[3];
+  if (size == 0 || entry[7] > 1 || dst < kVram || dst >= kVramEnd || size > kVramEnd - dst ||
+      !guest_range_ok(src, size))
+    hle_stop("RequestDMA 0x%08x to 0x%08x size 0x%x flush %u", unsigned(src), unsigned(dst),
+             unsigned(size), unsigned(entry[7]));
+  // Only the thread that holds the guest lock runs, so no game code sees VRAM writable.
+  void* vram = reinterpret_cast<void*>(kVram);
+  if (mprotect(vram, kVramSize, PROT_READ | PROT_WRITE) != 0) hle_stop("RequestDMA: mprotect");
+  memmove(reinterpret_cast<void*>(dst), reinterpret_cast<const void*>(src), size);
+  if (mprotect(vram, kVramSize, PROT_READ) != 0) hle_stop("RequestDMA: mprotect");
+  gsp_complete(kInterruptDma);
+}
+
+// GX command 3, DisplayTransfer: word 1 the source, 2 the destination, 3 the source and 4 the
+// output dimensions (width in bits 0-15, height in 16-31), 5 the flags (3dbrew "GSP Shared
+// Memory", https://www.3dbrew.org/wiki/GSP_Shared_Memory, DisplayTransfer; 3dbrew "GPU/External
+// Registers", https://www.3dbrew.org/wiki/GPU/External_Registers, Transfer Engine). The transfer
+// is acknowledged and not done: neither buffer is read or written, it counts as finished at once
+// and queues PPF (4) through gsp_complete. Only the documented tiled->linear transfers that
+// "Has interrupt" are accepted; every other mode or pair of formats stops.
+void gx_display_transfer(const uint32_t* entry) {
+  // PPF is not PDC: "other interrupts are only sent to the process with rendering rights"
+  // (GSP Shared Memory, Interrupt Queue).
+  if (!g_right) hle_stop("DisplayTransfer without the rendering rights");
+  const uint32_t src = entry[1], dst = entry[2], flags = entry[5];
+  const uint32_t in_w = entry[3] & 0xFFFF, in_h = entry[3] >> 16;
+  const uint32_t out_w = entry[4] & 0xFFFF, out_h = entry[4] >> 16;
+  const uint32_t in_fmt = flags >> 8 & 7, out_fmt = flags >> 12 & 7;
+  // Transfer flags: bit 0 flip, bit 2 crop, bits 8-10 and 12-14 the formats, bits 24-25 the
+  // downscale (1 2x1, 2 2x2, "3 = invalid"); every other bit is another mode (linear->tiled,
+  // TextureCopy, tiled->tiled, 32x32 blocks) or "Not writable" (GPU/External Registers, Transfer
+  // flags). Formats 0-4: RGBA8, RGB8, RGB565, RGB5A1, RGBA4 (Framebuffer color formats). "Has
+  // interrupt": RGBA8 to any, RGB8 to RGB8, a 16-bit format to a 16-bit one.
+  const bool pair = in_fmt == 0 || (in_fmt == 1 && out_fmt == 1) || (in_fmt >= 2 && out_fmt >= 2);
+  // Tiled to linear: "Output dimensions must not be bigger than input ones", "Width
+  // dimensions must be >= 64", "Height dimensions must be >= 16"; bit 2 "is required when the
+  // output width is less than the input width". With a downscale "input and output dimensions
+  // should be the same ... and width/2 must also follow alignment constraints" (GPU/External
+  // Registers, Tiled to linear).
+  // ASSUMPTION: width alignment is checked in pixels, the stricter reading; the page says
+  // "aligned to 16 bytes when doing RGB8 transfers" and "aligned to 8 bytes" otherwise; flips if
+  // the game sends a width that is a multiple of 8 pixels but not 16 in an RGB8 transfer.
+  const uint32_t align = in_fmt == 1 || out_fmt == 1 ? 16 : 8;
+  const uint32_t scale = flags >> 24 & 3;
+  if (scale == 3 || (scale != 0 && (in_w != out_w || in_h != out_h || in_w / 2 % align != 0)) ||
+      (flags & ~0x03007705u) != 0 || in_fmt > 4 || out_fmt > 4 || !pair || out_w > in_w ||
+      out_h > in_h || out_w < 64 || out_h < 16 || in_w % align != 0 || out_w % align != 0 ||
+      (out_w < in_w && (flags & 4) == 0))
+    hle_stop("DisplayTransfer %ux%u to %ux%u flags 0x%08x", unsigned(in_w), unsigned(in_h),
+             unsigned(out_w), unsigned(out_h), unsigned(flags));
+  static constexpr uint64_t kBytes[5] = {4, 3, 2, 2, 2};   // per pixel, by format
+  if (!gx_buffer_ok(src, uint64_t(in_w) * in_h * kBytes[in_fmt]) ||
+      !gx_buffer_ok(dst, uint64_t(out_w) * out_h * kBytes[out_fmt]))
+    hle_stop("DisplayTransfer 0x%08x to 0x%08x", unsigned(src), unsigned(dst));
+  gsp_complete(kInterruptPpf);
+}
+
+// The bytes one side of a TextureCopy spans: `size` bytes in lines of `width` bytes, `gap` bytes
+// skipped after each line; "Gaps do not count towards the total size of the transfer" (3dbrew
+// "GPU/External Registers", https://www.3dbrew.org/wiki/GPU/External_Registers, TextureCopy), so
+// no gap follows the last line.
+uint64_t gx_copy_span(uint32_t size, uint32_t width, uint32_t gap) {
+  if (gap == 0) return size;
+  const uint64_t lines = size / width, rest = size % width, line = uint64_t(width) + gap;
+  return rest != 0 ? lines * line + rest : lines * line - gap;
+}
+
+// GX command 4, TextureCopy: word 1 the source, 2 the destination, 3 the size, 4 "Line width |
+// (gap << 16)", 5 "Same as above, for the destination", 6 the flags (3dbrew "GSP Shared
+// Memory", https://www.3dbrew.org/wiki/GSP_Shared_Memory, TextureCopy). It "sets the Texture
+// Copy registers": the size "in bytes" (bits 0-3 unused: gbatek GPU_MEMCOPY_TEX_SIZE,
+// https://problemkaputt.de/gbatek.htm), the line widths and gaps "in 16 byte units" (3dbrew
+// "GPU/External Registers", Transfer Engine). As DisplayTransfer, the copy is acknowledged here
+// and not done: neither buffer is read or written. Its end queues PPF, the transfer engine's
+// interrupt ("Ready IRQ ... PPF", gbatek GPU_MEMCOPY_CNT; id 4 in GSP Shared Memory, Interrupt
+// Queue), through gsp_complete.
+// Flags: bit 3 "TextureCopy mode"; "All bits of the control register are ignored, except ...
+// bit 2, which must be set when gaps are used" (GPU/External Registers); "GSP doesn't enforce
+// bit3" (GSP Shared Memory, TextureCopy), and without it the engine runs a DisplayTransfer.
+// Accepted: bit 3 set and no other bit but 2; with bit 2 clear both gaps 0 (a contiguous copy),
+// with it set both widths not 0. "When in contiguous mode the size must be at least 16; when in
+// gap mode, the size must be at least 192" (GPU/External Registers, TextureCopy), and the size
+// register counts 16-byte units: a smaller size or one not a multiple of 16 stops, as does every
+// other combination, a buffer outside linear memory and VRAM, and a source and destination that
+// share a byte (no page says what the engine does then).
+void gx_texture_copy(const uint32_t* entry) {
+  // PPF is not PDC: "other interrupts are only sent to the process with rendering rights"
+  // (GSP Shared Memory, Interrupt Queue).
+  if (!g_right) hle_stop("TextureCopy without the rendering rights");
+  const uint32_t src = entry[1], dst = entry[2], size = entry[3], flags = entry[6];
+  const uint32_t in_w = (entry[4] & 0xFFFF) * 16, in_gap = (entry[4] >> 16) * 16;
+  const uint32_t out_w = (entry[5] & 0xFFFF) * 16, out_gap = (entry[5] >> 16) * 16;
+  const bool gaps = (flags & 4) != 0;
+  if ((flags & ~0xCu) != 0 || (flags & 8) == 0 || size % 16 != 0 ||
+      (gaps ? in_w == 0 || out_w == 0 || size < 192 : in_gap != 0 || out_gap != 0 || size < 16))
+    hle_stop("TextureCopy size 0x%x in 0x%08x out 0x%08x flags 0x%08x", unsigned(size),
+             unsigned(entry[4]), unsigned(entry[5]), unsigned(flags));
+  const uint64_t in_span = gx_copy_span(size, in_w, in_gap);
+  const uint64_t out_span = gx_copy_span(size, out_w, out_gap);
+  if (!gx_buffer_ok(src, in_span) || !gx_buffer_ok(dst, out_span) ||
+      (src < dst + out_span && dst < src + in_span))
+    hle_stop("TextureCopy 0x%08x+0x%llx to 0x%08x+0x%llx", unsigned(src),
+             static_cast<unsigned long long>(in_span), unsigned(dst),
+             static_cast<unsigned long long>(out_span));
+  gsp_complete(kInterruptPpf);
 }
 
 // GX command 5, FlushCacheRegions: up to three buffers, each an address and a size; a size of
@@ -96,18 +244,32 @@ void gx_process_command_list(const uint32_t* entry) {
 
 }  // namespace
 
-// Queue a VBlank pair for the game when no guest thread can run (threads.cpp, idle_vblank):
-// 3dbrew "GSP Shared Memory" (https://www.3dbrew.org/wiki/GSP_Shared_Memory, Interrupt Queue)
-// gives the list ids 2 (PDC0, VBlank top) and 3 (PDC1, VBlank bottom), the max PDC count 0x20,
+// Queue pending GX completions or a VBlank pair for the game when no guest thread can run
+// (threads.cpp, idle_vblank). 3dbrew "GSP Shared Memory"
+// (https://www.3dbrew.org/wiki/GSP_Shared_Memory, Interrupt Queue) gives the list ids 2 (PDC0,
+// VBlank top), 3 (PDC1, VBlank bottom), 4 (PPF), 5 (P3D) and 6 (DMA), the max PDC count 0x20,
 // flags bit 0 = skip PDC, and that GSP fills the interrupt list then triggers the event from
-// RegisterInterruptRelayQueue. Each id is checked before it is written: PDC0 may bring the count
-// to 0x20, PDC1 then stops with a full PDC count, and an index past the list stops too. Returns
-// the relay event to signal, or nullptr when the game cannot be told (not registered, not
-// mapped, or skip-PDC set).
+// RegisterInterruptRelayQueue. Pending completions come first, in the order the commands
+// finished, after the unread entries; "skip PDC" does not hold them back and they count no frame
+// (*pair stays false). A full list, count 0x34, stops by name. With none pending, PDC0 then PDC1
+// go in the same way and *pair is true; each id is checked before it is written: PDC0 may bring
+// the count to 0x20, PDC1 then stops with a full PDC count, and an index past the list stops too.
+// Returns the relay event to signal, or nullptr when the game cannot be told (not registered,
+// not mapped, or skip-PDC set with no completion pending).
 KObject* gsp_vblank(bool* pair) {
   *pair = false;
   if (g_interrupt_event == nullptr || g_shared == nullptr || g_shared->b == 0) return nullptr;
   uint8_t* list = reinterpret_cast<uint8_t*>(g_shared->b);
+  if (g_done_count != 0) {
+    for (uint32_t i = 0; i < g_done_count; ++i) {
+      if (list[0] >= kInterruptEntries || list[1] >= kInterruptEntries)
+        hle_stop("GSP interrupt queue index %u count %u", unsigned(list[0]), unsigned(list[1]));
+      list[kInterruptList + (list[0] + list[1]) % kInterruptEntries] = g_done[i];
+      list[1] = uint8_t(list[1] + 1);
+    }
+    g_done_count = 0;
+    return g_interrupt_event;
+  }
   if ((list[3] & 1) != 0) return nullptr;
   const uint8_t ids[2] = {kInterruptPdc0, kInterruptPdc1};
   for (const uint8_t id : ids) {
@@ -121,16 +283,16 @@ KObject* gsp_vblank(bool* pair) {
   return g_interrupt_event;
 }
 
-// GX transfer completions are queued by gsp_vblank; no completion buffer exists in this module
-// yet, so none waits to be queued.
-bool gsp_completions_pending() { return false; }
+// True while GX completions wait for gsp_vblank to queue them.
+bool gsp_completions_pending() { return g_done_count != 0; }
 
-// Whether idle_vblank can queue a VBlank pair: the relay event exists, the shared block is
-// mapped, and its flags bit 0 (skip PDC) is clear. No side effect and no queue write.
+// Whether idle_vblank can queue something: the relay event exists, the shared block is mapped,
+// and either completions are pending or its flags bit 0 (skip PDC) is clear. No side effect and
+// no queue write.
 bool gsp_idle_possible() {
   if (g_interrupt_event == nullptr || g_shared == nullptr || g_shared->b == 0) return false;
   const uint8_t* list = reinterpret_cast<const uint8_t*>(g_shared->b);
-  return (list[3] & 1) == 0;
+  return g_done_count != 0 || (list[3] & 1) == 0;
 }
 
 // Client 0's framebuffer info: top LCD header at sharedMemBase + 0x200, bottom at +0x240
@@ -294,12 +456,18 @@ void gsp_request(uint32_t* cmd) {
           hle_stop("TriggerCmdReqQueue index %u count %u", unsigned(index), unsigned(queue[1]));
         const uint32_t* entry = reinterpret_cast<const uint32_t*>(queue + 0x20 + 0x20 * index);
         const uint32_t id = entry[0] & 0xFF;
-        if ((entry[0] & 0x10000) != 0 || (id != 1 && id != 5))
+        if (id == 2 || id > 5 || (entry[0] & 0x10000) != 0)   // 2 MemoryFill: not yet
           hle_stop("TriggerCmdReqQueue GX command 0x%08x", unsigned(entry[0]));
         queue[0] = uint8_t((index + 1) % kQueueEntries);
         queue[1] = uint8_t(queue[1] - 1);
-        if (id == 1)
+        if (id == 0)
+          gx_request_dma(entry);
+        else if (id == 1)
           gx_process_command_list(entry);
+        else if (id == 3)
+          gx_display_transfer(entry);
+        else if (id == 4)
+          gx_texture_copy(entry);
         else
           gx_flush_cache_regions(entry);
       }
