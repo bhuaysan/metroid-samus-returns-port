@@ -15,6 +15,7 @@ set -- --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$savedir"
 case "$tname" in
   s_*)
     [ -n "$(sed -n '1s|^// expect-stop: ||p' "$src")" ] || exit 0  # run.sh names the missing line
+    [ ! -e "tests/guest/$tname.input" ] || set -- "$@" --input-script "tests/guest/$tname.input"
     ;;
   f_*)
     # The first line, "// frames: <n>", becomes --frames n; the second line "// romfs: tree"

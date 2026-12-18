@@ -69,10 +69,12 @@ bool dsp_audio_out_set(const char* path, const char** why);
 // held: put the events to signal into events[] and return their count; ipc_hid.cpp. With no
 // mapped shared block it writes nothing and returns 0. With --input-script it writes the PAD
 // section and, when the script has a touch part, the touch section, and returns the PAD and touch
-// events. A script GRAV writes the accelerometer entry every VBlank pair even while disabled,
-// with its event only while enabled; without a gravity the accelerometer writes zeros only while
-// enabled. With the gyroscope enabled it writes the ring update and its event. Events are in PAD,
-// touch, accelerometer, gyroscope order at the virtual clock's `ticks`.
+// events. A script HOME or SLEEP line queues its APT notification and returns that event first,
+// leaving the input held as it was. A script GRAV writes the accelerometer entry every VBlank
+// pair even while disabled, with its event only while enabled; without a gravity the
+// accelerometer writes zeros only while enabled. With the gyroscope enabled it writes the ring
+// update and its event. Events are in APT notification, PAD, touch, accelerometer, gyroscope
+// order at the virtual clock's `ticks`.
 // Up to kHidFrameEvents events are returned in one frame; one more stops by name, never overruns.
 constexpr uint32_t kHidFrameEvents = 5;
 uint32_t hid_input_frame(uint32_t frame, uint64_t ticks, KObject** events);
