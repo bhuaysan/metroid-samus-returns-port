@@ -102,7 +102,7 @@ hostile poll_cont 8 0 44 6 "a thread in Cont::poll without the poll mark" "a thr
 hostile block_size 4 5 8 0x50000000 "a memory block larger than the shared-block area" "memory block 5 has the size 0x50000000"
 hostile block_at 4 5 12 0x10001000 "a memory block mapped where no range is" "memory block 5 is mapped at 0x10001000"
 hostile session 4 2 8 4 "an fs file session no OpenFile made" "object 2 is an fs:USER file no OpenFile could have left"
-hostile service 4 2 8 12 "a session of a service neither srv: nor a port hands out" "object 2 is a session of service 12"
+hostile service 4 2 8 13 "a session of a service neither srv: nor a port hands out" "object 2 is a session of service 13"
 # MEMORY: the linear heap's end below the stored linear range 0x30000000+0x3000, and unaligned.
 hostile linear_low 3 0 4 0x30001000 "the linear heap's end below a stored linear range" "range 0x30000000+0x3000 is not one a run could have mapped"
 hostile linear_odd 3 0 4 0x30003800 "the linear heap's end not page-aligned" "the linear heap's end 0x30003800"
@@ -290,8 +290,9 @@ open(sys.argv[2]+'/guest.bin','wb').write(d)" "$SRC" "$T/$1" "$2" "$3"
 duprec dsp_more 15 1
 judge dsp_more "25 DSPINPUT records" "more DSPINPUT records than the DSP has inputs"
 hostile dsp_decoded_low 15 0 228,212,248,252 1,10,0xFFFFFFFE,0xFFFFFFFF "an input decoded to sample -2" "the dsp::DSP input 0 is malformed"
-# fs:USER (record 16, StateFs: 16 u64 archive handles, then the next one at 128; 17, StateFsFile:
-# the session's object index, then at 8 its name) and y2r:u (18): t_state_services at frame 3,
+# fs:USER (record 16, StateFs: 16 u64 archive handles, the next one at 128, priority at 136,
+# priority_set at 140, archive_changed at 144, pad at 148; 17, StateFsFile: the session's object
+# index, then at 8 its name) and y2r:u (18): t_state_services at frame 3,
 # with /st.bin open for writing (object 7) and the RomFS open (object 8). A case that changes
 # the state's directory copies it whole first (hostile() writes only guest.bin).
 source_state fs t_state_services 3
@@ -299,6 +300,23 @@ cp "$T/fs/savedata/st.bin" "$T/st.bin.keep"
 withsave() { mkdir -p "$T/$1/savedata" && cp "$T/st.bin.keep" "$T/$1/savedata/st.bin"; }
 hostile fs_archive 16 0 0 7 "an archive handle OpenArchive has not handed out yet" "the fs:USER record is malformed"
 hostile fs_next 16 0 128 0 "the next archive handle 0" "the fs:USER record is malformed"
+hostile fs_priority 16 0 136 1 "a priority SetPriority never accepts" "the fs:USER record is malformed"
+hostile fs_priority_set 16 0 140 2 "the priority-set flag 2" "the fs:USER record is malformed"
+hostile fs_archive_changed 16 0 144 2 "the archive-changed flag 2" "the fs:USER record is malformed"
+hostile fs_pad 16 0 148 1 "a non-zero pad word" "the fs:USER record is malformed"
+# The closed FSDir session (service 12) with fields no OpenDirectory/FSDir:Close could leave.
+cp -R "$T/fs/." "$T/fs_dir/"
+python3 -c "
+import struct,sys
+d=bytearray(open(sys.argv[1],'rb').read()); at=24
+while at < len(d):
+    t,n=struct.unpack_from('<II',d,at)
+    if t == 4 and struct.unpack_from('<I',d,at+8+8)[0] == 12:
+        struct.pack_into('<II',d,at+8+12,0,1)
+        break
+    at+=8+n
+open(sys.argv[2],'wb').write(d)" "$SRC" "$T/fs_dir/guest.bin"
+judge fs_dir "a directory session that is not closed" "an fs:USER directory no OpenDirectory could have left"
 withsave fsfile_name; hostile fsfile_name 17 0 8 0x2f2e2e2f "a save file named /../" "an FSFILE record is malformed"
 withsave fsfile_object; hostile fsfile_object 17 0 0 8 "the RomFS session named as a save file" "an FSFILE record is malformed"
 withsave fs_flags; hostile fs_flags 4 8 8,12,16 4,12,0 "the RomFS opened for writing" "object 8 is an fs:USER file no OpenFile could have left"

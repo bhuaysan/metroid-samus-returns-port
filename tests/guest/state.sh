@@ -293,6 +293,41 @@ else
   echo "FAIL: one state loaded twice printed two logs (exits $r1 $rc)"; diff "$T/dir.l1" "$T/dir.l2" | head -n 5; fail=1
 fi
 
+# fs:USER's mutable service state: SetPriority(0) and a closed OpenDirectory session kept open
+# survive a save and load; the archive's changed flag is checked next.
+sv=$FX/t_state_services.elf
+romfs_args="--romfs $FX/romfs.bin:0x1000:0x1800"
+mkdir -p "$T/fsstate.full.sd" "$T/fsstate.save.sd" "$T/fsstate.load.sd"
+run "$T/fsstate.full.log" "$sv" 30 "$G" $romfs_args --save-dir "$T/fsstate.full.sd"
+run "$T/fsstate.save.log" "$sv" 30 "$G" $romfs_args --save-dir "$T/fsstate.save.sd" --state-save-at 3 "$T/fsstate.state"
+run "$T/fsstate.load.log" "$sv" 30 "$G" $romfs_args --save-dir "$T/fsstate.load.sd" --state-load "$T/fsstate.state"
+after "$T/fsstate.full.log" '^guest: enter ' >"$T/fsstate.body"
+{ after "$T/fsstate.save.log" '^guest: enter ' | upto - '^guest: STATE saved';
+  after "$T/fsstate.load.log" '^guest: STATE loaded'; } >"$T/fsstate.split"
+if [ "$rc" -eq 0 ] && grep -aq "^debug: PASS state_services" "$T/fsstate.load.log" &&
+   cmp -s "$T/fsstate.body" "$T/fsstate.split"; then
+  checks=$((checks + 1))
+else
+  echo "FAIL: fs:USER service state across a save and load (exit $rc):"
+  diff "$T/fsstate.body" "$T/fsstate.split" | head -n 8
+  grep -a '^guest: STATE\|^guest: STOP\|^guest: FAIL' "$T/fsstate.load.log"; fail=1
+fi
+# The archive-changed flag: CloseArchive of the last archive stops on the uncommitted change in
+# both the uninterrupted run and a load of a state saved after the change.
+mkdir -p "$T/changed.full.sd" "$T/changed.save.sd" "$T/changed.load.sd"
+chg=$FX/s_state_fs_changed.elf
+run "$T/changed.full.log" "$chg" 30 "$G" $romfs_args --save-dir "$T/changed.full.sd"
+run "$T/changed.save.log" "$chg" 30 "$G" $romfs_args --save-dir "$T/changed.save.sd" --state-save-at 1 "$T/changed.state"
+run "$T/changed.load.log" "$chg" 30 "$G" $romfs_args --save-dir "$T/changed.load.sd" --state-load "$T/changed.state"
+if [ "$rc" -eq 3 ] && grep -aq "^guest: STATE saved at frame 1 " "$T/changed.save.log" &&
+   grep -aq '^guest: STOP CloseArchive 0x1: uncommitted changes$' "$T/changed.full.log" &&
+   grep -aq '^guest: STOP CloseArchive 0x1: uncommitted changes$' "$T/changed.load.log" &&
+   ! grep -aq '^debug: PASS' "$T/changed.load.log"; then
+  checks=$((checks + 1))
+else
+  echo "FAIL: fs:USER archive-changed flag across a save and load (exit $rc):"
+  grep -a '^guest: STATE\|^guest: STOP\|^debug: PASS' "$T/changed.save.log" "$T/changed.load.log"; fail=1
+fi
 # c_state_ro_heap: a read-only heap page, mapped anew by the load, stays read-only (V's write at
 # frame 4 kills the loaded run as it kills the uninterrupted one); a thread that exits after the
 # load, and a CreateThread after it, give the uninterrupted run's lines. No core file.

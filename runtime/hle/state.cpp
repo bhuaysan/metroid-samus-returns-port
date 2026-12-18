@@ -122,7 +122,8 @@ constexpr Module kModules[] = {
      nullptr},
     {"dsp::DSP: its flags, events, volumes and 24 inputs (ipc_dsp.cpp); DSP memory with the memory",
      Keep::saved, "", nullptr},
-    {"fs:USER: its archives and open save files by name (ipc_fs.cpp); the save files copied",
+    {"fs:USER: its archives, next handle, priority, archive-changed flag, closed directory "
+     "sessions and open save files by name (ipc_fs.cpp); the save files copied",
      Keep::saved, "", nullptr},
     {"y2r:u: the driver's flag, the transfer-end flag and event (ipc_y2r.cpp)", Keep::saved, "", nullptr},
     {"--capture, --boundary: the frame being recorded and the shadow (capture.cpp)", Keep::saved,
@@ -858,10 +859,10 @@ const char* check_records() {
         (o.owner != kStateNone && (o.kind != uint32_t(ObjKind::mutex) ||
                                    !state_index_ok(o.owner, g_objects, g_object_count, ObjKind::thread))))
       return fail("object %u is malformed", i);
-    // A session's service: one srv: or ConnectToPort hands out (ipc.h ServiceId), or a file of
-    // fs:USER, whose fields fs_state_check checks (its c is not a descriptor here: a load opens
-    // its own).
-    if (o.kind == uint32_t(ObjKind::session) && (o.a < kServiceSrv || o.a > kServiceErrF))
+    // A session's service: one srv: or ConnectToPort hands out (ipc.h ServiceId), or a file or
+    // directory of fs:USER, whose fields fs_state_check checks (a file's c is not a descriptor
+    // here: a load opens its own).
+    if (o.kind == uint32_t(ObjKind::session) && (o.a < kServiceSrv || o.a > kServiceFsDir))
       return fail("object %u is a session of service %u, which a state cannot hold", i, o.a);
   }
   StateRange service = {0, 0, 1, 1};   // DSP memory, when the DSP record says it is mapped

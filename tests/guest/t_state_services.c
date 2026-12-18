@@ -7,10 +7,13 @@
 // frame 3 and load the state in a new process (state.sh with an empty --save-dir, state_live.sh
 // with live and copy save directories).
 //   gsp::Gpu  a RequestDMA into VRAM at every frame: VRAM's bytes are in the state
-//   fs:USER   the save archive open, /st.bin open for writing across the frames (a load reopens it
-//             by its name, in the save files the state brought), 4 bytes written at each frame;
-//             the RomFS image open, 16 bytes read at each frame; at the end /st.bin closed, the
-//             archive committed (ControlArchive) and /st.bin read back
+//   fs:USER   SetPriority(0) before the first frame, GetPriority at frame 5 (the priority is in
+//             the state), the save archive open, /st.bin open for writing across the frames (a
+//             load reopens it by its name, in the save files the state brought), 4 bytes
+//             written at each frame; the RomFS image open, 16 bytes read at each frame; an
+//             OpenDirectory session closed but its handle kept open across the frames (the
+//             state holds the closed FSDir session); at the end /st.bin closed, the archive
+//             committed (ControlArchive) and /st.bin read back
 //   y2r:u     the driver initialized; finalized at frame 3, initialized again at frame 5 and
 //             finalized at frame 7 (either one twice in a row stops: the flag is in the state);
 //             the transfer-end event asked for at the start and at frame 6: SignalEvent through
@@ -84,6 +87,10 @@ void test_main(void) {
   for (uint32_t i = 0; i < 0x2000; ++i) mem[i] = (uint8_t)(i * 13 + 5);
   path_bytes = sv_utf16(path, 0, "/st.bin");
   fs = sv_session();
+  uint32_t* prio = t_cmd();
+  prio[0] = 0x08620040u; prio[1] = 0;                 // SetPriority(0), kept by the state
+  sv_send(fs);
+  CHECK(prio[0] == 0x08620040u && prio[1] == 0);
   archive = sv_save_archive(fs);
   file = open_save(6);                                // Write|Create: made, empty
   t_cmd()[0] = 0x08050080u; t_cmd()[1] = 0x40; t_cmd()[2] = 0;   // SetSize
@@ -114,6 +121,12 @@ void test_main(void) {
   CHECK(y2r_transfer(0x00110102u, cv_u, 16, 4) == 0);   // SetSendingU
   CHECK(y2r_transfer(0x00120102u, cv_v, 16, 4) == 0);   // SetSendingV
   CHECK(y2r_transfer(0x00180102u, cv_out, 192, 192) == 0);   // SetReceiving
+  static uint8_t root[4] = {'/', 0, 0, 0};
+  sv_open_dir(fs, archive, 4, root, 4);               // a directory session, closed below
+  CHECK(t_cmd()[0] == 0x080b0042u && t_cmd()[1] == 0 && t_cmd()[3] != 0);
+  const uint32_t dir = t_cmd()[3];
+  sv_dir_close(dir);
+  CHECK(t_cmd()[0] == 0x08020040u && t_cmd()[1] == 0);
   st_report("start", vram_sum(), archive, 0);
   uint32_t frame = 0;
   while (frame < 8) {
@@ -127,6 +140,13 @@ void test_main(void) {
     uint32_t word = frame * 0x01010101u;
     file_rw(file, 0x08030102u, 4 * frame, 4, &word);
     file_rw(romfile, 0x080200C2u, 16 * frame, 16, buf);
+    if (frame == 5) {                                 // the priority survives save and load
+      cmd = t_cmd();
+      cmd[0] = 0x08630000u;                           // GetPriority
+      sv_send(fs);
+      CHECK(cmd[0] == 0x08630080u && cmd[1] == 0 && cmd[2] == 0);
+      st_report("fs priority", cmd[2], 0, 0);
+    }
     uint32_t rs = 0;
     for (uint32_t i = 0; i < 16; ++i) rs = rs * 31u + buf[i];
     if (frame == 3 || frame == 7) CHECK(y2r_send(0x002C0000u) == 0);   // DriverFinalize

@@ -68,8 +68,10 @@ struct StateDspInput {   // one of the DSP's inputs (ipc_dsp.cpp), in fixed orde
   int32_t history[9];       // cur, prev, hist1, hist2, simple_y1, biquad x1, x2, y1, y2
   uint32_t pad[3];
 };
-struct StateFs {   // ipc_fs.cpp: the open archives' handles (0: none), the next handle
+struct StateFs {   // ipc_fs.cpp: the archives' handles (0: none), the next handle, the priority
+                   // SetPriority set (flag and value), and the archive-changed flag
   uint64_t archives[16], archive_next;
+  uint32_t priority, priority_set, archive_changed, pad;
 };
 struct StateFsFile {   // ipc_fs.cpp: an open save file's session (an object index) and its name
   uint32_t object, pad;

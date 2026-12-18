@@ -847,6 +847,9 @@ void fs_state_save(StateFs* s) {
   *s = StateFs{};
   for (uint32_t i = 0; i < 16; ++i) s->archives[i] = g_archives[i];
   s->archive_next = g_archive_next;
+  s->priority = g_priority;
+  s->priority_set = g_priority_set ? 1 : 0;
+  s->archive_changed = g_archive_changed ? 1 : 0;
 }
 
 uint32_t fs_state_files(StateFsFile* out, uint32_t max) {
@@ -864,13 +867,18 @@ uint32_t fs_state_files(StateFsFile* out, uint32_t max) {
 const char* fs_state_check(const StateFs& s, const StateFsFile* files, uint32_t files_n,
                            const StateObject* objects, uint32_t n) {
   // Archive handles: OpenArchive hands out g_archive_next and counts up from 1, so every open
-  // one is below the next, and none twice.
+  // one is below the next, and none twice. SetPriority accepts only 0; the two flags are 0 or 1;
+  // an uncommitted change cannot exist with every archive closed (CloseArchive refuses that).
+  bool any_archive = false;
   bool ok = s.archive_next >= 1;
   for (uint32_t i = 0; ok && i < 16; ++i) {
+    any_archive |= s.archives[i] != 0;
     ok = s.archives[i] < s.archive_next;
     for (uint32_t j = 0; ok && j < i; ++j) ok = s.archives[i] == 0 || s.archives[i] != s.archives[j];
   }
-  if (!ok) return "the fs:USER record is malformed";
+  if (!ok || s.priority != 0 || s.priority_set > 1 || s.archive_changed > 1 || s.pad != 0 ||
+      (s.archive_changed != 0 && !any_archive))
+    return "the fs:USER record is malformed";
   for (uint32_t k = 0; k < files_n; ++k) {
     const StateFsFile& f = files[k];
     const StateObject* o = f.object < n ? &objects[f.object] : nullptr;
@@ -882,9 +890,20 @@ const char* fs_state_check(const StateFs& s, const StateFsFile* files, uint32_t 
   }
   // Every file session as OpenFileDirectly (RomFS: c 0, Read) or OpenFile (c the descriptor + 1,
   // Read or Write|Create) makes it, bit 0 set by Close; an open save file has its FSFILE record.
+  // A directory session (OpenDirectory) is stored only once FSDir:Close has set bit 0 and
+  // cleared its c (an open one holds its snapshot pointer, refused at the save).
   for (uint32_t i = 0; i < n; ++i) {
     const StateObject& o = objects[i];
-    if (o.kind != uint32_t(ObjKind::session) || o.a != kServiceFsFile) continue;
+    if (o.kind != uint32_t(ObjKind::session)) continue;
+    if (o.a == kServiceFsDir) {
+      if (o.b != 1 || o.c != 0) {
+        snprintf(g_fs_why, sizeof g_fs_why,
+                 "object %u is an fs:USER directory no OpenDirectory could have left", unsigned(i));
+        return g_fs_why;
+      }
+      continue;
+    }
+    if (o.a != kServiceFsFile) continue;
     const uint32_t flags = o.b >> 1;
     bool named = false;
     for (uint32_t k = 0; k < files_n; ++k) named |= files[k].object == i;
@@ -907,6 +926,9 @@ const char* fs_state_load(const StateFs& s, const StateFsFile* files, uint32_t f
                           KObject* const* objects, uint32_t n) {
   for (uint32_t i = 0; i < 16; ++i) g_archives[i] = s.archives[i];
   g_archive_next = s.archive_next;
+  g_priority = s.priority;
+  g_priority_set = s.priority_set != 0;
+  g_archive_changed = s.archive_changed != 0;
   for (uint32_t i = 0; i < n; ++i) {
     KObject* o = objects[i];
     if (o->kind == ObjKind::session && o->a == kServiceFsFile) {
