@@ -335,6 +335,10 @@ int main(int argc, char** argv) {
   fprintf(stderr, "guest: patch svc=%u tls=%u barrier=%u cond_svc_like=%u stub_bytes=%u\n", st.svc,
           st.tls, st.barrier, st.cond_svc_like, st.stub_bytes);
   fprintf(stderr, "guest: net seccomp=%s\n", install_svc_net() ? "on" : "off");
+  // Before capture_set/capture_boundary_set: their SIGSEGV write tracking keeps the action it
+  // finds and goes to it for a fault not its own, which is then the kept ring's writer (svc.cpp).
+  fault_stop_install();
+  if (boundary_spec != nullptr) svc_trace_in_memory();
   if (capture_spec != nullptr) {
     if (!capture_set(capture_spec, &why)) {
       fprintf(stderr, "guest: FAIL capture: %s\n", why);

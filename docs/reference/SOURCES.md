@@ -139,3 +139,8 @@
 - <https://www.3dbrew.org/wiki/APT:SendParameter> — 2026-12-18 — sha256 36936a9912604920731967d1fb2e86b30057a2394b08f6d734ceb18ef7d4cf7f
 - <https://www.3dbrew.org/wiki/APT:JumpToHomeMenu> — 2026-12-18 — sha256 d8d4f86d9de7b463b734da1de0b6c7c3a7e7cdd02e5b31e41ac0fa7a4d7965f6
 - <https://www.3dbrew.org/wiki/APT:SendCaptureBufferInfo> — 2026-12-18 — sha256 3531a0a46dc7413596acdcb262ff4c00b020dc4aaa39f3fb3f154e493cf2ff42
+- <https://man7.org/linux/man-pages/man2/sigaction.2.html> — 2026-12-18 — sha256 ce72ebc7631400122688e8b2c2feb7417e9a4be5089b700c710e2cc943510353
+- <https://man7.org/linux/man-pages/man7/signal.7.html> — 2026-12-18 — sha256 73890beb444dc3f3f7ca56f691370a33454fe9f6ee7b3c43ec1d8f076a441bf4
+- <https://man7.org/linux/man-pages/man7/signal-safety.7.html> — 2026-12-18 — sha256 8cc374beda0983f601f0fcc064262c2cf8575f92b590eb102e620ba20c78f887
+- <https://man7.org/linux/man-pages/man2/fcntl.2.html> — 2026-12-18 — sha256 818196f3b0f698b899b06300e4890c6909dbdfa08ca2bbbceb0239febc1de588
+- <https://man7.org/linux/man-pages/man2/mmap.2.html> — 2026-12-18 — sha256 b3665b3ad27a34b2127a83810a4cc52660ba7d90868732ab1aada4332787a4ab

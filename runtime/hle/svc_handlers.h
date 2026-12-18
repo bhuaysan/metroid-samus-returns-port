@@ -12,6 +12,20 @@
 // and exits with code 3. Never return a made-up success instead.
 [[noreturn]] void hle_stop(const char* format, ...) __attribute__((format(printf, 1, 2)));
 
+// With --boundary the per-call "svc ..." lines are kept in memory, the last kSvcKept of them,
+// and written when the process exits (svc.cpp). Also written when a catchable fatal signal
+// ends the process; main() calls this before --capture/--boundary install the write tracking,
+// which chains to it (svc.cpp).
+void svc_trace_in_memory();
+// A data abort (SIGSEGV or SIGBUS sent by the kernel for a fault) ends with a named line first,
+// `guest: STOP data abort at pc ...` (svc.cpp on_fatal), then the signal ends the process as
+// before (exit 139 or 135). main() calls this before svc_trace_in_memory and before
+// --capture/--boundary install the write tracking, which chains to it.
+void fault_stop_install();
+// Writes the kept lines now (once; nothing without --boundary): for a path that ends the
+// process with _exit, where the atexit handler does not run.
+void svc_kept_flush();
+
 // --svc-trace <file>: writes every service call to <file> in the format of
 // tools/azahar-svctrace.py, with the thread slot plus one and, at SendSyncRequest, the first
 // four words of the request and of the reply, for tools/trace-diff.py. False if the file cannot
