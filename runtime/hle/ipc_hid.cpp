@@ -1,9 +1,9 @@
 // The input service "hid:USER": its shared memory block, five events and the sensor commands.
 // Command headers: 3dbrew "HID Services" (https://www.3dbrew.org/wiki/HID_Services). Each
-// command's reply: its own saved page. The shared memory layout (conditioned on System-version
-// v4.4 - 9.0.0-20): 3dbrew "HID Shared Memory"
-// (https://www.3dbrew.org/wiki/HID_Shared_Memory). All are listed in
-// docs/reference/SOURCES.md. Only what this title asks for is answered.
+// command's reply: its own saved page. The shared memory layout: 3dbrew "HID Shared Memory"
+// (https://www.3dbrew.org/wiki/HID_Shared_Memory); this title's image uses its size and section
+// offsets (docs/titles/msr.md, section 12). All are listed in docs/reference/SOURCES.md. Only
+// what this title asks for is answered.
 #include <stdint.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -20,16 +20,12 @@ namespace {
 KObject* g_shared = nullptr;
 KObject* g_events[5] = {};
 
-// HID Shared Memory's saved page gives a size of 0x2B0 and the accelerometer at 0x108 and
-// gyroscope at 0x158 only for System-version v4.4 - 9.0.0-20 (3dbrew "HID Shared Memory",
-// https://www.3dbrew.org/wiki/HID_Shared_Memory).
-// ASSUMPTION: this title uses that same layout, including its 0x2B0 size and the accelerometer
-// and gyroscope offsets and field sizes below; the page conditions the layout on System-version
-// v4.4 - 9.0.0-20, docs/titles/msr.md records only this title's kernel release 0x0234 and not
-// its system version, and no site in this title's image has been checked; flips if this title's
-// image or the device shows another shared-memory layout.
-// ASSUMPTION: the block is 0x1000 bytes (one page); no saved page gives the block size; flips if
-// a saved page or the game shows a block of another size.
+// HID Shared Memory's saved page gives the size 0x2B0 and sections at 0xA8, 0x108, 0x158 and
+// 0x238 for System-version v4.4 - 9.0.0-20 (3dbrew "HID Shared Memory",
+// https://www.3dbrew.org/wiki/HID_Shared_Memory). This title's image confirms the same layout:
+// its GetIPCHandles caller maps the returned 0x2B0 block as one 0x1000 page with permission 1
+// and stores pointers at block +0xA8, +0x108, +0x158 and +0x238; the wrapper sends command
+// 0x000A0000 (docs/titles/msr.md, section 12).
 constexpr uint32_t kSharedSize = 0x1000;
 
 // GyroscopeLowCalibrateParam: nine s16 at offsets 0x0-0x10 in the page's order x, z, y, each a
@@ -83,10 +79,10 @@ uint32_t hid_input_frame(uint32_t frame, uint64_t ticks, KObject** events) {
   if (mprotect(block, kSharedSize, PROT_READ | PROT_WRITE) != 0)
     hle_stop("HID input: mprotect");
   if (g_accel_on) {
-    // HID Shared Memory, offset 0x108 (under the layout ASSUMPTION above): +0 the tick of this
-    // update, +8 the one before, +0x10 the index of the entry written last, +0x20 eight entries
-    // of three s16 (X, Y, Z), zero without an accelerometer (3dbrew "HID Shared Memory",
-    // https://www.3dbrew.org/wiki/HID_Shared_Memory).
+    // HID Shared Memory, offset 0x108 (layout in docs/titles/msr.md, section 12): +0 the tick
+    // of this update, +8 the one before, +0x10 the index of the entry written last, +0x20 eight
+    // entries of three s16 (X, Y, Z), zero without an accelerometer (3dbrew "HID Shared
+    // Memory", https://www.3dbrew.org/wiki/HID_Shared_Memory).
     uint8_t* accel = block + 0x108;
     const uint32_t index = g_accel_updates++ % 8;
     memcpy(accel + 0x8, accel, 8);
@@ -96,10 +92,10 @@ uint32_t hid_input_frame(uint32_t frame, uint64_t ticks, KObject** events) {
     memcpy(accel + 0x10, &index, 4);
   }
   if (g_gyro_on) {
-    // HID Shared Memory, offset 0x158 (under the layout ASSUMPTION above): +0 the tick of the
-    // write of entry 0, +8 the one before, +0x10 the index of the entry written last, +0x20 32
-    // entries of three s16; with no turn each frame writes two zero entries (3dbrew "HID Shared
-    // Memory", https://www.3dbrew.org/wiki/HID_Shared_Memory).
+    // HID Shared Memory, offset 0x158 (layout in docs/titles/msr.md, section 12): +0 the tick
+    // of the write of entry 0, +8 the one before, +0x10 the index of the entry written last,
+    // +0x20 32 entries of three s16; with no turn each frame writes two zero entries (3dbrew
+    // "HID Shared Memory", https://www.3dbrew.org/wiki/HID_Shared_Memory).
     uint8_t* gyro = block + 0x158;
     const int16_t zero[3] = {};
     uint32_t index = 0;
@@ -129,8 +125,8 @@ void hid_request(uint32_t* cmd) {
       if (g_shared != nullptr) hle_stop("GetIPCHandles twice");
       g_shared = object_new(ObjKind::memory_block);
       g_shared->a = kSharedSize;
-      // ASSUMPTION: the block is read-only (KObject::c = 1) for the game; the saved page does
-      // not give its permission; flips if a saved page or the game maps it writable.
+      // The game's GetIPCHandles caller maps the block with permission 1, read-only
+      // (docs/titles/msr.md, section 12); KObject::c = 1.
       g_shared->c = 1;
       object_retain(g_shared);
       cmd[0] = ipc_header(0xA, 1, 7);
