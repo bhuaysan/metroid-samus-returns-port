@@ -1,5 +1,6 @@
 // guest <code.elf> [--romfs <file>[:<offset>:<size>]] [--save-dir <dir>] [--frames <n>]
-//       [--stop-at-frame <n>] [--input-script <file>]
+//       [--stop-at-frame <n>] [--input-script <file>] [--capture <dir>] [--measure <n>]
+//       [--title <option>]
 //
 // Loads the decoded 3DS program and runs it natively. --romfs names the RomFS level-3 image:
 // a bare file path is the whole file, or <file>:<offset>:<size> a range inside it; without it,
@@ -8,11 +9,15 @@
 // VBlank pairs (printed as END); --stop-at-frame stops first at the same point (printed as
 // STOP). --input-script names a text file of the buttons, circle pad, touch, gyroscope turn and
 // gravity to hold from given frames on; after all arguments are read its "@ romfs" anchors are
-// looked up in --romfs.
+// looked up in --romfs. --capture names a directory that receives capture.bin and index.bin, a
+// recording of what the game hands to the GPU frame by frame; --measure names a frame count and,
+// with --capture, prints the frame time split into stages every that many frames. --title names
+// the title row for an image without one (only "eur"); an image with its own row keeps it.
 // Every line this process prints about itself starts with "guest: "; the
 // exit code says how the run ended:
 //   0  the program called ExitProcess
-//   2  the image could not be loaded or patched, or an option was refused
+//   2  the image could not be loaded or patched, an option was refused, or the --capture
+//      recording could not be written
 //   3  the program issued a service call that has no handler yet, or --stop-at-frame fired
 //      (printed as STOP)
 //   4  the run reached --frames' VBlank pair (printed as END)
@@ -83,6 +88,9 @@ int main(int argc, char** argv) {
   const char* frames_spec = nullptr;
   const char* stop_at_spec = nullptr;
   const char* input_script_spec = nullptr;
+  const char* capture_spec = nullptr;
+  const char* title_option = nullptr;
+  bool measure = false;
   bool usage = argc < 2;
   for (int i = 2; !usage && i < argc;) {
     if (strcmp(argv[i], "--romfs") == 0) {
@@ -145,6 +153,31 @@ int main(int argc, char** argv) {
       }
       input_script_spec = argv[i + 1];
       i += 2;
+    } else if (strcmp(argv[i], "--capture") == 0 && capture_spec == nullptr) {
+      if (i + 1 >= argc) {
+        usage = true;
+        break;
+      }
+      capture_spec = argv[i + 1];
+      i += 2;
+    } else if (strcmp(argv[i], "--measure") == 0 && !measure) {
+      if (i + 1 >= argc) {
+        usage = true;
+        break;
+      }
+      measure = true;
+      if (!capture_measure_set(argv[i + 1], &why)) {
+        fprintf(stderr, "guest: FAIL measure: %s\n", why);
+        return 2;
+      }
+      i += 2;
+    } else if (strcmp(argv[i], "--title") == 0 && title_option == nullptr) {
+      if (i + 1 >= argc) {
+        usage = true;
+        break;
+      }
+      title_option = argv[i + 1];
+      i += 2;
     } else {
       usage = true;
       break;
@@ -153,7 +186,8 @@ int main(int argc, char** argv) {
   if (usage) {
     fprintf(stderr,
             "usage: guest <code.elf> [--romfs <file>[:<offset>:<size>]] [--save-dir <dir>] "
-            "[--frames <n>] [--stop-at-frame <n>] [--input-script <file>]\n");
+            "[--frames <n>] [--stop-at-frame <n>] [--input-script <file>] [--capture <dir>] "
+            "[--measure <n>] [--title <option>]\n");
     return 2;
   }
   if (romfs_spec != nullptr && !fs_romfs_set(romfs_spec, &why)) {
@@ -191,6 +225,19 @@ int main(int argc, char** argv) {
   // The title: the row of the decoded image's hash (title.h), before anything patches it.
   const uint64_t image_hash = state_image_hash(image);
   const Title* title = title_by_hash(image_hash);
+  if (title_option != nullptr) {
+    const Title* named = title_by_option(title_option);
+    if (named == nullptr) {
+      fprintf(stderr, "guest: FAIL title: no row is named %s (eur)\n", title_option);
+      return 2;
+    }
+    if (title != nullptr && title != named) {
+      fprintf(stderr, "guest: FAIL title: this image is %s's code.elf, not %s's\n", title->name,
+              named->name);
+      return 2;
+    }
+    title = named;
+  }
   if (title != nullptr) fprintf(stderr, "guest: title %s\n", title->name);
   else fprintf(stderr, "guest: title none: image 0x%016llx is not a known title (runtime/guest/title.cpp)\n",
                (unsigned long long)image_hash);
@@ -219,6 +266,13 @@ int main(int argc, char** argv) {
   fprintf(stderr, "guest: patch svc=%u tls=%u barrier=%u cond_svc_like=%u stub_bytes=%u\n", st.svc,
           st.tls, st.barrier, st.cond_svc_like, st.stub_bytes);
   fprintf(stderr, "guest: net seccomp=%s\n", install_svc_net() ? "on" : "off");
+  if (capture_spec != nullptr) {
+    if (!capture_set(capture_spec, &why)) {
+      fprintf(stderr, "guest: FAIL capture: %s\n", why);
+      return 2;
+    }
+    fprintf(stderr, "guest: capture %s\n", capture_spec);
+  }
   g_cpu.guest_tls = kTlsBase;   // the main thread owns the first thread-local block
   fprintf(stderr, "guest: enter pc=0x%08x sp=0x%08x\n", unsigned(image.entry), unsigned(kStackTop));
   guest_enter(image.entry, kStackTop, 0);
