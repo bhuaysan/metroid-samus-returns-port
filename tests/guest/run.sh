@@ -950,10 +950,9 @@ sys.exit(ctypes.CDLL(None, use_errno=True).syscall(nr, int(sys.argv[1]), int(sys
     else
       echo "FAIL: a SIGTERM to the guest's second thread ($fn threads, exit $(cat "$LV/fT.rc" 2>/dev/null)):"; grep -a '^guest\|^svc:\|^pica-live' "$LV/fT.txt" | tail -4; fail=1
     fi
-    # (g) A signal the kernel sends with a positive si_code (a tty's ^C or hangup is SI_KERNEL;
-    # here F_SETSIG's POLL_IN, tests/guest/sigio-send.py, which checks the code on itself first)
-    # is no fault: SIGINT, SIGHUP and SIGTERM end the guest within 1 s with their own status
-    # (128 + n), after the 64 kept lines.
+    # (g) A signal the kernel sends with a positive si_code (tests/guest/sigio-send.py, which
+    # checks the code on itself first) is no fault: SIGINT, SIGHUP and SIGTERM end the guest
+    # within 1 s with their own status (128 + n), after the 64 kept lines.
     for sg in INT:130 HUP:129 TERM:143; do
       s=${sg%:*} want=${sg#*:}
       endless "g$s"
