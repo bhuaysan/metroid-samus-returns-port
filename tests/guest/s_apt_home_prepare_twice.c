@@ -12,7 +12,7 @@ static void init(void) {
   cmd[0] = 0x00020080u; cmd[1] = 0x300; cmd[2] = 0;   // Initialize
   send();
 }
-// The game prepares once per HOME; a second prepare before JumpToHomeMenu is on no page.
+// A second PrepareToJumpToHomeMenu before JumpToHomeMenu is on no saved page.
 void test_main(void) {
   init();
   t_cmd()[0] = 0x002B0000u; send();

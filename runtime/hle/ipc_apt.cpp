@@ -27,7 +27,10 @@ namespace {
 // it here. Flips if a saved page or the game shows otherwise.
 KObject* g_apt_lock = nullptr;
 
-// The two events Initialize makes, with APT holding one reference to each.
+// The two events Initialize makes.
+// ASSUMPTION: APT keeps one reference of its own to each Initialize event, so both outlive the
+// game's handles; no saved page says so; flips if a run shows an event freed when its handle is
+// closed or APT dropping its reference.
 // ASSUMPTION: both events are STICKY; the notification event starts clear because no
 // notification is queued, and the resume event starts signalled because the page says it is
 // triggered at start of execution. No saved page gives their reset type; flips if a saved page
@@ -88,7 +91,8 @@ KObject* apt_notify(uint32_t notification) {
   if (notification == 1) g_home_away = true;     // NOTIFICATION_HOME_BUTTON_1
   fprintf(stderr, "guest: APT notification %u (%s)\n", unsigned(notification),
           notification == 1 ? "HOME_BUTTON_1" : notification == 3 ? "SLEEP_QUERY" : "?");
-  return g_notification;   // APT's own reference keeps it alive after the game closes its handle
+  // APT's own reference keeps it alive after the game closes its handle (ASSUMPTION above).
+  return g_notification;
 }
 
 bool apt_can_notify() {
@@ -313,8 +317,9 @@ void apt_request(uint32_t* cmd) {
       // Word 1 is the size, 2 (size << 14) | 2, 3 the CaptureBufferInfo. "The input size is
       // clamped to 0x20-bytes by NS. The input buffer with the clamped size is then copied to
       // a NS state buffer." This port takes the clamped 0x20-byte size and stops on other
-      // sizes. Only ReceiveCaptureBufferInfo reads the state buffer back, and only the Home
-      // Menu would send it, which is absent here: nothing is kept.
+      // sizes. ASSUMPTION: only ReceiveCaptureBufferInfo reads the state buffer back and only
+      // the Home Menu would send it, which is absent here, so nothing is kept; flips if an
+      // application command is seen to read it or a saved page names another reader.
       if (cmd[1] != 0x20 || cmd[2] != ((0x20u << 14) | 2))
         hle_stop("APT:A SendCaptureBufferInfo size 0x%x descriptor 0x%08x", unsigned(cmd[1]),
                  unsigned(cmd[2]));

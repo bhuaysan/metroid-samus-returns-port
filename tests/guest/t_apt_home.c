@@ -1,11 +1,10 @@
 #include "apt_test.h"
 
-// The APT requests the game sends after a HOME notification, before JumpToHomeMenu, in its
-// order (call sites in runtime/hle/ipc_apt.cpp): TryLockTransition 1 (true), IsRegistered 0x400
-// (no) and the Home Menu 0x101 (yes), PrepareToJumpToHomeMenu, GetAppletManInfo POS_NONE (Home
-// Menu AppID 0x101), SendParameter to the Home Menu, whose answer (command 3 COMMAND_RESPONSE)
-// comes with the resume event and is glanced, then received; SendCaptureBufferInfo of 0x20
-// bytes.
+// This test exercises the APT requests in this order before JumpToHomeMenu: TryLockTransition 1
+// (true), IsRegistered 0x400 (no) and the Home Menu 0x101 (yes), PrepareToJumpToHomeMenu,
+// GetAppletManInfo POS_NONE (Home Menu AppID 0x101), SendParameter to the Home Menu, whose
+// answer (command 3 COMMAND_RESPONSE) comes with the resume event and is glanced, then received;
+// SendCaptureBufferInfo of 0x20 bytes.
 static uint8_t param[0x1000], info[0x20], request[0x20];
 
 static uint32_t apt;

@@ -6,10 +6,10 @@
 // (threads.cpp idle_vblank). Main counts the pairs by the reader's vb_done; a thread at priority
 // 0x2F waits for the notification event, clears it and asks InquireNotification, notes the value
 // and main's count (woken in the idle of pair k, before main has counted that pair, it notes
-// k - 1), and answers as the game does: after HOME_BUTTON_1 (1) ReplySleepQuery REPLY_REJECT
-// with no query outstanding, after SLEEP_QUERY (3) REPLY_ACCEPT, which APT answers with
-// SLEEP_ACCEPTED (5) at once; after that ReplySleepNotificationComplete, which the shell opening
-// at once answers with SLEEP_AWAKE (6), at once (ASSUMPTION in ipc_apt.cpp).
+// k - 1), and sends the replies this sequence needs: after HOME_BUTTON_1 (1) ReplySleepQuery
+// REPLY_REJECT with no query outstanding, after SLEEP_QUERY (3) REPLY_ACCEPT, which APT answers
+// with SLEEP_ACCEPTED (5) at once; after that ReplySleepNotificationComplete, which the shell
+// opening at once answers with SLEEP_AWAKE (6), at once (ASSUMPTION in ipc_apt.cpp).
 static volatile uint32_t frame, n, value[4], at[4];
 static uint64_t stack[256];
 
