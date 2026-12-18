@@ -7,17 +7,14 @@
 # lists those our guest's --svc-trace reached. The lines are those of the guest's --svc-trace
 # (runtime/hle/svc.cpp): svc, gdb thread, r0-r4, lr, site, and at SendSyncRequest the first four
 # words of the request and, on a ret line, r0 and the reply's four words.
-# Where the SendSyncRequest wrappers keep TLS + 0x80 is recorded in docs/titles/msr.md section 14, read
-# from build/import/code.elf: 49 of the 51 wrappers leave the command-buffer address in r4, one
-# leaves it in r5 (there r4 is TLS + 0x180), and one is a bare `svc #0x32; bx lr` thunk with no
-# register setup whose 79 callers leave the address in [sp, #4]. The script reads whichever
-# register holds TLS + 0x80; at the bare thunk it reads [sp, #4]. A site where neither locates
-# TLS + 0x80 stops by name instead of reading a guessed address.
+# Where the SendSyncRequest wrappers keep TLS + 0x80 is recorded in docs/titles/msr.md
+# section 14. The script reads whichever register holds TLS + 0x80; a site where no register
+# holds it stops by name instead of reading a guessed address.
 # The reply is read two instructions after the svc, not one: a request Azahar answers later
 # reports site + 4 while gdb steps over the entry breakpoint, before the reply is written.
-# At 50 of the 51 sites the instruction after the svc is `and`/`ands r1, r0, ...` or
-# `stm r5, {r6, r8}`, neither branching nor writing r0 or r4; at the bare thunk it is `bx lr`,
-# so its return breakpoint is put at the caller's return address in lr instead of site + 8.
+# ASSUMPTION: at a site whose following instruction is not `bx lr`, that instruction neither
+# branches nor writes r0 or r4; flips if a site's does. At a site followed by `bx lr`, the
+# return breakpoint is put at the caller's return address in lr instead of site + 8.
 # Output is game state: build/oracle/, never git.
 import gdb, time, os
 OUT = os.environ["TRACE_OUT"]; LIMIT = int(os.environ.get("TRACE_LIMIT", "1500"))
@@ -33,17 +30,12 @@ def is_cmdbuf(a):
     # A thread-local block is 0x200 bytes (3dbrew "Thread Local Storage"; guest.h), so the
     # command buffer at TLS + 0x80 is in the TLS area with the low nine bits 0x80.
     return TLS_LO <= a < TLS_HI and (a & 0x1ff) == 0x80
-def cmd_buffer(site, regs, sp, next_is_bx_lr):
+def cmd_buffer(site, regs):
     hits = sorted(set(v for v in regs if is_cmdbuf(v)))
     if len(hits) == 1:
         return hits[0], None
     if len(hits) > 1:
         return None, "more than one register holds TLS + 0x80 at site 0x%08x" % site
-    if next_is_bx_lr:
-        a = word(sp + 4)
-        if is_cmdbuf(a):
-            return a, None
-        return None, "the stack word at [sp, #4] is 0x%08x, not TLS + 0x80, at site 0x%08x" % (a, site)
     return None, "cannot locate the TLS + 0x80 command buffer at site 0x%08x" % site
 def stop_by_name(msg):
     line = "# azahar-svctrace: STOP " + msg
@@ -64,8 +56,7 @@ class Entry(gdb.Breakpoint):
         line = "svc 0x%02x th=%d r0=%08x r1=%08x r2=%08x r3=%08x r4=%08x lr=%08x site=%08x" % (
             self.imm, th, *r[:5], reg("lr"), pc)
         if self.imm == 0x32:
-            cmd, why = cmd_buffer(self.addr, [reg("r%d" % i) for i in range(13)], reg("sp"),
-                                  self.bx_lr)
+            cmd, why = cmd_buffer(self.addr, [reg("r%d" % i) for i in range(13)])
             if cmd is None:
                 stop_by_name(why); return True
             line += " cmd=" + ",".join("%08x" % word(cmd + 4 * i) for i in range(4))
