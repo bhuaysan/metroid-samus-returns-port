@@ -304,3 +304,43 @@ Read from `build/import/code.elf` at the addresses below.
   `0x228` and `0x00423e18` combines it shifted left by 4 with `0xC`.
 - FSDir:Close: the wrapper at `0x00423e44` writes header literal `0x08020000`
   (`0x00423e6c`) and sends it with `SendSyncRequest` (`0x00423e58`).
+
+## 14. SendSyncRequest wrappers (`read`)
+
+Read from `build/import/code.elf` at the addresses below. Each thread is given a `0x200`-byte
+thread-local-storage block by the kernel (3dbrew "Thread Local Storage", listed in
+`docs/reference/SOURCES.md`), so a command-buffer address at TLS `+0x80` has the low nine bits
+`0x80`; the request and reply travel there (3dbrew "IPC"). There are 51 unconditional
+`svc 0x32` sites, and their wrappers reach TLS `+0x80` in three ways:
+
+- 47 sites reach it with a pre-indexed store with writeback, `str rX, [r4, #0x80]!`, after
+  `mrc p15, 0, r4, c13, c0, 3`. The writeback changes `r4` to TLS `+0x80`, so at the `svc`
+  `r4` is the command-buffer address, not the TLS base. The sites are `0x00137b4c`,
+  `0x0014e8b4`, `0x0014eae0`, `0x00169458`, `0x00169a5c`, `0x0018be98`, `0x0018c488`,
+  `0x0018c4b0`, `0x001ad220`, `0x001ade4c`, `0x001ade84`, `0x001ae460`, `0x001ae4a0`,
+  `0x001ae4e8`, `0x001c9ce0`, `0x001c9d0c`, `0x001c9d34`, `0x001c9d90`, `0x001c9dbc`,
+  `0x001e2eac`, `0x001e2f0c`, `0x0020f95c`, `0x00423984`, `0x004239d8`, `0x00423a70`,
+  `0x00423ae4`, `0x00423b3c`, `0x00423b90`, `0x00423be0`, `0x00423c4c`, `0x00423c84`,
+  `0x00423cb4`, `0x00423d0c`, `0x00423d40`, `0x00423d98`, `0x00423dd0`, `0x00423e58`,
+  `0x00426680`, `0x004266bc`, `0x004266fc`, `0x00426748`, `0x004267a4`, `0x004267e0`,
+  `0x00426820`, `0x00426854`, `0x00426894`, `0x0042afd8`. The `GetIPCHandles` wrapper
+  `0x0014eab0` is one: `0x0014eacc` reads TLS into `r4`, `0x0014ead4` is
+  `str r0, [r4, #0x80]!` (command `0x000A0000`), and `0x0014eae0` issues the `svc`.
+- 2 sites read TLS into `r4` and add `0x80` explicitly: `0x00423a14` (`add r4, r4, #0x80`
+  at `0x00423a08`) and `0x00423e24` (`add r4, r4, #0x80` at `0x00423e00`).
+- 1 site, `0x001e2e78` in wrapper `0x001e2e40`, reads TLS into `r5` and writes with
+  `str r4, [r5, #0x80]!` at `0x001e2e50`, then reads TLS again into `r1` and computes
+  `r4 = r1 + 0x180` at `0x001e2e5c`-`0x001e2e60`. At the `svc`, the command-buffer address
+  is in `r5`, while `r4` is TLS `+0x180`.
+- The remaining site, `0x002fd750`, is a bare A32 leaf `svc #0x32; bx lr` (`0x002fd754` is
+  `bx lr`) with no register setup. The image has 79 Thumb `blx` callers of it; each reads the
+  TLS base through `0x002fd728` (`mrc p15, 0, r0, c13, c0, 3; bx lr`), adds `0x80`, and stores
+  the pointer at `[sp, #4]` before the call (for example `0x00100424` at `0x0010042c`, and
+  `0x002febb4` at `0x002febc6`). The leaf does not change `sp`, so at the `svc` `[sp, #4]`
+  holds TLS `+0x80`.
+
+At the 50 sites other than `0x002fd750`, the instruction after `svc #0x32` is `and r1, r0, #...`
+(31 sites), `ands r1, r0, #...` (18 sites) or `stm r5, {r6, r8}` (`0x004267a8`, after the site
+at `0x004267a4`); none of them branches or writes `r0` or `r4`. At `0x002fd750` the following
+instruction is `bx lr`, so `site + 8` (`0x002fd758`) lies in the next function; the reply is
+read at the caller's return address in `lr`.
