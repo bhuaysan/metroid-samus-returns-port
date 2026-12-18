@@ -140,9 +140,9 @@ struct DspInput {
 };
 DspInput g_inputs[kInputs];
 
-// ASSUMPTION: the physical address and sample count of a buffer, and the status position, have
-// their 16-bit halfwords swapped relative to host order (the dirty word is plain); flips if a
-// saved page or the game shows them unswapped.
+// ASSUMPTION: the physical address and sample count of a buffer, the embedded play position,
+// and the status position have their 16-bit halfwords swapped relative to host order (the dirty
+// word is plain); flips if a saved page or the game shows them unswapped.
 uint32_t dsp_swapped(const uint8_t* p) {
   uint32_t v;
   memcpy(&v, p, 4);
@@ -280,11 +280,11 @@ void dsp_decode_to(DspInput& in, uint32_t i, uint32_t n) {
 // equation or sign.
 // ASSUMPTION: the filters run on the resampled samples (the output rate, after interpolation,
 // before the gains), in integer arithmetic: the products are summed exactly, shifted right
-// arithmetically by the fraction bits (15, 14; rounds toward minus infinity) and saturated to
-// s16, which is also the history kept; flips if a recording of Azahar's sound at the same
-// moment differs by more than that rounding.
-// ASSUMPTION: with both enabled the simple filter runs first, then the biquad (the page's
-// order); flips if such a recording shows the other order (only rounding tells them apart).
+// arithmetically by the fraction bits 15 for the simple filter and 14 for the biquad, which
+// rounds toward minus infinity, and saturated to s16, which is also the history kept; flips if
+// a recording of Azahar's sound at the same moment differs by more than that rounding.
+// ASSUMPTION: with both enabled the simple filter runs first, then the biquad; flips if such a
+// recording shows the other order (only rounding tells them apart).
 // ASSUMPTION: the histories are zero when a voice starts (a new embedded buffer, the reset
 // flag) and are kept otherwise, also while a filter is disabled or its coefficients change;
 // flips if such a recording shows a click or decay the rule does not make.
@@ -602,9 +602,9 @@ int16_t g_frame_out[2 * kFrameSamples];
 
 // Structure 8, "Intermediate mix samples" (3dbrew "DSP Memory Region"): 5120 bytes, PCM32,
 // also serves an aux function for the ARM11 to apply custom effects. The page describes 160
-// interleaved quadraphonic IntermediateSamples (Left A, Right A, Left B, Right B); the layout
-// the game uses is planar.
-// ASSUMPTION: structure 8 is two buses of 4 channels of 160 s32, bus k channel c sample j at
+// interleaved quadraphonic IntermediateSamples (Left A, Right A, Left B, Right B).
+// ASSUMPTION: structure 8 here is planar: two buses of 4 channels of 160 s32, bus k channel c
+// sample j at
 // word 640*k + 160*c + j; each frame, for an enabled bus, the samples currently in structure 8
 // of the current area are read as the game's effect output (left = channels 0 + 2, right =
 // 1 + 3), added to mix 0 by the bus's volume before the master volume, and this frame's bus is

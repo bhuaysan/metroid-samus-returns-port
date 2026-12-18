@@ -571,7 +571,7 @@ def check(program, wav):
     if len(got) != len(want):
         print("FAIL: %s: %d samples, want %d" % (program, len(got), len(want)))
         return 1
-    if program == "t_dsp_mix_filter":   # first the documented response, then the model
+    if program == "t_dsp_mix_filter":   # first the difference equations' response, then the model
         fails = filter_response(got)
     elif program == "t_dsp_mix_filter_edge":
         fails = filter_edge_response(got)

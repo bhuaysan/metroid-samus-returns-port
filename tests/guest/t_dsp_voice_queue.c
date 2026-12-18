@@ -4,7 +4,7 @@
 // looping buffer starts over, else the queued buffer with the next id plays and the status flags
 // it ("set to 1 when buffer (after the first) starts playing"), else the input ends and its
 // status says it is no longer enabled. Synthetic buffers; the buffer and status fields are
-// 3dbrew "DSP Memory Region". 
+// 3dbrew "DSP Memory Region".
 void test_main(void) {
   dv_setup();
   // Frame 1: input 4 - 200 samples (id 1), then a looping queued buffer of 1000 (id 2);
@@ -30,8 +30,9 @@ void test_main(void) {
   dv_frame();
   CHECK(dv_status_is(6, 1, 0, 1, 20, 5));
   CHECK(dv_status_is(4, 1, 0, 1, 440, 2));
-  // Frame 5: input 7 - 100 samples (id 10); slot 0 holds id 12 (200), slot 1 id 11 (50): the
-  // ids decide the order, not the slots. 160 = 100 + 50 + 10: two buffers end in one frame.
+  // Frame 5: input 7 - 100 samples (id 10); slot 0 holds id 12 with 200 samples, slot 1 id 11
+  // with 50: the ids decide the order, not the slots. 160 = 100 + 50 + 10: two buffers end in
+  // one frame.
   dv_start(7, 100, 10, 0, DV_F32_1, 1);
   dv_queue(7, 0, 200, 12, 0);
   dv_queue(7, 1, 50, 11, 0);
