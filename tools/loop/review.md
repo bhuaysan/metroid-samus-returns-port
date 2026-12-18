@@ -6,8 +6,10 @@ run and change anything here, for example break the code to see whether a test
 notices; nothing but your verdict files leaves this place. You do not repair
 the work. The driver has already run `sh tools/preflight.sh` on these commits,
 and it was green; do not run it again. To see whether a test notices a fault,
-run its area alone, for example `sh tests/run.sh guest`. Green tests are not
-enough: find what they do not see.
+run its area alone, for example `sh tests/run.sh guest`. This checkout holds
+only `build/import/`: build the rest once first, with
+`cmake -B build -G Ninja && cmake --build build --parallel`. Green tests are
+not enough: find what they do not see.
 
 The skill `code-review` in `/skills/` gives the two axes: Standards and Spec.
 The fixed point is `origin/main`, the standards are `AGENTS.md`, the spec is
