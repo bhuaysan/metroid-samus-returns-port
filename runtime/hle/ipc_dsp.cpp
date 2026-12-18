@@ -717,6 +717,7 @@ KObject* dsp_audio_frame() {
   capture_dsp_begin();
   dsp_voices_frame();
   dsp_audio_out_frame();
+  capture_boundary_audio(g_frame_out);
   capture_dsp_end();
   return g_pipe_event;
 }

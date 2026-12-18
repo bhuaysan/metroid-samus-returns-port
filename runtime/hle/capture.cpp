@@ -767,6 +767,37 @@ void capture_dsp_end() {
   g_dsp_t0 = 0;
 }
 
+// --boundary's audio ring (runtime/shared/boundary.h, "Audio"): one audio frame of the mixer, at
+// the idle that raised it. Returns at once without --boundary or without a consumer; otherwise
+// the ring wait is the wait stage, so --measure's dsp time leaves it out. The app asking to stop
+// ends the run as at the frame queue (exit 5, the frame not ended); the app gone at a wait's
+// timeout ends it with exit 6; a broken ring stops by name (exit 3).
+void capture_boundary_audio(const int16_t* frame) {
+  if (g_boundary.control == nullptr || g_boundary.control->audio_consumer == 0) return;
+  static boundary::AudioWriter writer;
+  char line[160];
+  const uint64_t t0 = stage_start();
+  const boundary::Audio a = boundary::write_audio(g_boundary, writer, frame);
+  stage_add(kWait, t0);
+  switch (a) {
+    case boundary::Audio::kWritten:
+    case boundary::Audio::kDropped:
+      return;
+    case boundary::Audio::kStop:
+      snprintf(line, sizeof line, "guest: END the app asked to stop after %u frames", g_frame);
+      return boundary_end(5, line, false);
+    case boundary::Audio::kGone:
+      snprintf(line, sizeof line, "guest: END the app is gone after %u frames", g_frame);
+      return boundary_end(6, line, false);
+    case boundary::Audio::kBad:
+      snprintf(line, sizeof line,
+               "guest: STOP boundary: audio_read %u is not within the ring behind audio_written %u",
+               boundary::load(g_boundary.control->audio_read),
+               boundary::load(g_boundary.control->audio_written));
+      return boundary_end(3, line, false);
+  }
+}
+
 bool capture_measure_set(const char* text, const char** why) {
   *why = "not a number of frames from 1 to 100000";
   if (text[0] < '1' || text[0] > '9') return false;
