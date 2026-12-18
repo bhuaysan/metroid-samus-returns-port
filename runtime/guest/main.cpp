@@ -1,6 +1,7 @@
 // guest <code.elf> [--romfs <file>[:<offset>:<size>]] [--save-dir <dir>] [--frames <n>]
 //       [--stop-at-frame <n>] [--input-script <file>] [--svc-trace <file>] [--capture <dir>]
-//       [--boundary <file>] [--measure <n>] [--title <option>]
+//       [--boundary <file>] [--measure <n>] [--record-input <file>] [--gx-hash <n>]
+//       [--title <option>]
 //
 // Loads the decoded 3DS program and runs it natively. --romfs names the RomFS level-3 image:
 // a bare file path is the whole file, or <file>:<offset>:<size> a range inside it; without it,
@@ -16,6 +17,10 @@
 // frame; --boundary names the boundary file the app created (runtime/shared/boundary.h) and
 // publishes each finished frame record into its frame queue; --measure names a frame count and,
 // with --capture or --boundary, prints the frame time split into stages every that many frames.
+// --record-input names a file that receives the input HID took from the app (--boundary without
+// --input-script) as an --input-script that replays it; refused with --input-script. --gx-hash
+// names a frame interval from 1 to 1000000 and prints the GX fingerprint (the command lists
+// handed to the GPU, counted and hashed) every that many frames.
 // --title names the title row for an image without one (only "eur"); an image with its own row
 // keeps it.
 // Every line this process prints about itself starts with "guest: "; the
@@ -96,11 +101,13 @@ int main(int argc, char** argv) {
   const char* frames_spec = nullptr;
   const char* stop_at_spec = nullptr;
   const char* input_script_spec = nullptr;
+  const char* record_spec = nullptr;
   const char* svc_trace_spec = nullptr;
   const char* capture_spec = nullptr;
   const char* boundary_spec = nullptr;
   const char* title_option = nullptr;
   bool measure = false;
+  bool gx_hash = false;
   bool usage = argc < 2;
   for (int i = 2; !usage && i < argc;) {
     if (strcmp(argv[i], "--romfs") == 0) {
@@ -163,6 +170,13 @@ int main(int argc, char** argv) {
       }
       input_script_spec = argv[i + 1];
       i += 2;
+    } else if (strcmp(argv[i], "--record-input") == 0 && record_spec == nullptr) {
+      if (i + 1 >= argc) {
+        usage = true;
+        break;
+      }
+      record_spec = argv[i + 1];
+      i += 2;
     } else if (strcmp(argv[i], "--svc-trace") == 0) {
       if (svc_trace_spec != nullptr) {
         fprintf(stderr, "guest: FAIL svc-trace: duplicate --svc-trace\n");
@@ -201,6 +215,17 @@ int main(int argc, char** argv) {
         return 2;
       }
       i += 2;
+    } else if (strcmp(argv[i], "--gx-hash") == 0 && !gx_hash) {
+      if (i + 1 >= argc) {
+        usage = true;
+        break;
+      }
+      gx_hash = true;
+      if (!hid_input_gx_hash_set(argv[i + 1], &why)) {
+        fprintf(stderr, "guest: FAIL gx-hash: %s\n", why);
+        return 2;
+      }
+      i += 2;
     } else if (strcmp(argv[i], "--title") == 0 && title_option == nullptr) {
       if (i + 1 >= argc) {
         usage = true;
@@ -213,11 +238,16 @@ int main(int argc, char** argv) {
       break;
     }
   }
+  if (!usage && input_script_spec != nullptr && record_spec != nullptr) {
+    fprintf(stderr, "guest: FAIL record-input: with --input-script the script is the record\n");
+    return 2;
+  }
   if (usage) {
     fprintf(stderr,
             "usage: guest <code.elf> [--romfs <file>[:<offset>:<size>]] [--save-dir <dir>] "
             "[--frames <n>] [--stop-at-frame <n>] [--input-script <file>] [--svc-trace <file>] "
-            "[--capture <dir>] [--boundary <file>] [--measure <n>] [--title <option>]\n");
+            "[--capture <dir>] [--boundary <file>] [--measure <n>] [--record-input <file>] "
+            "[--gx-hash <n>] [--title <option>]\n");
     return 2;
   }
   if (romfs_spec != nullptr && !fs_romfs_set(romfs_spec, &why)) {
@@ -248,6 +278,11 @@ int main(int argc, char** argv) {
     fprintf(stderr, "guest: FAIL input-script: %s\n", why);
     return 2;
   }
+  if (record_spec != nullptr && !hid_input_record_set(record_spec, &why)) {
+    fprintf(stderr, "guest: FAIL record-input: %s\n", why);
+    return 2;
+  }
+  if (record_spec != nullptr) fprintf(stderr, "guest: record-input %s\n", record_spec);
   Image image;
   if (!load_image(argv[1], &image, &why)) {
     fprintf(stderr, "guest: FAIL load: %s\n", why);

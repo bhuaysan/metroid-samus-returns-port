@@ -642,6 +642,52 @@ bool capture_boundary_set(const char* path, const char** why) {
   return true;
 }
 
+// --boundary's input block (runtime/shared/boundary.h, "Input"): the app's latest sample, read
+// without waiting; the latch applied by boundary::take_input, which also acknowledges the
+// sample. False without --boundary, setting nothing.
+bool capture_boundary_input(uint32_t* pad, uint32_t* latched, uint32_t* touch_xy,
+                            uint32_t* touch_down, uint32_t* cpad, uint32_t* gyro, int32_t* grav) {
+  if (g_boundary.control == nullptr) return false;
+  static boundary::Reader reader;   // its sample is kept when every try met the app in a write
+  *pad = boundary::take_input(*g_boundary.control, reader);
+  const boundary::Input& last = reader.last;
+  *latched = last.pressed, *touch_xy = last.touch_xy, *touch_down = last.touch_down;
+  *cpad = last.cpad;
+  gyro[0] = last.gyro_yaw, gyro[1] = last.gyro_pitch, gyro[2] = last.gyro_roll;
+  grav[0] = last.grav_x, grav[1] = last.grav_y, grav[2] = last.grav_z;
+  return true;
+}
+
+// --boundary's marks (runtime/shared/boundary.h, "Marks"): the count the app wrote last; 0
+// without the boundary.
+uint32_t capture_boundary_mark() {
+  return g_boundary.control == nullptr ? 0 : boundary::load_mark(*g_boundary.control);
+}
+
+// --boundary's system event (runtime/shared/boundary.h, "System events"), as APT's
+// notification: the word the app wrote last against the last one taken. Held while `can_take`
+// is false, named once in the log; a word the app does not write stops by name.
+uint32_t capture_boundary_event(uint32_t frame, bool can_take) {
+  if (g_boundary.control == nullptr) return 0;
+  static uint32_t taken = 0, held = 0;   // app_event starts 0 (create() empties the file)
+  const uint32_t word = boundary::load_event(*g_boundary.control);
+  if (word == taken) return 0;
+  const uint32_t kind = word & 0xFF;
+  if (kind != boundary::kEventHome && kind != boundary::kEventSleep)
+    hle_stop("boundary event: app_event 0x%08x is not an event the app writes", unsigned(word));
+  const char* name = kind == boundary::kEventHome ? "HOME" : "SLEEP";
+  if (!can_take) {
+    if (held != word)
+      fprintf(stderr, "guest: app %s at frame %u held: APT cannot take a notification yet\n", name,
+              unsigned(frame));
+    held = word;
+    return 0;
+  }
+  fprintf(stderr, "guest: app %s at frame %u queued with APT\n", name, unsigned(frame));
+  taken = word;
+  return kind == boundary::kEventHome ? 1 : 3;
+}
+
 void capture_exit_code(int code) { g_exit_code = code; }
 
 bool capture_measure_on() { return g_measure != 0; }
