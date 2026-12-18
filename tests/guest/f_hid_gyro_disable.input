@@ -1,0 +1,2 @@
+# tests/guest/f_hid_gyro_disable.c: 5 degrees of yaw a frame (5 x 65536 units).
+1 none GYRO 327680 0 0

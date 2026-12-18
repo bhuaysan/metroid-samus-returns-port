@@ -220,14 +220,14 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
       echo "FAIL: guest patch without title ranges (exit $g5):"; cat "$FIX/guest-thumb-ranges-no-ranges.txt"; fail=1
     fi
     # --input-script: a file that cannot be read, a malformed line (frame 0, a frame that does not
-    # rise, an unknown, repeated or missing button, no space), unsupported GYRO/GRAV/HOME/SLEEP
-    # lines and a script without a line are refused before the game starts; a second one prints the
-    # usage line.
+    # rise, an unknown, repeated or missing button, no space), malformed GYRO/GRAV, unsupported
+    # HOME/SLEEP lines and a script without a line are refused before the game starts; a second
+    # one prints the usage line.
     printf '2 A\n2 B\n' >"$FIX/in-norise.txt"; printf '0 A\n' >"$FIX/in-zero.txt"
     printf '3 Z\n' >"$FIX/in-button.txt"; printf '3 A+A\n' >"$FIX/in-twice.txt"
     printf '3 A+\n' >"$FIX/in-plus.txt"; printf '3A\n' >"$FIX/in-space.txt"
     printf '# nothing\n\n' >"$FIX/in-empty.txt"
-    printf '1 none\n2 A CPAD 1 -1 TOUCH 0 0\n3 none TOUCH 319 239\n4 B CPAD 1 1 TOUCH up\n5 none\n' >"$FIX/in-ok.txt"
+    printf '1 none\n2 A CPAD 1 -1 TOUCH 0 0\n3 none TOUCH 319 239\n4 B CPAD 1 1 GYRO -2147483648 2147483647 0 TOUCH 1 1\n5 none GYRO 7 -7 0\n6 none GYRO 1 1 1 GRAV -32767 32767 0 TOUCH 2 2\n7 A GRAV 0 -512 5\n' >"$FIX/in-ok.txt"
     # The circle pad: a value past the page's 156, no y, a word other than CPAD, a second space, a
     # sign without digits.
     printf '3 none CPAD 157 0\n' >"$FIX/in-cpadbig.txt"; printf '3 A CPAD 10\n' >"$FIX/in-cpadone.txt"
@@ -246,18 +246,22 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     printf '3 SLEEP TOUCH 1 1\n' >"$FIX/in-sleeptouch.txt"; printf '3 home\n' >"$FIX/in-homecase.txt"
     printf '3 A\n3 HOME\n3 SLEEP\n' >"$FIX/in-hometwo.txt"; printf '3 HOME\n3 A\n' >"$FIX/in-homeafter.txt"
     printf '3 A\n2 HOME\n' >"$FIX/in-homeback.txt"
-    # GYRO and GRAV are not accepted yet: their fields and placement are refused as malformed.
+    # The gyroscope's turn: past a signed 32-bit value either way, two axes, eleven digits, a sign
+    # without digits, a '+', a second space, GYRO before CPAD or after TOUCH, after HOME, in small
+    # letters.
     printf '3 A GYRO 2147483648 0 0\n' >"$FIX/in-gyrobig.txt"; printf '3 A GYRO 0 -2147483649 0\n' >"$FIX/in-gyrosmall.txt"
     printf '3 A GYRO 1 2\n' >"$FIX/in-gyrotwo.txt"; printf '3 A GYRO 0 0 00000000001\n' >"$FIX/in-gyrolong.txt"
     printf '3 A GYRO - 0 0\n' >"$FIX/in-gyrosign.txt"; printf '3 A GYRO +1 0 0\n' >"$FIX/in-gyroplus.txt"
     printf '3 A GYRO 1  1 1\n' >"$FIX/in-gyrospace.txt"; printf '3 A GYRO 1 1 1 CPAD 1 1\n' >"$FIX/in-gyroorder.txt"
     printf '3 A TOUCH 1 1 GYRO 1 1 1\n' >"$FIX/in-gyroafter.txt"; printf '3 HOME GYRO 1 1 1\n' >"$FIX/in-gyrohome.txt"
     printf '3 A gyro 1 1 1\n' >"$FIX/in-gyrocase.txt"
+    # The gravity: past +-32767 either way, two axes, six digits, a sign without digits, a '+',
+    # GRAV before GYRO or after TOUCH, after HOME, in small letters.
     printf '3 A GRAV 32768 0 0\n' >"$FIX/in-gravbig.txt"; printf '3 A GRAV 0 -32768 0\n' >"$FIX/in-gravsmall.txt"
     printf '3 A GRAV 1 2\n' >"$FIX/in-gravtwo.txt"; printf '3 A GRAV 0 0 000001\n' >"$FIX/in-gravlong.txt"
     printf '3 A GRAV - 0 0\n' >"$FIX/in-gravsign.txt"; printf '3 A GRAV +1 0 0\n' >"$FIX/in-gravplus.txt"
     printf '3 A GRAV 1 1 1 GYRO 1 1 1\n' >"$FIX/in-gravorder.txt"; printf '3 A TOUCH 1 1 GRAV 1 1 1\n' >"$FIX/in-gravafter.txt"
-    printf '3 HOME GRAV 1 1 1\n' >"$FIX/in-gravhome.txt"
+    printf '3 HOME GRAV 1 1 1\n' >"$FIX/in-gravhome.txt"; printf '3 A grav 1 1 1\n' >"$FIX/in-gravcase.txt"
     printf '1 A TOUCH up\n4 B TOUCH 1 2\n6 none\n@ open /a\n+1 A\n+2 none\n' >"$FIX/in-rec.txt"
     # Anchors: a relative line before any anchor, an absolute one after one, "+0", an unknown
     # kind, a name without '/', a '/' in an open name, "//" in a RomFS path, a script that ends
@@ -281,7 +285,7 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     head -c 16777216 /dev/zero | tr '\0' '#' >"$FIX/in-huge.txt"
     rm -f "$FIX/in-missing.txt"
     in_ok=1
-    for bad in missing norise zero button twice plus space empty cpadbig cpadone cpadword cpadspace cpadsign touchx touchy touchone touchorder touchneg touchlong touchtail touchup touchup2 homebutton homeplus sleeptouch homecase hometwo homeafter homeback gyrobig gyrosmall gyrotwo gyrolong gyrosign gyroplus gyrospace gyroorder gyroafter gyrohome gyrocase gravbig gravsmall gravtwo gravlong gravsign gravplus gravorder gravafter gravhome huge anrel anabs anzero ankind anslash andir antwo anend annone-tree anempty-tree anprefix-tree anlong-tree annorise; do
+    for bad in missing norise zero button twice plus space empty cpadbig cpadone cpadword cpadspace cpadsign touchx touchy touchone touchorder touchneg touchlong touchtail touchup touchup2 homebutton homeplus sleeptouch homecase hometwo homeafter homeback gyrobig gyrosmall gyrotwo gyrolong gyrosign gyroplus gyrospace gyroorder gyroafter gyrohome gyrocase gravbig gravsmall gravtwo gravlong gravsign gravplus gravorder gravafter gravhome gravcase huge anrel anabs anzero ankind anslash andir antwo anend annone-tree anempty-tree anprefix-tree anlong-tree annorise; do
       romfs_arg=""
       case $bad in
         missing|huge) want='cannot read the file, or it is not smaller than 16777216 bytes' ;;
@@ -318,7 +322,7 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
        [ "$g13" -eq 0 ] && grep -q '^guest: EXIT ExitProcess$' "$FIX/guest-input-smoke.txt" &&
        [ "$g13l" -eq 0 ] && grep -q '^guest: EXIT ExitProcess$' "$FIX/guest-input-long.txt" &&
        [ "$g13r" -eq 0 ] && grep -q '^guest: EXIT ExitProcess$' "$FIX/guest-input-rec.txt"; then
-      echo "ok:   guest refuses a bad or second --input-script (unsupported GYRO/GRAV/HOME/SLEEP included) and runs with a good one, 60000 lines long, and one with TOUCH up and anchors"
+      echo "ok:   guest refuses a bad or second --input-script (malformed GYRO/GRAV and unsupported HOME/SLEEP included) and runs with a good one, 60000 lines long, and one with TOUCH up and anchors"
     else
       echo "FAIL: guest --input-script option (exit $g12, $g13, $g13l, $g13r)"; tail -n 2 "$FIX/guest-twoinput.txt" "$FIX/guest-input-smoke.txt" "$FIX/guest-input-long.txt" "$FIX/guest-input-rec.txt"; fail=1
     fi
@@ -345,6 +349,20 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
         grep -v '^svc ' "$FIX/guest-$tname.txt" | tail -8; fail=1
       fi
     done
+    # The gyroscope and gravity logs name where a turn or gravity starts or stops, not every
+    # change while it is held.
+    grav_log=$(grep -a '^guest: input frame [0-9]* gravity ' "$FIX/guest-f_hid_accel_gravity.txt" | tr '\n' '|')
+    gyro_disable_log=$(grep -a '^guest: input frame [0-9]* gyro ' "$FIX/guest-f_hid_gyro_disable.txt" | tr '\n' '|')
+    if [ "$grav_log" = "guest: input frame 1 gravity 100 -200 300|guest: input frame 5 gravity 0 0 0|guest: input frame 8 gravity -32767 32767 1|" ] &&
+       [ "$gyro_disable_log" = "guest: input frame 1 gyro 327680 0 0|" ] &&
+       grep -aqx 'guest: input frame 10671 gyro 0 0 0' "$FIX/guest-f_hid_gyro_ring.txt" &&
+       grep -aqx 'guest: input frame 10761 gyro 1441792 0 0' "$FIX/guest-f_hid_gyro_ring.txt"; then
+      echo "ok:   gyroscope and gravity log lines name where the turn or gravity starts and stops"
+    else
+      echo "FAIL: gyroscope or gravity log lines:"
+      grep -a '^guest: input frame [0-9]* \(gyro\|gravity\) ' "$FIX/guest-f_hid_accel_gravity.txt" "$FIX/guest-f_hid_gyro_disable.txt" | head -8
+      grep -a '^guest: input frame \(10671\|10761\) gyro ' "$FIX/guest-f_hid_gyro_ring.txt"; fail=1
+    fi
     # The anchor log of f_input_anchor: its three anchors at the frames its own requests name,
     # once each; f_input_anchor_miss reports its unseen anchor before END, and no other f_
     # program prints an unseen-anchor line.
