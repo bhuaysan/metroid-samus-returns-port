@@ -90,7 +90,7 @@ constexpr uint32_t kLinear = 0x30000000, kLinearEnd = 0x38000000;
 // The heap is compared page by page (memcmp of a page whose bytes are all recorded is the fast
 // path), and a changed page block by block: a run of changed 32-byte blocks is one record. A
 // record costs 16 bytes of header, so a block of 32 keeps the overhead of a lone changed block at
-// a third, where a whole page would record 4 KiB for the game's 60-byte vertex buffers.
+// a third, where a whole page would record 4 KiB for small vertex buffers.
 constexpr uint32_t kPage = 0x1000, kBlock = 32;
 uint8_t* g_shadow = nullptr;
 uint32_t g_shadow_size = 0;
