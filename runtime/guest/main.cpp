@@ -6,8 +6,9 @@
 // opening the RomFS stops. --save-dir names the host directory of the SaveData archive;
 // "build/save" when none is given. --frames ends the run at the first idle after that many
 // VBlank pairs (printed as END); --stop-at-frame stops first at the same point (printed as
-// STOP). --input-script names a text file of the buttons, circle pad and touch to hold from
-// given frames on; after all arguments are read its "@ romfs" anchors are looked up in --romfs.
+// STOP). --input-script names a text file of the buttons, circle pad, touch, gyroscope turn and
+// gravity to hold from given frames on; after all arguments are read its "@ romfs" anchors are
+// looked up in --romfs.
 // Every line this process prints about itself starts with "guest: "; the
 // exit code says how the run ended:
 //   0  the program called ExitProcess
