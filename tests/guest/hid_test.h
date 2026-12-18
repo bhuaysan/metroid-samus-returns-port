@@ -24,7 +24,7 @@ static inline uint32_t hid_ipc_handles(uint32_t hid) {   // GetIPCHandles; the r
 }
 // MapMemoryBlock at 0x10002000, in the shared-block area, read-only as the game maps the block.
 static inline uint32_t hid_map(uint32_t block, uint32_t permission) {
-  struct Regs m = {{block, 0x10002000u, permission, 0x10000000u, 0, 0}};
+  struct Regs m = {{block, 0x10002000u, permission, 0x10000000u, 0, 0}};   // other: DONTCARE
   svc_call(0x1F, &m);
   return m.r[0];
 }

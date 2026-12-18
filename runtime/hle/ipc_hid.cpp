@@ -116,8 +116,9 @@ void hid_request(uint32_t* cmd) {
   switch (cmd[0]) {
     case 0x000A0000: {  // GetIPCHandles (3dbrew "HID:GetIPCHandles",
                         // https://www.3dbrew.org/wiki/HID:GetIPCHandles): no request words;
-                        // header, result, descriptor 0x14000000 for six copied handles, the
-                        // shared memory block and five events.
+                        // header, result, the shared memory block and five events. Word 2 is
+                        // the copy descriptor 0x14000000: ((6 - 1) << 26), six handles copied
+                        // (3dbrew "IPC", https://www.3dbrew.org/wiki/IPC).
       if (g_shared != nullptr) hle_stop("GetIPCHandles twice");
       g_shared = object_new(ObjKind::memory_block);
       g_shared->a = kSharedSize;
