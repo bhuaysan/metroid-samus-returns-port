@@ -337,13 +337,21 @@ thread-local-storage block by the kernel (3dbrew "Thread Local Storage", listed 
   TLS base through `0x002fd728` (`mrc p15, 0, r0, c13, c0, 3; bx lr`), adds `0x80`, and stores
   the pointer at `[sp, #4]` before the call (for example `0x00100424` at `0x0010042c`, and
   `0x002febb4` at `0x002febc6`). The leaf does not change `sp`, so at the `svc` `[sp, #4]`
-  holds TLS `+0x80`.
+  holds TLS `+0x80`. Of the 79 callers, 12 load that pointer into `r1` after the store and
+  leave `r1` unchanged until the call, so `r1` holds TLS `+0x80` at the `svc` (the leaf does
+  not touch `r1`): `0x00100448` (load `0x0010043e`), `0x00100734` (`0x0010072a`),
+  `0x00101ef4` (`0x00101eea`), `0x00102c9c` (`0x00102c94`), `0x00102f5a` (`0x00102f52`),
+  `0x001034d4` (`0x001034ca`), `0x0010384c` (`0x00103844`), `0x00103884` (`0x0010387c`),
+  `0x001066d0` (`0x001066c6`), `0x002febe4` (`0x002febda`), `0x002ffaa8` (`0x002ffa9e`) and
+  `0x002ffae4` (`0x002ffada`). The other 67 callers leave no register holding TLS `+0x80` at
+  the `svc`; the pointer remains at `[sp, #4]`.
 
 At the 50 sites other than `0x002fd750`, the instruction after `svc #0x32` is `and r1, r0, #...`
 (31 sites), `ands r1, r0, #...` (18 sites) or `stm r5, {r6, r8}` (`0x004267a8`, after the site
 at `0x004267a4`); none of them branches or writes `r0` or `r4`. At `0x002fd750` the following
-instruction is `bx lr`, so `site + 8` (`0x002fd758`) lies in the next function. When
-`tools/azahar-svctrace.py` locates the command buffer in a register at a site followed by
-`bx lr`, it puts the return breakpoint at the caller's return address in `lr` instead of
-`site + 8`. At the bare `0x002fd750` thunk no register holds TLS `+0x80` at the `svc`, so the
-script stops by name at entry and never reads a reply there.
+instruction is `bx lr`, so `site + 8` (`0x002fd758`) lies in the next function. A site followed
+by `bx lr` stops by name in `tools/azahar-svctrace.py` instead of placing a return breakpoint
+at `site + 8` or at the caller's `lr`: at the 12 callers that leave TLS `+0x80` in `r1`, the
+script locates the command buffer in `r1` and stops because the caller's `lr` return breakpoint
+is not implemented; at the other 67 callers it finds no register holding TLS `+0x80` and stops
+for that reason. It never reads a reply through `0x002fd750`.

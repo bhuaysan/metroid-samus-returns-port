@@ -14,9 +14,9 @@
 # reports site + 4 while gdb steps over the entry breakpoint, before the reply is written.
 # Per docs/titles/msr.md section 14, at each site whose following instruction is not `bx lr`,
 # that instruction neither branches nor writes r0; the return breakpoint at site + 8 relies on
-# that. At a site followed by `bx lr` whose command buffer was found in a register at entry, the
-# return breakpoint is put at the caller's return address in lr instead of site + 8; the bare
-# thunk has no register holding TLS + 0x80 and stops by name at entry.
+# that. A site followed by `bx lr` stops by name instead: 12 of the 79 callers leave TLS + 0x80
+# in r1 and stop because the caller's lr return breakpoint is not implemented, while the other
+# 67 have no register holding TLS + 0x80 and stop because none is found.
 # Output is game state: build/oracle/, never git.
 import gdb, time, os
 OUT = os.environ["TRACE_OUT"]; LIMIT = int(os.environ.get("TRACE_LIMIT", "1500"))
@@ -61,36 +61,19 @@ class Entry(gdb.Breakpoint):
             cmd, why = cmd_buffer(self.addr, [reg("r%d" % i) for i in range(13)])
             if cmd is None:
                 stop_by_name(why); return True
+            if self.bx_lr:
+                stop_by_name("the return breakpoint at the caller's lr after bx lr at site "
+                             "0x%08x is not implemented" % self.addr); return True
             line += " cmd=" + ",".join("%08x" % word(cmd + 4 * i) for i in range(4))
             pending[th] = (self.addr, cmd)
         f.write(line + "\n"); n[0] += 1
-        at_limit = n[0] >= LIMIT
-        if self.imm == 0x32 and self.bx_lr and not at_limit:
-            # Reached only when the command buffer was found in a register above; the bare
-            # thunk with none stops by name at entry (docs/titles/msr.md section 14).
-            CallerReturn(reg("lr"), th)
-        return at_limit
+        return n[0] >= LIMIT
 class Return(gdb.Breakpoint):
     def __init__(self, addr):
         super().__init__("*0x%x" % (int(addr, 16) + 8), internal=True)
     def stop(self):
         th = gdb.selected_thread().num
         entry = pending.pop(th, None)
-        if entry is not None:
-            site, cmd = entry
-            write_ret(th, site, reg("r0"), cmd)
-        return False
-class CallerReturn(gdb.Breakpoint):
-    def __init__(self, addr, th):
-        super().__init__("*0x%x" % addr, internal=True)
-        self.th = th
-    def stop(self):
-        self.delete()
-        th = gdb.selected_thread().num
-        entry = pending.pop(th, None)
-        if entry is None and self.th != th:
-            entry = pending.pop(self.th, None)
-            th = self.th
         if entry is not None:
             site, cmd = entry
             write_ret(th, site, reg("r0"), cmd)
