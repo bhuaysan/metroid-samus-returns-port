@@ -17,6 +17,7 @@
 #include "../shared/boundary.h"
 #include "handles.h"
 #include "ipc.h"
+#include "state.h"
 #include "svc_handlers.h"
 #include "threads.h"
 
@@ -648,6 +649,17 @@ void grav_take(uint32_t frame, const int32_t* grav) {
             int(grav[1]), int(grav[2]));
 }
 
+// The gravity held after the script's lines before g_script_next: the last line of buttons'
+// (a HOME or SLEEP line changes nothing), none before the first.
+void script_held_gravity(int32_t* grav) {
+  grav[0] = grav[1] = grav[2] = 0;
+  for (uint32_t i = g_script_next; i-- > 0;)
+    if (g_script[i].event == 0) {
+      memcpy(grav, g_script[i].grav, 3 * sizeof(int32_t));
+      return;
+    }
+}
+
 }  // namespace
 
 void hid_input_open_seen(const char* name) {
@@ -712,6 +724,146 @@ void hid_input_gx_list(const void* list, uint32_t size) {
   }
   g_gx_hash = h;
   ++g_gx_lists;
+}
+
+// --- savestates (state.h) ---------------------------------------------------------------------
+// Not stored but derived: the gravity held, the script's line before the next
+// (script_held_gravity; the app's next sample gives its own).
+// Stored: the GX fingerprint; the block and the five events (HID's own references) as indices;
+// the pad, circle pad and entry state, the update counters, the accelerometer; the gyroscope's
+// flag, update count, the frame's turn (the script line's held turn) and the carry; the script's
+// cursors (the next line, the next anchor, each anchor's frame, the touch held) with the
+// script's hash, since the script itself is the loading run's own --input-script. Not stored:
+// the app's angles read last (g_gyro_angle): the loaded run reads another boundary file, whose
+// angles start again, so its first sample only gives the angles for the next difference;
+// the recorder (--record-input), a file of the app's play the game never reads - a save goes on
+// recording it, and a loaded run is not recorded, since its recording would not replay from the
+// start (main.cpp) - and the app's last sample (g_app_*), which only --boundary writes.
+
+void hid_gx_state_save(StateGx* s) {
+  *s = StateGx{};
+  s->hash = g_gx_hash;
+  s->lists = g_gx_lists;
+}
+
+void hid_gx_state_load(const StateGx& s) {
+  g_gx_hash = s.hash;
+  g_gx_lists = s.lists;
+}
+
+namespace {
+// FNV-1a 64 of the script as hid_input_script_set parsed it: every line's words, then every
+// anchor's kind, name, first line and RomFS range. A load needs the same script.
+uint64_t script_hash() {
+  uint64_t h = 14695981039346656037ull;
+  auto add = [&h](const void* p, size_t n) {
+    for (size_t i = 0; i < n; ++i) h = (h ^ static_cast<const uint8_t*>(p)[i]) * 1099511628211ull;
+  };
+  add(&g_script_count, 4);
+  add(&g_anchor_count, 4);
+  for (uint32_t i = 0; i < g_script_count; ++i) {
+    const ScriptLine& l = g_script[i];
+    const uint32_t w[10] = {l.frame,    l.pad,        l.cpad,  l.anchor,
+                            l.touch_xy, l.touch_down, l.event, uint32_t(l.gyro[0]),
+                            uint32_t(l.gyro[1]), uint32_t(l.gyro[2])};
+    add(w, sizeof w);
+    // A line's gravity only when it has one, so that a script without GRAV hashes as before (its
+    // savestates still load).
+    if (l.grav[0] != 0 || l.grav[1] != 0 || l.grav[2] != 0) add(l.grav, sizeof l.grav);
+  }
+  for (uint32_t i = 0; i < g_anchor_count; ++i) {
+    const Anchor& a = g_anchors[i];
+    const uint8_t kind = uint8_t(a.kind);
+    add(&kind, 1);
+    add(a.name, strlen(a.name) + 1);
+    add(&a.first_line, 4);
+    add(&a.begin, 8);
+    add(&a.end, 8);
+  }
+  return h;
+}
+}  // namespace
+
+void hid_state_account() {
+  object_account(g_shared);
+  for (KObject* e : g_events) object_account(e);
+}
+
+uint32_t hid_state_save(StateHid* s, uint32_t* anchor_frames) {
+  *s = StateHid{};
+  s->shared = state_index(g_shared);
+  for (uint32_t i = 0; i < 5; ++i) s->events[i] = state_index(g_events[i]);
+  s->pad = g_pad;
+  s->cpad = g_cpad;
+  s->entry_pad = g_entry_pad;
+  s->pad_updates = g_pad_updates;
+  s->accel_on = g_accel_on;
+  s->accel_updates = g_accel_updates;
+  s->script_lines = g_script_count;
+  s->script_next = g_script_next;
+  s->anchors = g_anchor_count;
+  s->anchor_next = g_anchor_next;
+  s->frame_now = g_frame_now;
+  s->touch_xy = g_script_touch_xy;
+  s->touch_down = g_script_touch_down;
+  s->script_hash = script_hash();
+  s->gyro_on = g_gyro_on;
+  s->gyro_entries = g_gyro_entries;
+  memcpy(s->gyro_turn, g_gyro_turn, sizeof s->gyro_turn);
+  memcpy(s->gyro_residual, g_gyro_carry, sizeof s->gyro_residual);
+  for (uint32_t i = 0; i < g_anchor_count; ++i) anchor_frames[i] = g_anchors[i].frame;
+  return g_anchor_count;
+}
+
+uint32_t hid_state_anchors() { return g_anchor_count; }
+
+const char* hid_state_check(const StateHid& s, const uint32_t* anchor_frames, const StateObject* objects,
+                            uint32_t n, uint32_t frames) {
+  // The block and its events are made together by GetIPCHandles: all or none, the block of
+  // kSharedSize mapped read-only (c 1, MapMemoryBlock), the events ONESHOT.
+  bool ok = state_index_ok(s.shared, objects, n, ObjKind::memory_block) &&
+            (s.shared == kStateNone || (objects[s.shared].a == kSharedSize && objects[s.shared].c == 1));
+  for (uint32_t e : s.events)
+    ok = ok && state_index_ok(e, objects, n, ObjKind::event) && (e == kStateNone) == (s.shared == kStateNone) &&
+         (e == kStateNone || objects[e].a == kResetOneshot);
+  // What hid_input_frame writes: the twelve buttons, a circle pad in range, a touch on the
+  // bottom screen; the counters and flags; the frames no later than the state's.
+  const int32_t cx = int16_t(s.cpad & 0xFFFF), cy = int16_t(s.cpad >> 16);
+  ok = ok && (s.pad & ~0xFFFu) == 0 && cx >= -kCpadMax && cx <= kCpadMax && cy >= -kCpadMax &&
+       cy <= kCpadMax && s.accel_on <= 1 && s.gyro_on <= 1 && s.touch_down <= 1 &&
+       (s.touch_down == 1 || s.touch_xy == 0) && (s.touch_xy & 0xFFFF) < 320 && (s.touch_xy >> 16) < 240 &&
+       s.frame_now <= frames && s.script_next <= s.script_lines && s.anchor_next <= s.anchors;
+  for (uint32_t i = 0; ok && i < s.anchors; ++i)
+    ok = i < s.anchor_next ? anchor_frames[i] <= frames : anchor_frames[i] == 0;
+  // A carry gyro_frame leaves: within kGyroResidualMax (it stops before a larger one), not a NaN.
+  for (double r : s.gyro_residual) ok = ok && r <= kGyroResidualMax && r >= -kGyroResidualMax;
+  if (!ok) return "the hid:USER record is malformed";
+  if (s.script_lines != g_script_count || s.anchors != g_anchor_count || s.script_hash != script_hash())
+    return "the hid:USER record was saved with another --input-script";
+  return nullptr;
+}
+
+void hid_state_load(const StateHid& s, const uint32_t* anchor_frames, KObject* const* objects) {
+  g_shared = state_object(s.shared, objects);
+  for (uint32_t i = 0; i < 5; ++i) g_events[i] = state_object(s.events[i], objects);
+  g_pad = s.pad;
+  g_cpad = s.cpad;
+  g_entry_pad = s.entry_pad;
+  g_pad_updates = s.pad_updates;
+  g_accel_on = s.accel_on != 0;
+  g_accel_updates = s.accel_updates;
+  g_gyro_on = s.gyro_on != 0;
+  g_gyro_entries = s.gyro_entries;
+  memcpy(g_gyro_turn, s.gyro_turn, sizeof g_gyro_turn);
+  memcpy(g_gyro_carry, s.gyro_residual, sizeof g_gyro_carry);
+  g_gyro_angle_taken = false;
+  g_script_next = s.script_next;
+  script_held_gravity(g_grav);
+  g_anchor_next = s.anchor_next;
+  g_frame_now = s.frame_now;
+  g_script_touch_xy = s.touch_xy;
+  g_script_touch_down = s.touch_down;
+  for (uint32_t i = 0; i < g_anchor_count; ++i) g_anchors[i].frame = anchor_frames[i];
 }
 
 bool hid_input_gx_hash_set(const char* every, const char** why) {

@@ -44,6 +44,7 @@ struct StateGsp {   // ipc_gsp.cpp: rights, the relay event, the shared block
 struct StateApt {   // ipc_apt.cpp: its lock, Initialize's events, its flags and values
   uint32_t lock, notification, resume, enabled, parameter, parameter_command, notified,
       sleep_query, sleep_accepted, home_prepared, home_away;
+  uint32_t cpu_time_set, cpu_time_limit;   // SetApplicationCpuTimeLimit's value
 };
 struct StateHid {   // ipc_hid.cpp: block, events, pad, counters, the script's cursors
   uint32_t shared, events[5], pad, cpad, entry_pad, pad_updates, accel_on, accel_updates;

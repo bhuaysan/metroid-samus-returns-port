@@ -346,3 +346,42 @@ void y2r_request(uint32_t* cmd) {
       hle_stop("service y2r:u command 0x%08x", unsigned(cmd[0]));
   }
 }
+
+// --- savestates (state.h): the driver's flag, the transfer-end flag, the transfer-end event
+// (y2r's own reference, as an index) and the settings -----------------------------------------
+void y2r_state_account() { object_account(g_end_event); }
+void y2r_state_save(StateY2r* s, StateY2rConv* e) {
+  s->driver = g_driver;
+  e->end_interrupt = g_end_interrupt;
+  e->end_event = state_index(g_end_event);
+  e->settings = g_set;
+}
+const char* y2r_state_check(const StateY2r& s, const StateY2rConv& e, const StateObject* objects,
+                            uint32_t n, const StateRange* ranges, uint32_t ranges_n) {
+  // The flags are bools; the event, made STICKY by GetTransferEndEvent, if there is one; each
+  // setting unset or a value its command takes, each transfer unset or in the state's memory.
+  const StateY2rSettings& t = e.settings;
+  auto in = [](uint32_t v, uint32_t lo, uint32_t hi) {
+    return v == kStateNone || (v >= lo && v <= hi);
+  };
+  const bool set_ok = in(t.input_format, 0, kInputFormatMax) &&
+                      in(t.output_format, 0, kOutputFormatMax) && in(t.rotation, 0, kRotationMax) &&
+                      in(t.block_alignment, 0, kBlockAlignmentMax) &&
+                      in(t.line_width, 8, 1016) &&
+                      (t.line_width == kStateNone || t.line_width % 8 == 0) &&
+                      in(t.lines, 1, 1023) && in(t.coefficient, 0, kCoefficientMax) &&
+                      in(t.alpha, 0, 0xFF) && transfer_ok(t.y, false, ranges, ranges_n) &&
+                      transfer_ok(t.u, false, ranges, ranges_n) &&
+                      transfer_ok(t.v, false, ranges, ranges_n) &&
+                      transfer_ok(t.out, true, ranges, ranges_n);
+  const bool ok = set_ok && s.driver <= 1 && e.end_interrupt <= 1 &&
+                  state_index_ok(e.end_event, objects, n, ObjKind::event) &&
+                  (e.end_event == kStateNone || objects[e.end_event].a == kResetSticky);
+  return ok ? nullptr : "the y2r:u record is malformed";
+}
+void y2r_state_load(const StateY2r& s, const StateY2rConv& e, KObject* const* objects) {
+  g_driver = s.driver != 0;
+  g_end_interrupt = e.end_interrupt != 0;
+  g_end_event = state_object(e.end_event, objects);
+  g_set = e.settings;
+}

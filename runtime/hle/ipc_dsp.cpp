@@ -4,6 +4,7 @@
 // page (see docs/reference/SOURCES.md). The DSP's firmware is never run here.
 #include <fcntl.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -11,6 +12,7 @@
 #include "../guest/ranges.h"
 #include "handles.h"
 #include "ipc.h"
+#include "state.h"
 #include "svc_handlers.h"
 #include "threads.h"
 
@@ -699,6 +701,199 @@ void dsp_audio_out_frame() {
 }
 
 }  // namespace
+
+// --- savestates (state.h) ---------------------------------------------------------------------
+// Every global the audio frames and the commands carry from one call to the next: the flags, the
+// pipe's tail, the two events (DSP's own references) as indices, the master and aux volumes,
+// and the 24 inputs as the game last configured them, with what each plays and decodes. DSP
+// memory itself is a writable range, stored with the memory; its being mapped is a flag here. Not
+// stored: the frame just mixed (rewritten by every frame before it is read), a decoded buffer's
+// address (found again from the playing buffer at its next sample, as at a buffer's start), and
+// --audio-out's file (a loaded run writes its own from the load on).
+namespace {
+uint32_t f32_bits(float f) {
+  uint32_t v;
+  memcpy(&v, &f, 4);
+  return v;
+}
+float bits_f32(uint32_t v) {
+  float f;
+  memcpy(&f, &v, 4);
+  return f;
+}
+void buffer_save(const DspBuffer& b, uint32_t* w) {
+  w[0] = b.address;
+  w[1] = b.samples;
+  uint8_t bytes[8];
+  memcpy(bytes, b.adpcm, 6);
+  bytes[6] = b.adpcm_given;
+  bytes[7] = b.looping;
+  memcpy(&w[2], bytes, 8);
+  w[4] = b.id | uint32_t(b.pending) << 16;
+}
+void buffer_load(DspBuffer* b, const uint32_t* w) {
+  b->address = w[0];
+  b->samples = w[1];
+  uint8_t bytes[8];
+  memcpy(bytes, &w[2], 8);
+  memcpy(b->adpcm, bytes, 6);
+  b->adpcm_given = bytes[6] != 0;
+  b->looping = bytes[7] != 0;
+  b->id = uint16_t(w[4]);
+  b->pending = (w[4] >> 16) != 0;
+}
+bool buffer_ok(const uint32_t* w) {   // flags 0/1; a buffer pending has samples (dsp_input_apply)
+  uint8_t bytes[8];
+  memcpy(bytes, &w[2], 8);
+  return bytes[6] <= 1 && bytes[7] <= 1 && (w[4] >> 16) <= 1 && ((w[4] >> 16) == 0 || w[1] != 0);
+}
+bool volume_ok(uint32_t bits) {   // as dsp_config_apply admits: 0 to 64 (NaN fails)
+  const float f = bits_f32(bits);
+  return f >= 0.0f && f <= 64.0f;
+}
+}  // namespace
+
+void dsp_state_account() {
+  object_account(g_pipe_event);
+  object_account(g_semaphore_event);
+}
+
+void dsp_state_save(StateDsp* s, StateDspInput* inputs) {
+  *s = StateDsp{};
+  s->loaded = g_loaded;
+  s->memory = g_memory;
+  s->pipe_event = state_index(g_pipe_event);
+  s->semaphore_event = state_index(g_semaphore_event);
+  s->pipe_left = g_pipe_left;
+  s->pipe_written = g_pipe_written;
+  s->signal_due = g_signal_due;
+  s->asleep = g_asleep;
+  s->reply = g_reply;
+  s->master_volume = f32_bits(g_master_volume);
+  s->master_volume_set = g_master_volume_set;
+  for (uint32_t k = 0; k < 2; ++k) {
+    s->aux_volume[k] = f32_bits(g_aux_volume[k]);
+    s->aux_on[k] = g_aux_on[k];
+  }
+  for (uint32_t i = 0; i < kInputs; ++i) {
+    const DspInput& in = g_inputs[i];
+    StateDspInput& o = inputs[i];
+    o = StateDspInput{};
+    o.active = in.active;
+    o.sync = in.sync;
+    o.rate = f32_bits(in.rate);
+    o.interpolation = in.interpolation;
+    o.polyphase = in.polyphase;
+    o.filter_enable = in.filter_enable;
+    o.format = in.format;
+    o.embedded_flags = in.embedded_flags;
+    memcpy(o.simple_filter, in.simple_filter, 4);
+    memcpy(o.biquad_filter, in.biquad_filter, 10);
+    memcpy(o.coefficients, in.coefficients, kCoefficientSize);
+    for (uint32_t k = 0; k < 12; ++k) o.gains[k] = f32_bits(in.gains[k]);
+    for (uint32_t q = 0; q < 4; ++q) buffer_save(in.queue[q], o.buffers[q]);
+    buffer_save(in.playing, o.buffers[4]);
+    o.has_buffer = in.has_buffer;
+    o.position_lo = uint32_t(in.position);
+    o.position_hi = uint32_t(in.position >> 32);
+    o.buffer_id = in.buffer_id;
+    o.buffer_id_dirty = in.buffer_id_dirty;
+    o.decoded_lo = uint32_t(uint64_t(in.decoded));
+    o.decoded_hi = uint32_t(uint64_t(in.decoded) >> 32);
+    const int32_t h[9] = {in.cur, in.prev, in.hist1, in.hist2, in.simple_y1,
+                          in.biquad_x1, in.biquad_x2, in.biquad_y1, in.biquad_y2};
+    memcpy(o.history, h, sizeof h);
+  }
+}
+
+const char* dsp_state_check(const StateDsp& s, const StateDspInput* inputs, const StateObject* objects,
+                            uint32_t n) {
+  // The flags are bools; the pipe's tail at most kPipeAnswer; the semaphore event ONESHOT
+  // (GetSemaphoreEventHandle); the volumes as dsp_config_apply admits them. An audio frame
+  // reads DSP memory once the pipe is written, a load or the sleep needs it mapped: so any of
+  // them needs the memory flag (and memory_state_made_check the range with it).
+  bool ok = s.loaded <= 1 && s.memory <= 1 && s.pipe_written <= 1 && s.signal_due <= 1 &&
+            s.asleep <= 1 && s.reply <= 1 && s.master_volume_set <= 1 && s.aux_on[0] <= 1 &&
+            s.aux_on[1] <= 1 && s.pad == 0 && s.pipe_left <= sizeof kPipeAnswer &&
+            (s.memory == 1 || (s.loaded == 0 && s.pipe_written == 0 && s.asleep == 0)) &&
+            state_index_ok(s.pipe_event, objects, n, ObjKind::event) &&
+            state_index_ok(s.semaphore_event, objects, n, ObjKind::event) &&
+            (s.semaphore_event == kStateNone || objects[s.semaphore_event].a == kResetOneshot) &&
+            volume_ok(s.master_volume) && volume_ok(s.aux_volume[0]) && volume_ok(s.aux_volume[1]);
+  if (!ok) return "the dsp::DSP record is malformed";
+  for (uint32_t i = 0; i < kInputs; ++i) {
+    const StateDspInput& o = inputs[i];
+    // The game's fields as dsp_input_apply copies them (u8, u16); bools; every buffer well
+    // formed; one playing has samples and a decoder inside it (dsp_decode_to: decoded < samples).
+    const int64_t decoded = int64_t(uint64_t(o.decoded_lo) | uint64_t(o.decoded_hi) << 32);
+    ok = o.active <= 0xFF && o.sync <= 0xFFFF && o.interpolation <= 0xFF && o.polyphase <= 0xFF &&
+         o.filter_enable <= 0xFFFF && o.format <= 0xFFFF && o.embedded_flags <= 0xFFFF &&
+         o.has_buffer <= 1 && o.buffer_id <= 0xFFFF && o.buffer_id_dirty <= 1 && o.pad[0] == 0 &&
+         o.pad[1] == 0 && o.pad[2] == 0;
+    for (uint32_t q = 0; ok && q < 5; ++q) ok = buffer_ok(o.buffers[q]);
+    if (ok && o.has_buffer)
+      ok = o.buffers[4][1] != 0 && decoded >= -1 && decoded < int64_t(o.buffers[4][1]);
+    if (!ok) {
+      static char why[64];
+      snprintf(why, sizeof why, "the dsp::DSP input %u is malformed", unsigned(i));
+      return why;
+    }
+  }
+  return nullptr;
+}
+
+void dsp_state_load(const StateDsp& s, const StateDspInput* inputs, KObject* const* objects) {
+  g_loaded = s.loaded != 0;
+  g_memory = s.memory != 0;
+  g_pipe_event = state_object(s.pipe_event, objects);
+  g_semaphore_event = state_object(s.semaphore_event, objects);
+  g_pipe_left = s.pipe_left;
+  g_pipe_written = s.pipe_written != 0;
+  g_signal_due = s.signal_due != 0;
+  g_asleep = s.asleep != 0;
+  g_reply = s.reply != 0;
+  g_master_volume = bits_f32(s.master_volume);
+  g_master_volume_set = s.master_volume_set != 0;
+  for (uint32_t k = 0; k < 2; ++k) {
+    g_aux_volume[k] = bits_f32(s.aux_volume[k]);
+    g_aux_on[k] = s.aux_on[k] != 0;
+  }
+  for (uint32_t i = 0; i < kInputs; ++i) {
+    const StateDspInput& o = inputs[i];
+    DspInput& in = g_inputs[i];
+    in = DspInput{};
+    in.active = uint8_t(o.active);
+    in.sync = uint16_t(o.sync);
+    in.rate = bits_f32(o.rate);
+    in.interpolation = uint8_t(o.interpolation);
+    in.polyphase = uint8_t(o.polyphase);
+    in.filter_enable = uint16_t(o.filter_enable);
+    in.format = uint16_t(o.format);
+    in.embedded_flags = uint16_t(o.embedded_flags);
+    memcpy(in.simple_filter, o.simple_filter, 4);
+    memcpy(in.biquad_filter, o.biquad_filter, 10);
+    memcpy(in.coefficients, o.coefficients, kCoefficientSize);
+    for (uint32_t k = 0; k < 12; ++k) in.gains[k] = bits_f32(o.gains[k]);
+    for (uint32_t q = 0; q < 4; ++q) buffer_load(&in.queue[q], o.buffers[q]);
+    buffer_load(&in.playing, o.buffers[4]);
+    in.has_buffer = o.has_buffer != 0;
+    in.position = uint64_t(o.position_lo) | uint64_t(o.position_hi) << 32;
+    in.buffer_id = uint16_t(o.buffer_id);
+    in.buffer_id_dirty = o.buffer_id_dirty != 0;
+    in.decoded = int64_t(uint64_t(o.decoded_lo) | uint64_t(o.decoded_hi) << 32);
+    int32_t h[9];
+    memcpy(h, o.history, sizeof h);
+    in.cur = h[0], in.prev = h[1], in.hist1 = h[2], in.hist2 = h[3], in.simple_y1 = h[4];
+    in.biquad_x1 = h[5], in.biquad_x2 = h[6], in.biquad_y1 = h[7], in.biquad_y2 = h[8];
+    in.data = nullptr;   // dsp_decode_next finds it again, and checks it, at the next sample
+  }
+}
+
+bool dsp_state_memory(const StateDsp& s, uint32_t* addr, uint32_t* len) {
+  *addr = kDspMemory;
+  *len = kDspMemorySize;
+  return s.memory != 0;
+}
 
 // The DSP's audio frame on the virtual clock. An interrupt-2 event "is signalled when data is
 // available on the related pipe or when a related event occurs" (3dbrew "DSP:RegisterInterruptEvents",
