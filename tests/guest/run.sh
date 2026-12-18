@@ -18,6 +18,27 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
   if sh tools/build-guest.sh "$FIX/guest" >"$FIX/guest-build.txt" 2>&1 &&
      sh tests/guest/build.sh "$FIX/guest" >>"$FIX/guest-build.txt" 2>&1; then
     echo "ok:   guest loader and its synthetic programs build"
+    # The savestate scripts work only in their own STATE_DIR and only read $FIX/guest, which no
+    # check of this area writes after the build above. They run here as background chains beside
+    # the checks in between, and their section waits for the chains and reads their outputs.
+    state_pid=""
+    if [ -e "$FIX/guest/t_state_kinds.elf" ] && [ -e "$FIX/guest/t_state_memory.elf" ]; then
+      st() {  # <output file> <STATE_DIR> <script> <args...>
+        o=$1; d=$2; shift 2
+        kill -0 $$ 2>/dev/null || return 0
+        STATE_DIR="$d" sh "$@" >"$o" 2>&1 </dev/null || true
+      }
+      (
+        st "$FIX/state.txt" "$FIX/state-test" tests/guest/state.sh "$FIX/guest/guest" 1 "$FIX/guest"
+        st "$FIX/state-hostile.txt" "$FIX/state-hostile" tests/guest/state_hostile.sh "$FIX/guest/guest" "$FIX/guest"
+      ) &
+      state_pid=$!
+      (
+        st "$FIX/state-live.txt" "$FIX/state-live" tests/guest/state_live.sh "$FIX/guest/guest" "$FIX/guest"
+        st "$FIX/state-fuse.txt" "$FIX/state-fuse" tests/guest/state_fuse.sh "$FIX/guest/guest" "$FIX/guest"
+      ) &
+      state_pid="$state_pid $!"
+    fi
     set +e
     sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" >"$FIX/guest-smoke.txt" 2>&1; g1=$?
     sh tools/run-guest.sh "$FIX/guest/stop.elf" 30 "$FIX/guest/guest" >"$FIX/guest-stop.txt" 2>&1; g2=$?
@@ -1643,6 +1664,46 @@ PY
 else
   echo "FAIL: guest loader checks need the NDK, qemu-arm and unshare"
   fail=1
+fi
+
+# --- savestates -------------------------------------------------------------------------------
+# tests/guest/state.sh: t_state_kinds, t_state_memory and c_state_ro_heap saved at every frame
+# and loaded in a new process print the uninterrupted run's lines, byte for byte (and one
+# chained save and load); a state from another image, cut short, of another version or with a
+# record of the wrong size is refused by name; a save under --measure is refused and changes
+# nothing else.
+if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/t_state_kinds.elf" ] && [ -e "$FIX/guest/t_state_memory.elf" ]; then
+  # The scripts ran as the background chains started after the build (top of this file).
+  set +e
+  # shellcheck disable=SC2086
+  [ -z "${state_pid:-}" ] || wait $state_pid
+  set -e
+  if grep -q '^STATE: PASS' "$FIX/state.txt"; then
+    echo "ok:   savestates: $(sed -n 's/^STATE: PASS //p' "$FIX/state.txt") (tests/guest/state.sh)"
+  else
+    echo "FAIL: savestates (tests/guest/state.sh):"; cat "$FIX/state.txt"; fail=1
+  fi
+  # tests/guest/state_hostile.sh: a state whose records are well formed but one of whose stored
+  # addresses no run could have stored ends by name before guest memory is touched.
+  if grep -q '^STATE-HOSTILE: PASS' "$FIX/state-hostile.txt"; then
+    echo "ok:   savestates: a stored address no run could have stored is refused by name, $(sed -n 's/^STATE-HOSTILE: PASS //p' "$FIX/state-hostile.txt") (tests/guest/state_hostile.sh)"
+  else
+    echo "FAIL: savestates (tests/guest/state_hostile.sh):"; cat "$FIX/state-hostile.txt"; fail=1
+  fi
+  # tests/guest/state_live.sh: --state-saves live leaves the player's save files byte for byte;
+  # copy (the host's, the default) refuses a --save-dir with any.
+  if grep -q '^STATE-LIVE: PASS' "$FIX/state-live.txt"; then
+    echo "ok:   savestates and the player's saves: a live load leaves --save-dir's files byte for byte and brings none of the state's, a copy load refuses a --save-dir with files, $(sed -n 's/^STATE-LIVE: PASS //p' "$FIX/state-live.txt") (tests/guest/state_live.sh)"
+  else
+    echo "FAIL: savestates and the player's saves (tests/guest/state_live.sh):"; cat "$FIX/state-live.txt"; fail=1
+  fi
+  # tests/guest/state_fuse.sh: a state replaced without RENAME_EXCHANGE, as on Android's shared
+  # storage (FUSE answers EINVAL), and a save killed between its two renames.
+  if grep -q '^STATE-FUSE: PASS' "$FIX/state-fuse.txt"; then
+    echo "ok:   savestates without RENAME_EXCHANGE (FUSE): a second save replaces the first through <dir>.old, a save killed between its renames put back at the next load or save, a foreign <dir>.old refused by name and kept, $(sed -n 's/^STATE-FUSE: PASS //p' "$FIX/state-fuse.txt") (tests/guest/state_fuse.sh)"
+  else
+    echo "FAIL: savestates without RENAME_EXCHANGE (tests/guest/state_fuse.sh):"; cat "$FIX/state-fuse.txt"; fail=1
+  fi
 fi
 
 area_done guest
