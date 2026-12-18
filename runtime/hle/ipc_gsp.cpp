@@ -76,10 +76,12 @@ void gsp_complete(uint8_t id) {
 // A buffer of a transfer: "Addresses should be aligned to 8 bytes and should be in linear, QTM or
 // VRAM memory" (3dbrew "GSP Shared Memory",
 // https://www.3dbrew.org/wiki/GSP_Shared_Memory, DisplayTransfer). A VRAM buffer must lie inside
-// VRAM, 0x1F000000-0x1F600000; nothing here reads or writes it for DisplayTransfer or
-// TextureCopy. A linear buffer must lie in this title's LINEAR region 0x30000000-0x38000000 and
-// be mapped guest memory (docs/titles/msr.md sections 4 and 8; 3dbrew "Memory Management",
-// https://www.3dbrew.org/wiki/Memory_Management). QTM is not modelled: false.
+// VRAM, 0x1F000000-0x1F600000 (3dbrew "Memory layout",
+// https://www.3dbrew.org/wiki/Memory_layout); nothing here reads or writes it for
+// DisplayTransfer or TextureCopy. A linear buffer must lie in this title's LINEAR region
+// 0x30000000-0x38000000 and be mapped guest memory (docs/titles/msr.md sections 4 and 8; 3dbrew
+// "Memory Management", https://www.3dbrew.org/wiki/Memory_Management). QTM is not modelled:
+// false.
 bool gx_buffer_ok(uint32_t addr, uint64_t size) {
   if ((addr & 7) != 0) return false;
   if (addr >= kVram && addr < kVramEnd) return size <= kVramEnd - addr;
@@ -137,11 +139,13 @@ void gx_display_transfer(const uint32_t* entry) {
   // interrupt": RGBA8 to any, RGB8 to RGB8, a 16-bit format to a 16-bit one.
   const bool pair = in_fmt == 0 || (in_fmt == 1 && out_fmt == 1) || (in_fmt >= 2 && out_fmt >= 2);
   // Tiled to linear: "Output dimensions must not be bigger than input ones", "Width
-  // dimensions must be >= 64", "Height dimensions must be >= 16"; widths aligned to 16 in an
-  // RGB8 transfer, else to 8 (read as pixels, the stricter reading); bit 2 "is required when
-  // the output width is less than the input width". With a downscale "input and output
-  // dimensions should be the same ... and width/2 must also follow alignment constraints"
-  // (GPU/External Registers, Tiled to linear).
+  // dimensions must be >= 64", "Height dimensions must be >= 16"; bit 2 "is required when the
+  // output width is less than the input width". With a downscale "input and output dimensions
+  // should be the same ... and width/2 must also follow alignment constraints" (GPU/External
+  // Registers, Tiled to linear).
+  // ASSUMPTION: width alignment is checked in pixels, the stricter reading; the page says
+  // "aligned to 16 bytes when doing RGB8 transfers" and "aligned to 8 bytes" otherwise; flips if
+  // the game sends a width that is a multiple of 8 pixels but not 16 in an RGB8 transfer.
   const uint32_t align = in_fmt == 1 || out_fmt == 1 ? 16 : 8;
   const uint32_t scale = flags >> 24 & 3;
   if (scale == 3 || (scale != 0 && (in_w != out_w || in_h != out_h || in_w / 2 % align != 0)) ||

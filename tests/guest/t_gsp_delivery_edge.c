@@ -4,7 +4,7 @@
 // s_gsp_delivery_index; 3dbrew "GSP Shared Memory",
 // https://www.3dbrew.org/wiki/GSP_Shared_Memory, Interrupt Queue), and a P3D raised at index 0x33
 // is legal, as is one raised with 0x33 entries unread (the last free entry). Each case ends with
-// the reader having taken the ids and the index gone round to 0.
+// the reader having taken the ids and the index wrapped to 0.
 void test_main(void) {
   dt_setup(1);
   vb_done = gsp_new_event();

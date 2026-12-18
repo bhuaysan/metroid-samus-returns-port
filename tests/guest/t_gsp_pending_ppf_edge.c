@@ -18,6 +18,6 @@ void test_main(void) {
   CHECK(vb_wait(vb_done) == 0);
   CHECK(vb_count == 0x34);                            // the 0x33 unread ones and the PPF
   CHECK(VB_QUEUE[0xC + 0x33] == 4);                   // PPF, in the last free entry
-  CHECK(VB_QUEUE[0] == 0 && VB_QUEUE[1] == 0);        // the reader took all, the index went round
+  CHECK(VB_QUEUE[0] == 0 && VB_QUEUE[1] == 0);        // the reader took all, the index wrapped around
   PASS("gsp_pending_ppf_edge");
 }

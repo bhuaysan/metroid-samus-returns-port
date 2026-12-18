@@ -16,6 +16,6 @@ void test_main(void) {
   CHECK(VB_QUEUE[1] == 0 && vb_count == 0);           // nothing is written before the idle
   CHECK(vb_wait(vb_done) == 0);
   CHECK(vb_count == 0x34 && vb_seen[0] == 4 && vb_seen[7] == 4);   // every one, none lost
-  CHECK(VB_QUEUE[0] == 0 && VB_QUEUE[1] == 0);        // the index went round the whole list
+  CHECK(VB_QUEUE[0] == 0 && VB_QUEUE[1] == 0);        // the index wrapped around the whole list
   PASS("gsp_pending_edge");
 }
