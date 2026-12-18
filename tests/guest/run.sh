@@ -99,6 +99,104 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     else
       echo "FAIL: guest accepted a too-long --save-dir (exit $g_long_save)"; tail -3 "$FIX/guest-long-savedir.txt"; fail=1
     fi
+    # --frames and --stop-at-frame: a bad value is refused with exit 2 before the guest starts;
+    # a duplicate is refused; and smoke still exits 0 by ExitProcess when --frames is given.
+    bad_frames_ok=1
+    for bad in 0 12x "" 1000000000 -1; do
+      set +e
+      sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --frames "$bad" \
+        >"$FIX/guest-bad-frames-$bad.txt" 2>&1; g_bad_frames=$?
+      set -e
+      if [ "$g_bad_frames" -ne 2 ] ||
+         ! grep -q '^guest: FAIL frames: not a whole number from 1 to 999999999$' "$FIX/guest-bad-frames-$bad.txt" ||
+         grep -q '^guest: enter' "$FIX/guest-bad-frames-$bad.txt"; then
+        bad_frames_ok=0
+      fi
+    done
+    if [ "$bad_frames_ok" -eq 1 ]; then
+      echo "ok:   guest refuses a bad --frames value before entering the guest"
+    else
+      echo "FAIL: guest accepted or misreported a bad --frames value:"
+      for bad in 0 12x "" 1000000000 -1; do tail -3 "$FIX/guest-bad-frames-$bad.txt"; done; fail=1
+    fi
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --frames 4 --frames 5 \
+      >"$FIX/guest-dup-frames.txt" 2>&1; g_dup_frames=$?
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --stop-at-frame 0 \
+      >"$FIX/guest-bad-stop-at.txt" 2>&1; g_bad_stop_at=$?
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" \
+      --stop-at-frame 4 --stop-at-frame 5 >"$FIX/guest-dup-stop-at.txt" 2>&1; g_dup_stop_at=$?
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --frames 999999999 \
+      >"$FIX/guest-frames-smoke.txt" 2>&1; g_frames_smoke=$?
+    set -e
+    if [ "$g_dup_frames" -eq 2 ] &&
+       grep -q '^guest: FAIL frames: duplicate --frames$' "$FIX/guest-dup-frames.txt" &&
+       ! grep -q '^guest: enter' "$FIX/guest-dup-frames.txt"; then
+      echo "ok:   guest refuses a duplicate --frames"
+    else
+      echo "FAIL: guest accepted a duplicate --frames (exit $g_dup_frames):"; tail -3 "$FIX/guest-dup-frames.txt"; fail=1
+    fi
+    if [ "$g_bad_stop_at" -eq 2 ] &&
+       grep -q '^guest: FAIL stop-at-frame: not a whole number from 1 to 999999999$' "$FIX/guest-bad-stop-at.txt" &&
+       ! grep -q '^guest: enter' "$FIX/guest-bad-stop-at.txt"; then
+      echo "ok:   guest refuses a bad --stop-at-frame value before entering the guest"
+    else
+      echo "FAIL: guest accepted or misreported a bad --stop-at-frame value (exit $g_bad_stop_at):"
+      tail -3 "$FIX/guest-bad-stop-at.txt"; fail=1
+    fi
+    if [ "$g_dup_stop_at" -eq 2 ] &&
+       grep -q '^guest: FAIL stop-at-frame: duplicate --stop-at-frame$' "$FIX/guest-dup-stop-at.txt" &&
+       ! grep -q '^guest: enter' "$FIX/guest-dup-stop-at.txt"; then
+      echo "ok:   guest refuses a duplicate --stop-at-frame"
+    else
+      echo "FAIL: guest accepted a duplicate --stop-at-frame (exit $g_dup_stop_at):"
+      tail -3 "$FIX/guest-dup-stop-at.txt"; fail=1
+    fi
+    if [ "$g_frames_smoke" -eq 0 ] &&
+       grep -q '^guest: EXIT ExitProcess$' "$FIX/guest-frames-smoke.txt" &&
+       ! grep -q 'FAIL\|STOP\|^guest: END' "$FIX/guest-frames-smoke.txt"; then
+      echo "ok:   guest still exits 0 by ExitProcess when --frames is given"
+    else
+      echo "FAIL: guest with --frames did not exit by ExitProcess (exit $g_frames_smoke):"
+      tail -3 "$FIX/guest-frames-smoke.txt"; fail=1
+    fi
+    # --stop-at-frame stops at the same idle where --frames would end the run, naming the frame:
+    # the log before STOP is the --frames log before its dsp/END lines, and with both at the same
+    # frame the STOP comes first. --frames 1 on a stuck program ends in its STOP, not in END. When
+    # no VBlank can be raised after the counted pair, the next idle still stops at that frame.
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/f_clock_vblank_overdue.elf" 30 "$FIX/guest/guest" \
+      --stop-at-frame 2 >"$FIX/guest-stop-at-frame.txt" 2>&1; g_stop_at_frame=$?
+    sh tools/run-guest.sh "$FIX/guest/f_clock_vblank_overdue.elf" 30 "$FIX/guest/guest" \
+      --frames 2 >"$FIX/guest-end-at-frame.txt" 2>&1; g_end_at_frame=$?
+    sh tools/run-guest.sh "$FIX/guest/f_clock_vblank_overdue.elf" 30 "$FIX/guest/guest" \
+      --frames 2 --stop-at-frame 2 >"$FIX/guest-both-at-frame.txt" 2>&1; g_both_at_frame=$?
+    sh tools/run-guest.sh "$FIX/guest/s_gsp_vblank_no_waiter.elf" 30 "$FIX/guest/guest" \
+      --frames 1 >"$FIX/guest-stuck-frames1.txt" 2>&1; g_stuck_frames1=$?
+    sh tools/run-guest.sh "$FIX/guest/f_vblank_gone.elf" 30 "$FIX/guest/guest" \
+      --stop-at-frame 1 >"$FIX/guest-stop-at-gone.txt" 2>&1; g_stop_at_gone=$?
+    set -e
+    grep -av '^guest: STOP' "$FIX/guest-stop-at-frame.txt" >"$FIX/guest-stop-at-frame-head.txt"
+    grep -av '^dsp: \|^guest: END' "$FIX/guest-end-at-frame.txt" >"$FIX/guest-end-at-frame-head.txt"
+    if [ "$g_stop_at_frame" -eq 3 ] &&
+       grep -qx 'guest: STOP forced at frame 2 (test)' "$FIX/guest-stop-at-frame.txt" &&
+       ! grep -q '^guest: END' "$FIX/guest-stop-at-frame.txt" &&
+       [ "$g_end_at_frame" -eq 4 ] &&
+       cmp -s "$FIX/guest-stop-at-frame-head.txt" "$FIX/guest-end-at-frame-head.txt" &&
+       [ "$g_both_at_frame" -eq 3 ] &&
+       grep -qx 'guest: STOP forced at frame 2 (test)' "$FIX/guest-both-at-frame.txt" &&
+       [ "$g_stuck_frames1" -eq 3 ] &&
+       grep -qx 'guest: STOP no guest thread can run: every one is waiting or has ended' "$FIX/guest-stuck-frames1.txt" &&
+       ! grep -q '^guest: END' "$FIX/guest-stuck-frames1.txt" &&
+       [ "$g_stop_at_gone" -eq 3 ] &&
+       grep -qx 'guest: STOP forced at frame 1 (test)' "$FIX/guest-stop-at-gone.txt"; then
+      echo "ok:   --stop-at-frame stops where --frames ends, and --frames 1 on a stuck program stops"
+    else
+      echo "FAIL: --stop-at-frame or --frames 1 on a stuck program (exit $g_stop_at_frame, $g_end_at_frame, $g_both_at_frame, $g_stuck_frames1, $g_stop_at_gone):"
+      grep -v '^svc ' "$FIX/guest-stop-at-frame.txt" | tail -5
+      grep -v '^svc ' "$FIX/guest-stuck-frames1.txt" | tail -3
+      grep -v '^svc ' "$FIX/guest-stop-at-gone.txt" | tail -3; fail=1
+    fi
     # Both Thumb-code ranges passed by the test keep every instruction-shaped word untouched
     # and uncounted; the normal ARM rewrite kinds outside them are still rewritten and counted.
     if [ "$g4" -eq 0 ] &&
@@ -121,6 +219,29 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     else
       echo "FAIL: guest patch without title ranges (exit $g5):"; cat "$FIX/guest-thumb-ranges-no-ranges.txt"; fail=1
     fi
+    # f_<name>.c: a C test run with --frames from its first line "// frames: <n>". It must end
+    # with exit 4, last guest line "guest: END after <n> frames", PASS("<name>"), and no
+    # FAIL/STOP or hand-over report.
+    rm -f "$FIX"/guest-f_*.rc
+    for src in tests/guest/f_*.c; do
+      [ -e "$src" ] || continue
+      tname=$(basename "$src" .c)
+      sh tests/guest/run-one.sh "$tname" || { echo "FAIL: tests/guest/run-one.sh failed for $tname"; fail=1; }
+      want=$(sed -n '1s|^// frames: ||p' "$src")
+      short=${tname#f_}
+      grc=$(cat "$FIX/guest-$tname.rc" 2>/dev/null || echo missing)
+      lastguest=$(grep -a '^guest: ' "$FIX/guest-$tname.txt" | tail -n 1)
+      if [ -n "$want" ] && [ "$grc" -eq 4 ] &&
+         [ "$lastguest" = "guest: END after $want frames" ] &&
+         grep -q "^debug: PASS $short\$" "$FIX/guest-$tname.txt" &&
+         ! grep -q 'FAIL\|STOP\|^guest: hand-over:' "$FIX/guest-$tname.txt"; then
+        echo "ok:   guest frames test $short"
+      else
+        echo "FAIL: guest frames test $short (exit $grc):"
+        echo "      expected exit 4 with last guest line: guest: END after $want frames"
+        grep -v '^svc ' "$FIX/guest-$tname.txt" | tail -8; fail=1
+      fi
+    done
     # The C tests (tests/guest/guest_test.h). Each must end with PASS("<name>"), print no
     # FAIL, reach no STOP and print no "guest: hand-over:" line (a hand-over must wake only
     # the new owner; a non-owner wake-up is reported but is not a FAIL inside the guest).
