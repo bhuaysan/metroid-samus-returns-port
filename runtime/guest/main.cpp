@@ -1,6 +1,6 @@
 // guest <code.elf> [--romfs <file>[:<offset>:<size>]] [--save-dir <dir>] [--frames <n>]
-//       [--stop-at-frame <n>] [--input-script <file>] [--capture <dir>] [--measure <n>]
-//       [--title <option>]
+//       [--stop-at-frame <n>] [--input-script <file>] [--capture <dir>] [--boundary <file>]
+//       [--measure <n>] [--title <option>]
 //
 // Loads the decoded 3DS program and runs it natively. --romfs names the RomFS level-3 image:
 // a bare file path is the whole file, or <file>:<offset>:<size> a range inside it; without it,
@@ -10,8 +10,10 @@
 // STOP). --input-script names a text file of the buttons, circle pad, touch, gyroscope turn and
 // gravity to hold from given frames on; after all arguments are read its "@ romfs" anchors are
 // looked up in --romfs. --capture names a directory that receives capture.bin and index.bin, a
-// recording of what the game hands to the GPU frame by frame; --measure names a frame count and,
-// with --capture, prints the frame time split into stages every that many frames. --title names
+// recording of what the game hands to the GPU frame by frame; --boundary names the boundary file
+// the app created (runtime/shared/boundary.h) and publishes each finished frame record into its
+// frame queue; --measure names a frame count and, with --capture or --boundary, prints the frame
+// time split into stages every that many frames. --title names
 // the title row for an image without one (only "eur"); an image with its own row keeps it.
 // Every line this process prints about itself starts with "guest: "; the
 // exit code says how the run ended:
@@ -21,6 +23,8 @@
 //   3  the program issued a service call that has no handler yet, or --stop-at-frame fired
 //      (printed as STOP)
 //   4  the run reached --frames' VBlank pair (printed as END)
+//   5  --boundary: the app asked the guest to stop (printed as END)
+//   6  --boundary: the app is gone, found at a wait's timeout (printed as END)
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -89,6 +93,7 @@ int main(int argc, char** argv) {
   const char* stop_at_spec = nullptr;
   const char* input_script_spec = nullptr;
   const char* capture_spec = nullptr;
+  const char* boundary_spec = nullptr;
   const char* title_option = nullptr;
   bool measure = false;
   bool usage = argc < 2;
@@ -160,6 +165,13 @@ int main(int argc, char** argv) {
       }
       capture_spec = argv[i + 1];
       i += 2;
+    } else if (strcmp(argv[i], "--boundary") == 0 && boundary_spec == nullptr) {
+      if (i + 1 >= argc) {
+        usage = true;
+        break;
+      }
+      boundary_spec = argv[i + 1];
+      i += 2;
     } else if (strcmp(argv[i], "--measure") == 0 && !measure) {
       if (i + 1 >= argc) {
         usage = true;
@@ -187,7 +199,7 @@ int main(int argc, char** argv) {
     fprintf(stderr,
             "usage: guest <code.elf> [--romfs <file>[:<offset>:<size>]] [--save-dir <dir>] "
             "[--frames <n>] [--stop-at-frame <n>] [--input-script <file>] [--capture <dir>] "
-            "[--measure <n>] [--title <option>]\n");
+            "[--boundary <file>] [--measure <n>] [--title <option>]\n");
     return 2;
   }
   if (romfs_spec != nullptr && !fs_romfs_set(romfs_spec, &why)) {
@@ -272,6 +284,13 @@ int main(int argc, char** argv) {
       return 2;
     }
     fprintf(stderr, "guest: capture %s\n", capture_spec);
+  }
+  if (boundary_spec != nullptr) {
+    if (!capture_boundary_set(boundary_spec, &why)) {
+      fprintf(stderr, "guest: FAIL boundary: %s\n", why);
+      return 2;
+    }
+    fprintf(stderr, "guest: boundary %s\n", boundary_spec);
   }
   g_cpu.guest_tls = kTlsBase;   // the main thread owns the first thread-local block
   fprintf(stderr, "guest: enter pc=0x%08x sp=0x%08x\n", unsigned(image.entry), unsigned(kStackTop));

@@ -73,6 +73,13 @@ add_executable(pica-replay runtime/pica/replay/main.cpp runtime/pica/replay/repl
 target_link_libraries(pica-replay PRIVATE pica_gl)
 target_compile_options(pica-replay PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
 set_target_properties(pica-replay PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+# pica-live: the boundary's reader on the host, the app's frame loop without a window. It creates
+# the boundary file, starts the guest command and renders each published frame through
+# runtime/pica/replay.
+add_executable(pica-live runtime/pica/replay/live.cpp runtime/pica/replay/replay.cpp)
+target_link_libraries(pica-live PRIVATE pica_gl)
+target_compile_options(pica-live PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+set_target_properties(pica-live PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 # The GL tests, tests/pica/g_*.cpp, are built as build/pica/g_<name> and run like the t_ tests.
 file(GLOB PICA_GL_TESTS CONFIGURE_DEPENDS tests/pica/g_*.cpp)
 foreach(src ${PICA_GL_TESTS})
