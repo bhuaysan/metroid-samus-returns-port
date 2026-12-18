@@ -1133,6 +1133,12 @@ void threads_state_load(const StateSched& sched, const StateThread* threads, uin
     g_resume_cpu[s.slot] = s.cpu;
     g_threads[s.slot] = t;
   }
+  // Continue this tree's thread-ID counter after the highest ID among the loaded thread objects
+  // (including an exited thread whose handle is still open), so a later CreateThread cannot reuse
+  // an ID a caller still holds.
+  g_next_thread_id = 0;
+  for (const KObject* o = objects_first(); o != nullptr; o = o->live_next)
+    if (o->kind == ObjKind::thread && o->a > g_next_thread_id) g_next_thread_id = o->a;
   g_owner = nullptr;
   pthread_mutex_unlock(&g_lock);
 }
