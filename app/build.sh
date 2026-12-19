@@ -33,10 +33,11 @@ PICA=$(ls runtime/pica/*.cpp runtime/pica/replay/*.cpp | grep -v -e '/replay/mai
 # shellcheck disable=SC2086
 "$BIN/aarch64-linux-android34-clang++" -std=c++20 -O2 -shared -fPIC -Wall -Wextra -Werror \
   -g1 -fno-exceptions -fno-rtti -I runtime/pica -I runtime/pica/replay -I runtime/guest \
-  -Wl,--no-undefined \
+  -I romtool/src -DROMTOOL_NO_MAIN -Wl,--no-undefined \
   -o "$OUT/libmsr.unstripped.so" app/jni/app.cpp app/jni/app_android.cpp app/jni/audio.cpp \
   app/jni/input.cpp app/jni/input_core.cpp app/jni/motion.cpp app/jni/motion_core.cpp \
-  app/jni/shaders.cpp app/jni/shader_link.cpp app/linux/text.cpp runtime/guest/title.cpp $PICA \
+  app/jni/import.cpp romtool/src/romtool.cpp app/jni/shaders.cpp app/jni/shader_link.cpp \
+  app/linux/text.cpp runtime/guest/title.cpp $PICA \
   -landroid -llog -lEGL -lGLESv3 -laaudio -static-libstdc++
 # The APK carries the library without its line tables; the one with them (-g1: function names and
 # source lines, no change to the code) stays beside it.
@@ -50,6 +51,7 @@ grep -q -a "$WANT" "$LIB/libmsr.so" ||
 javac --release 11 -Xlint:-options -cp "$JAR" -d "$OUT/classes" \
   app/src/dev/msr/app/Main.java app/src/dev/msr/app/Input.java \
   app/src/dev/msr/app/Settings.java app/src/dev/msr/app/Volume.java \
+  app/src/dev/msr/app/GameImport.java app/src/dev/msr/app/SharedFolder.java \
   app/src/dev/msr/app/SettingsScreen.java app/src/dev/msr/app/SettingsText.java \
   app/src/dev/msr/app/Look.java app/src/dev/msr/app/Ui.java app/src/dev/msr/app/Shaders.java \
   app/src/dev/msr/app/Pad.java

@@ -50,6 +50,7 @@
 #include "queue_phase.h"
 #include "pipeline.h"
 #include "targets.h"
+#include "shared_save.h"
 
 extern "C" jlong Java_dev_msr_app_Main_start(
     JNIEnv* env, jclass, jobject top, jobject bottom, jint top_display, jint bottom_display,
@@ -59,6 +60,10 @@ extern "C" jlong Java_dev_msr_app_Main_start(
     jint counter, jint place, jint lever, jint native_res, jstring state, jint gyro,
     jint gyro_sens, jint gyro_invert, jstring apk_romfs, jstring source_dir, jstring shared_save,
     jstring game_romfs, jstring language, jint stop_frame, jint pica_stop_frame);
+extern "C" jstring Java_dev_msr_app_Main_importGame(JNIEnv*, jclass, jstring, jstring, jlong);
+extern "C" jlong Java_dev_msr_app_Main_importDone(JNIEnv*, jclass);
+extern "C" jlong Java_dev_msr_app_Main_importTotal(JNIEnv*, jclass);
+extern "C" void Java_dev_msr_app_Main_importStop(JNIEnv*, jclass, jlong);
 extern "C" void Java_dev_msr_app_Main_stop(JNIEnv*, jclass, jlong);
 extern "C" void Java_dev_msr_app_Input_thumb(JNIEnv*, jclass, jint, jboolean);
 extern "C" void Java_dev_msr_app_Input_pad(JNIEnv*, jclass, jint);
@@ -2269,6 +2274,183 @@ int main(int argc, char** argv) {
         check(strstr(text, "fake guest: language") == nullptr && named == (i >= 2),
               "an empty or malformed language was passed on, or a malformed one not named");
     }
+  } else if (strcmp(g_case, "imported") == 0) {
+    // An imported game's run: the guest's --romfs is exactly Main.java's
+    // "<files>/game/romfs.bin:0:<size>", its image <files>/game/code.elf. A spec of another path,
+    // another offset, a size of 0, a .part name, or one beside an image or romfs ends the start by
+    // name and starts no guest. Its shared save folder passes the shape check (on the host
+    // /storage cannot be made, so the start ends there, by that name).
+    char log[1300], spec[1300], game[1300], abs_files[4096];
+    // Main.java's getFilesDir() is absolute, and game_romfs_ok takes only an absolute one.
+    if (realpath(g_files, abs_files) != nullptr && strlen(abs_files) < sizeof g_files)
+      memcpy(g_files, abs_files, strlen(abs_files) + 1);
+    snprintf(log, sizeof log, "%s/guest.log", g_files);
+    snprintf(spec, sizeof spec, "%s/game/romfs.bin:0:2048", g_files);
+    snprintf(game, sizeof game, "%s/game", g_files);
+    mkdir(game, 0700);
+    {
+      const int from = fake::log_count();
+      Args a;
+      a.image = "";
+      a.lever = 8;  // this port's default is 0; an explicit guest lever passes through
+      a.game_romfs = spec;
+      start(a);
+      const char* g = fake::log_wait("guest started:", 5000, from);
+      check(g != nullptr && strstr(g, spec) != nullptr, "the guest started line lacks the spec");
+      check(fake::log_wait("END ok: frames read 5,", 5000, from) != nullptr, "no END ok");
+      // The run hands the draw path its log of links in play; it makes no list at its start
+      // (Main.java's shaderPrepare does, before the run).
+      check(fake::link_log("fragment", 0x0123456789abcdefull, 0xfedcba9876543210ull, 31.3),
+            "the run set no log of links in play");
+      check(fake::log_wait("shader link in play: fragment glsl 0123456789abcdef file "
+                           "fedcba9876543210.bin in 31.3 ms", 2000, from) != nullptr,
+            "a link in play was not logged with its keys and time");
+      check(fake::log_lines("shader list:") == 0, "the run made the list at its start");
+      stop();
+      const char* text = slurp(log);
+      char line[1400];
+      snprintf(line, sizeof line, "fake guest: romfs %s\n", spec);
+      check(strstr(text, line) != nullptr, "the guest's --romfs is not files/game/romfs.bin");
+      check(strstr(text, "fake guest: code.elf, 5 frames") != nullptr,
+            "the guest's image is not files/game/code.elf");
+      check(strstr(text, "fake guest: lever 8\n") != nullptr,
+            "an imported game did not pass the guest's lever");
+    }
+    char other[1300], offset[1300], zero[1300], evil[1300];
+    snprintf(other, sizeof other, "/data/local/tmp/game/romfs.bin:0:2048");
+    snprintf(offset, sizeof offset, "%s/game/romfs.bin:4096:2048", g_files);
+    snprintf(zero, sizeof zero, "%s/game/romfs.bin:0:0", g_files);
+    snprintf(evil, sizeof evil, "%s/game/romfs.bin.part:0:2048", g_files);
+    struct { const char* spec; const char* image; const char* romfs; } bad[] = {
+        {other, "", ""}, {offset, "", ""}, {zero, "", ""}, {evil, "", ""},
+        {spec, "frames", ""}, {spec, "", "game.cci:1:2"},
+    };
+    for (const auto& b : bad) {
+      const int from = fake::log_count();
+      Args a;
+      a.image = b.image;
+      a.romfs = b.romfs;
+      a.game_romfs = b.spec;
+      start(a);
+      const char* end = fake::log_wait("END ", 5000, from);
+      if (end == nullptr || strstr(end, "the imported RomFS is not the app's own") == nullptr) {
+        printf("FAIL imported %s (image \"%s\", romfs \"%s\"): END \"%s\"\n", b.spec,
+               b.image, b.romfs, end != nullptr ? end : "(none)");
+        ++failures;
+      }
+      check(fake::log_wait("guest started:", 300, from) == nullptr,
+            "a guest was started for a refused imported RomFS");
+      stop();
+    }
+    {
+      const int from = fake::log_count();
+      Args a;
+      a.image = "";
+      a.game_romfs = spec;
+      a.shared_save = "/storage/emulated/0/Samus-Returns/saves";
+      start(a);
+      const char* end = fake::log_wait("END ", 5000, from);
+      check(end != nullptr &&
+                strstr(end, "the save folder Samus-Returns/saves cannot be used") != nullptr,
+            "an imported game's shared save folder was refused by its shape");
+      stop();
+    }
+  } else if (strcmp(g_case, "import-stop") == 0) {
+    // The import's JNI (app/jni/import.cpp). A stop names its import: a stop for id 5 stops
+    // imports 1-5 (here one that has not begun), not import 6, which then runs (a missing ROM:
+    // unreadable, no progress). The result is "<kind>\n<size>\n<detail>".
+    char rom[1300];
+    snprintf(rom, sizeof rom, "%s/no-such.cci", g_files);
+    char left[1300];
+    for (const char* f : {"romfs.bin", "romfs.bin.part", "code.elf", "code.elf.part"}) {
+      snprintf(left, sizeof left, "%s/%s", g_files, f);
+      put_file(left, "an earlier import's");
+    }
+    Java_dev_msr_app_Main_importStop(&g_env, nullptr, 5);
+    Java_dev_msr_app_Main_importStop(&g_env, nullptr, 2);  // a late, older stop
+    const char* r3 = reinterpret_cast<const char*>(
+        Java_dev_msr_app_Main_importGame(&g_env, nullptr, js(rom), js(g_files), 3));
+    check(r3 != nullptr && strncmp(r3, "stopped\n0\n", 10) == 0, "import 3 was not stopped by stop 5");
+    for (const char* f : {"romfs.bin", "romfs.bin.part", "code.elf", "code.elf.part"}) {
+      snprintf(left, sizeof left, "%s/%s", g_files, f);
+      check(access(left, F_OK) != 0, "an import stopped before it began left an earlier file");
+    }
+    const char* r6 = reinterpret_cast<const char*>(
+        Java_dev_msr_app_Main_importGame(&g_env, nullptr, js(rom), js(g_files), 6));
+    check(r6 != nullptr && strncmp(r6, "unreadable\n0\n", 13) == 0, "import 6 did not run");
+    check(Java_dev_msr_app_Main_importDone(&g_env, nullptr) == 0 &&
+              Java_dev_msr_app_Main_importTotal(&g_env, nullptr) == 0,
+          "a missing ROM reported progress");
+  } else if (strcmp(g_case, "shared-save") == 0) {
+    // An imported game's save folder in shared storage: a path of another shape, or one without
+    // the imported RomFS, ends the start by name and starts no guest; the shape Main.java makes
+    // is taken and the folder checked in the run (on the host /storage does not exist, so its
+    // making fails by name and no guest starts with another --save-dir). The states and logs
+    // paths sit beside the saves; shared_save_dir_at refuses a symlink or a file.
+    const char* good = "/storage/emulated/0/Samus-Returns/saves";
+    check(shared_save_path_ok(good) && !shared_save_path_ok("/storage/emulated/0/Samus-Returns") &&
+              !shared_save_path_ok("/storage/emulated/0/../Samus-Returns/saves") &&
+              !shared_save_path_ok("/data/data/dev.msr.app/files/save") &&
+              !shared_save_path_ok("/storage//Samus-Returns/saves") &&
+              !shared_save_path_ok("/storage/emulated/0/Samus-Returns/saves/"),
+          "the shared save path shape check");
+    char states[1300], logs[1300];
+    check(shared_states_path(good, states, sizeof states) &&
+              strcmp(states, "/storage/emulated/0/Samus-Returns/states") == 0 &&
+              shared_logs_path(good, logs, sizeof logs) &&
+              strcmp(logs, "/storage/emulated/0/Samus-Returns/logs") == 0,
+          "states/logs are not beside the saves in Samus-Returns");
+    check(!shared_states_path(good, states, 20) && !shared_logs_path(good, logs, 20) &&
+              !shared_states_path("/storage/emulated/0/../Samus-Returns/saves", states,
+                                  sizeof states) &&
+              !shared_logs_path("/data/data/dev.msr.app/files/save", logs, sizeof logs),
+          "states/logs accept a small buffer or another path shape");
+    char why[160], scratch[1300], target[1400], link[1400], file[1400];
+    snprintf(scratch, sizeof scratch, "%s/shared-save", g_files);
+    mkdir(scratch, 0700);
+    snprintf(target, sizeof target, "%s/real", scratch);
+    mkdir(target, 0700);
+    snprintf(link, sizeof link, "%s/link", scratch);
+    check(symlink(target, link) == 0, "cannot make the shared save symlink");
+    snprintf(file, sizeof file, "%s/file", scratch);
+    put_file(file, "not a directory\n");
+    check(shared_save_dir_at(target, why, sizeof why) && !shared_save_dir_at(link, why, sizeof why) &&
+              strstr(why, "symlink") != nullptr && !shared_save_dir_at(file, why, sizeof why),
+          "shared_save_dir_at takes a real directory and refuses a symlink or a file");
+    char other[1300], spec[1300], abs_files[4096];
+    if (realpath(g_files, abs_files) != nullptr && strlen(abs_files) < sizeof g_files)
+      memcpy(g_files, abs_files, strlen(abs_files) + 1);
+    snprintf(spec, sizeof spec, "%s/game/romfs.bin:0:2048", g_files);
+    snprintf(other, sizeof other, "%s/game", g_files);
+    mkdir(other, 0700);
+    struct {
+      const char* path;
+      bool imported;
+      const char* end;
+    } cases[] = {
+        {good, false, "not the app's own shared folder"},
+        {"/storage/emulated/0/../../data/Samus-Returns/saves", true, "not the app's own shared folder"},
+        {"/data/data/dev.msr.app/files/save", true, "not the app's own shared folder"},
+        {good, true, "the save folder Samus-Returns/saves cannot be used"},
+    };
+    for (const auto& c : cases) {
+      const int from = fake::log_count();
+      Args a;
+      a.frames = 0;
+      a.quiet = 300;
+      a.shared_save = c.path;
+      if (c.imported) a.image = "", a.game_romfs = spec;
+      start(a);
+      const char* end = fake::log_wait("END ", 5000, from);
+      if (end == nullptr || strstr(end, c.end) == nullptr) {
+        printf("FAIL shared save %s (imported %d): END is \"%s\", not \"%s\"\n", c.path,
+               int(c.imported), end != nullptr ? end : "(none)", c.end);
+        ++failures;
+      }
+      check(fake::log_wait("guest started:", 300, from) == nullptr,
+            "a guest was started with a refused shared save folder");
+      stop();
+    }
   } else if (strcmp(g_case, "left-out") == 0 || strcmp(g_case, "pica-stop-frame") == 0) {
 // left-out: draws stop in frames 3 (kind 1), 5 (kind 1 again) and 6
 // (kind 2); pica-stop-frame: --ei pica_stop_frame 4, the replay's test hook. Built with
@@ -3104,7 +3286,7 @@ int main(int argc, char** argv) {
           "the refusal not logged by name");
     check(fake::log_lines("guest started:") == 0, "a guest started");
     check_released("after the refused start");
-// Packaged, imported and shared-save extras are refused by name rather than treated as off.
+// The packaged APK extras are refused by name: this port has no packaged game.
     auto refused = [&](const char* what, auto set) {
       const int from = fake::log_count();
       Args r;
@@ -3121,10 +3303,6 @@ int main(int argc, char** argv) {
             [](Args& r) { r.apk_romfs = "/data/app/base.apk:0:1"; });
     refused("the packaged source directory (source_dir)",
             [](Args& r) { r.source_dir = "/data/app/base.apk"; });
-    refused("the imported RomFS extra (game_romfs)",
-            [](Args& r) { r.game_romfs = "/files/game/romfs.bin:0:1"; });
-    refused("the shared save folder extra (shared_save)",
-            [](Args& r) { r.shared_save = "/storage/emulated/0/Samus-Returns/saves"; });
   } else if (strcmp(g_case, "resume-unpaused") == 0) {
 // Resume of a run that is not paused takes no windows: after the run's stop nothing is left.
     Args a;

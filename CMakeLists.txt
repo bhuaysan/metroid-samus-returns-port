@@ -229,10 +229,12 @@ set_target_properties(app_t_shader_link PROPERTIES OUTPUT_NAME t_shader_link
 function(add_app_t_app target out)
   add_executable(${target} tests/app/t_app.cpp app/jni/app.cpp app/jni/app_android.cpp
                  app/jni/audio.cpp app/jni/input.cpp app/jni/input_core.cpp app/jni/motion.cpp
-                 app/jni/motion_core.cpp tests/app/fake_audio.cpp tests/app/fake_platform.cpp
-                 tests/app/fake_sensor.cpp app/linux/text.cpp runtime/guest/title.cpp)
-  target_include_directories(${target} PRIVATE tests/app/fake tests/app app/jni
+                 app/jni/motion_core.cpp app/jni/import.cpp romtool/src/romtool.cpp
+                 tests/app/fake_audio.cpp tests/app/fake_platform.cpp tests/app/fake_sensor.cpp
+                 app/linux/text.cpp runtime/guest/title.cpp)
+  target_include_directories(${target} PRIVATE tests/app/fake tests/app app/jni romtool/src
                              runtime/pica/replay runtime/pica runtime/guest)
+  target_compile_definitions(${target} PRIVATE ROMTOOL_NO_MAIN)
   target_compile_options(${target} PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
   target_link_libraries(${target} PRIVATE m pthread ${CMAKE_DL_LIBS})
   set_target_properties(${target} PROPERTIES OUTPUT_NAME ${out}
