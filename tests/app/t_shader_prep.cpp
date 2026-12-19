@@ -1,8 +1,8 @@
 // Host test of the first start's link of the program list (app/jni/shader_prep.h) with
 // stand-in driver strings, lists and links. Prints "PASS shader_prep" last, or "FAIL ..." lines
 // and exits 1. Argument: a scratch directory.
-//   stamp     the text round-trips; another versionCode, GL_RENDERER or GL_VERSION, a cut or
-//             empty stamp, a programs line of 0, a renderer with a line break: not current
+//   stamp     the text reads back as written; another versionCode, GL_RENDERER or GL_VERSION,
+//             a cut or empty stamp, a programs line of 0, a renderer with a line break: not current
 //   pool      1036 jobs on 4 threads each run exactly once, job 0 first, on all 4 threads; a
 //             thread whose begin() fails takes none (the others do all); none starts: 0 ran;
 //             a stop ends the threads before their next job; failed jobs counted; every begun
