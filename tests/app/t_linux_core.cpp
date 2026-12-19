@@ -4,7 +4,7 @@
 // the event; EGL, GLES and the replay are tests/app/fake_platform.cpp's, sound, input and the gyro
 // the stand-ins of app/linux/standins.cpp, the guest tests/app/fake_guest.cpp ("paced": a frame
 // every refresh, a new picture every second one, the skip rule 4) - t_app's present-queue-run on
-// Android's fake display, here on the panels' flips. A measured run (profile 1): the core's
+// Android's fake display, here on the panels' flips. A profiled run (profile 1): the core's
 // MEASURE and WINDOW lines come from the flip events - every new picture's present time known
 // (none never shown, at most the mode set's one lost per screen), on the refresh grid, the queued
 // ones at their refresh and none earlier, nine in ten or more two refreshes apart and on time
@@ -184,7 +184,7 @@ int main(int argc, char** argv) {
   a.quiet_ms = 5000, a.skip = 4, a.place = 0, a.lever = 0, a.native_res = native, a.state = "";
   a.gyro = 0, a.gyro_sens = 100, a.apk_romfs = "", a.source_dir = "", a.shared_save = "";
   a.game_romfs = "", a.language = "";
-  // msr-linux's measured run as its command line gives it (cli.h): the GPU timer queries left
+  // msr-linux's profiled run as its command line gives it (cli.h): the GPU timer queries left
   // out, also where the GL has them.
   a.profile_off = cli::Options().profile_off;
   a.pace = 1;  // msr-linux's (cli.cpp start; t_linux_cli checks it)
@@ -300,7 +300,7 @@ int main(int argc, char** argv) {
             fake::log_lines("GPU timer: left out of this measured run (profile-off 1)") == 1 &&
             fake::log_lines("GPU timer: TIME_ELAPSED queries") == 0 &&
             fake::log_lines("MEASURE gpu (timer queries)") == 0,
-        "the GPU timer queries left out of msr-linux's measured run, the GL having them");
+        "the GPU timer queries left out of msr-linux's profiled run, the GL having them");
   if (!timed) {
     uint64_t got[8];
     const uint32_t n = fake::preloaded(got, 8);

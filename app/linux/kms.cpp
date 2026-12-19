@@ -270,7 +270,9 @@ int Screens::page_flip(uint32_t crtc_id, uint32_t fb, void* data) {
 void Screens::flipped(void* data, uint32_t tv_sec, uint32_t tv_usec, uint32_t) {
   State* st = static_cast<State*>(data);
   Lock l(st->owner->mu_);
-  if (st->queued == nullptr) return;  // ASSUMPTION: one event per queued flip; flips if never
+  // ASSUMPTION: at most one event per queued flip, in order; flips if events arrive twice or
+  // out of order (the wrong flip would be recorded). An event with no flip queued is ignored.
+  if (st->queued == nullptr) return;
   Screens* o = st->owner;
   if (st->shown != nullptr) {
     // kFlipThread: this is the flip thread; the render thread gives the buffer back (give_back).

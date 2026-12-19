@@ -59,7 +59,7 @@ struct Options {
   // (kms::Screens::kFlipThread), 1 both panels' together in the bottom's present, 0 each in its
   // own present.
   int flip = 2;
-  // A measured run (Main.java's extras of the same names): the guest's input script (a name in
+  // A profiled run (Main.java's extras of the same names): the guest's input script (a name in
   // `files`, played from the boot), the profile (1: the WINDOW, LATE and MEASURE lines), the
   // warm-up and the measure window in seconds (0: none).
   const char* input = "";

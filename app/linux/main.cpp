@@ -1,6 +1,6 @@
 // msr-linux: the app's portable core (app/jni/app.cpp, app_core.h) on Linux - the RG DS under
 // BananaOS. The two 3DS screens go to two DRM connectors by KMS, each a GBM surface with an EGL
-// window surface on EGL_PLATFORM_GBM_KHR, shown by page flips and paced and measured on their
+// window surface on EGL_PLATFORM_GBM_KHR, shown by page flips and paced and timed on their
 // events (kms.h, platform_linux.cpp); the log goes to stderr; the run is the core's, started from
 // the command line (cli.h) and ended by its own end, SIGINT, SIGTERM or the home key. The sound
 // goes to an ALSA PCM (audio_alsa.cpp); the input comes from evdev (evdev.h; its reader thread
