@@ -87,8 +87,8 @@ constexpr const char* kVertex =
 // `reduce` 2 (--smooth 1): the image is smaller than its place along both axes. Each place pixel
 // covers less than one image pixel per axis, so it lies in one image pixel or across the border
 // of two; it shows the mean of those weighted by the area each covers, as `reduce` 1 does. A
-// place pixel inside one image pixel shows that pixel unchanged: at 1.6 three place pixels of
-// eight are blends, at an exact 2.0 none. It is one fetch: the caller binds a sampler with
+// place pixel inside one image pixel shows that pixel unchanged: at 1.6 (5/8) four place pixels
+// of eight are blends, at an exact 2.0 none. It is one fetch: the caller binds a sampler with
 // GL_LINEAR and GL_CLAMP_TO_EDGE, and the fetch is placed between the two pixels' centres by the
 // second one's share, which is the mean GL_LINEAR then takes.
 // ASSUMPTION: GL_LINEAR interpolates between the two texel centres linearly with an 8-bit weight
