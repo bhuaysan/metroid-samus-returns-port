@@ -481,7 +481,8 @@ int main(int argc, char** argv) {
              2 * (n - 2));
     CHECK(logged(want));
   }
-  CHECK(logged("no programs seen instanced table: every instanced pair is linked"));
+  CHECK(logged("programs seen instanced are not in it: every instanced pair is linked"));
+  CHECK(logged("0 of the 0 programs seen instanced"));
 
   // 2c. With a table the list holds: every plain pair, and the instanced pairs of the table's
   //     programs alone; with one name more that the list does not hold, every one again.
@@ -540,8 +541,7 @@ int main(int argc, char** argv) {
     put(root + "/bad.bin", bad);
     const std::string bad_spec = root + "/bad.bin:0:" + std::to_string(bad.size());
     o = run(files, bad_spec, true, 9);
-    CHECK(o.result == shader_prep::kIncomplete && o.undecoded >= 1 &&
-          g_prelinks.load() == int(o.jobs) && o.jobs >= 2);
+    CHECK(o.result == shader_prep::kIncomplete && o.undecoded >= 1 && g_prelinks.load() == int(o.jobs) && o.jobs >= 2);
     CHECK(!exists(stamp));
     CHECK(logged("the list is not whole, it is linked but not stamped"));
   }

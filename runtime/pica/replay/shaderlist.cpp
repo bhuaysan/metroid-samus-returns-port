@@ -699,7 +699,8 @@ bool vertex_from_shbin(const uint8_t* d, size_t n, Vertex* out, char* err, size_
   if (ncode > pica::kShaderCodeWords || nops > pica::kShaderOpdescs || !in(code, 4 * ncode) ||
       !in(ops, 8 * nops))
     return say(err, err_size, "the program or its descriptors do not fit"), false;
-  // ASSUMPTION: the game draws its models with the first executable (CmbVShader.shbin has one).
+  // ASSUMPTION: the game draws its models with the first executable (CmbVShader.shbin has one);
+  // flips if a model draw uses another executable.
   const uint64_t e = le32(d + 8);
   if (!in(e, 0x40) || memcmp(d + e, "DVLE", 4) != 0 || d[e + 6] != 0)
     return say(err, err_size, "the first DVLE is not a vertex shader"), false;

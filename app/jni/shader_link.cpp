@@ -124,11 +124,8 @@ bool choose_instanced(Device& d) {
           break;
         }
   if (d.nseen == 0 || d.ninstance != d.nseen) {
-    if (d.nseen == 0)
-      LOG("shader list: no programs seen instanced table: every instanced pair is linked");
-    else
-      LOG("shader list: %u of the %u programs seen instanced are not in it: every instanced pair "
-          "is linked", d.nseen - d.ninstance, d.nseen);
+    LOG("shader list: %u of the %u programs seen instanced are not in it: every instanced pair "
+        "is linked", d.nseen - d.ninstance, d.nseen);
     for (uint32_t i = 0; i < n; ++i) d.instance[i] = i;
     d.ninstance = n;
   }

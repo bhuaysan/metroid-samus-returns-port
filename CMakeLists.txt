@@ -148,7 +148,8 @@ target_compile_options(pica_list PRIVATE -Wall -Wextra -Werror -fno-exceptions -
 # with the real program list over a synthetic RomFS (tests/app/t_shader_link.cpp).
 add_executable(app_t_shader_link tests/app/t_shader_link.cpp app/jni/shader_link.cpp)
 target_include_directories(app_t_shader_link PRIVATE app/jni runtime/pica/replay tests/pica)
-# shader_link.cpp: o.why (256) takes the 1200-byte cache path; host GCC at -O2 warns of the cut.
+# shader_link.cpp: o.why is 256 bytes and takes the 1200-byte cache path; host GCC at -O2 warns
+# of truncation.
 target_compile_options(app_t_shader_link PRIVATE -Wall -Wextra -Werror -Wno-format-truncation
                        -fno-exceptions -fno-rtti)
 target_link_libraries(app_t_shader_link PRIVATE pica_list pthread)
