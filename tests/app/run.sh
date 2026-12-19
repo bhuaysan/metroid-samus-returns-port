@@ -223,5 +223,131 @@ else
   echo "FAIL: g_blit (exit $tgb):"; sed 's/^/      /' "$FIX/app/g_blit.txt"; fail=1
 fi
 
+# The d-pad words on the host JVM (tests/app/PadTest.java over app/src/dev/msr/app/Pad.java).
+JD=$FIX/app/java-pad; rm -rf "$JD"; mkdir -p "$JD"
+set +e
+{ javac -encoding UTF-8 -d "$JD" app/src/dev/msr/app/Pad.java tests/app/PadTest.java &&
+  timeout -s KILL 60 java -cp "$JD" dev.msr.app.PadTest; } >"$JD/out.txt" 2>&1; tpad=$?
+set -e
+if [ "$tpad" -eq 0 ] && [ "$(tail -n 1 "$JD/out.txt")" = "PASS pad" ]; then
+  echo "ok:   the d-pad hat samples, key OR, batched press/release order and focus release (PadTest)"
+else
+  echo "FAIL: PadTest (exit $tpad):"; sed 's/^/      /' "$JD/out.txt"; fail=1
+fi
+
+# Volume keys on the host JVM (tests/app/VolumeTest.java over app/src/dev/msr/app/Volume.java).
+JD=$FIX/app/java-volume; rm -rf "$JD"; mkdir -p "$JD"
+set +e
+{ javac -encoding UTF-8 -d "$JD" app/src/dev/msr/app/Volume.java tests/app/VolumeTest.java &&
+  timeout -s KILL 60 java -cp "$JD" dev.msr.app.VolumeTest; } >"$JD/out.txt" 2>&1; tvol=$?
+set -e
+if [ "$tvol" -eq 0 ] && [ "$(tail -n 1 "$JD/out.txt")" = "PASS volume" ]; then
+  echo "ok:   volume-key repeat pacing and the refused step's once-per-press panel (VolumeTest)"
+else
+  echo "FAIL: VolumeTest (exit $tvol):"; sed 's/^/      /' "$JD/out.txt"; fail=1
+fi
+
+# The settings on the host JVM (tests/app/SettingsTest.java over app/src/dev/msr/app/Settings.java).
+JD=$FIX/app/java-settings; rm -rf "$JD"; mkdir -p "$JD"
+set +e
+{ javac -encoding UTF-8 -d "$JD" app/src/dev/msr/app/Settings.java tests/app/SettingsTest.java &&
+  timeout -s KILL 60 java -cp "$JD" dev.msr.app.SettingsTest; } >"$JD/out.txt" 2>&1; tset=$?
+set -e
+if [ "$tset" -eq 0 ] && [ "$(tail -n 1 "$JD/out.txt")" = "PASS settings" ]; then
+  echo "ok:   setting precedence, ranges, override handling, stamp check and title languages (SettingsTest)"
+else
+  echo "FAIL: SettingsTest (exit $tset):"; sed 's/^/      /' "$JD/out.txt"; fail=1
+fi
+
+# The settings screen's words on the host JVM (tests/app/SettingsTextTest.java over
+# app/src/dev/msr/app/Settings.java and SettingsText.java).
+JD=$FIX/app/java-settings-text; rm -rf "$JD"; mkdir -p "$JD"
+set +e
+{ javac -encoding UTF-8 -d "$JD" app/src/dev/msr/app/Settings.java app/src/dev/msr/app/SettingsText.java tests/app/SettingsTextTest.java &&
+  timeout -s KILL 60 java -cp "$JD" dev.msr.app.SettingsTextTest; } >"$JD/out.txt" 2>&1; tstx=$?
+set -e
+if [ "$tstx" -eq 0 ] && [ "$(tail -n 1 "$JD/out.txt")" = "PASS settings-text" ]; then
+  echo "ok:   the settings screen's words and language labels, including Dutch 8 (SettingsTextTest)"
+else
+  echo "FAIL: SettingsTextTest (exit $tstx):"; sed 's/^/      /' "$JD/out.txt"; fail=1
+fi
+
+# The shader screen on the host JVM (tests/app/ShadersTest.java over app/src/dev/msr/app/Shaders.java).
+JD=$FIX/app/java-shaders; rm -rf "$JD"; mkdir -p "$JD"
+set +e
+{ javac -encoding UTF-8 -d "$JD" app/src/dev/msr/app/Shaders.java tests/app/ShadersTest.java &&
+  timeout -s KILL 60 java -cp "$JD" dev.msr.app.ShadersTest; } >"$JD/out.txt" 2>&1; tshad=$?
+set -e
+if [ "$tshad" -eq 0 ] && [ "$(tail -n 1 "$JD/out.txt")" = "PASS shaders" ]; then
+  echo "ok:   shader phases, result parsing, per-mille and English/German words (ShadersTest)"
+else
+  echo "FAIL: ShadersTest (exit $tshad):"; sed 's/^/      /' "$JD/out.txt"; fail=1
+fi
+
+# The look on the host JVM (tests/app/LookTest.java over app/src/dev/msr/app/Look.java).
+JD=$FIX/app/java-look; rm -rf "$JD"; mkdir -p "$JD"
+set +e
+{ javac -encoding UTF-8 -d "$JD" app/src/dev/msr/app/Look.java tests/app/LookTest.java &&
+  timeout -s KILL 60 java -cp "$JD" dev.msr.app.LookTest; } >"$JD/out.txt" 2>&1; tlook=$?
+set -e
+if [ "$tlook" -eq 0 ] && [ "$(tail -n 1 "$JD/out.txt")" = "PASS look" ]; then
+  echo "ok:   plain-colour panels' contrast for text, accent, refusal and focus ring (LookTest)"
+else
+  echo "FAIL: LookTest (exit $tlook):"; sed 's/^/      /' "$JD/out.txt"; fail=1
+fi
+
+# Source and script checks of the Android shell:
+# BACK moves the task to the back during a run and finishes only with no run (check-back.sh).
+set +e
+sh tests/app/check-back.sh >"$FIX/app/check-back.txt" 2>&1; tcb=$?
+set -e
+if [ "$tcb" -eq 0 ] && grep -qx 'BACK CHECK: PASS' "$FIX/app/check-back.txt"; then
+  echo "ok:   BACK moves the task to the back during a run and finishes only with no run (check-back.sh)"
+else
+  echo "FAIL: check-back.sh (exit $tcb):"; sed 's/^/      /' "$FIX/app/check-back.txt"; fail=1
+fi
+
+# start()'s parameter list matches across Main.java, app_android.cpp and t_app.cpp (check-jni-start.py).
+set +e
+python3 tests/app/check-jni-start.py >"$FIX/app/check-jni-start.txt" 2>&1; tcj=$?
+set -e
+if [ "$tcj" -eq 0 ] && grep -q '^JNI START CHECK: PASS ' "$FIX/app/check-jni-start.txt"; then
+  echo "ok:   start()'s parameters match across Main.java, app_android.cpp and t_app.cpp ($(tail -n 1 "$FIX/app/check-jni-start.txt"))"
+else
+  echo "FAIL: check-jni-start.py (exit $tcj):"; sed 's/^/      /' "$FIX/app/check-jni-start.txt"; fail=1
+fi
+
+# Main takes volume keys before Input.key/Android and steps on the volume thread with flags 0
+# (check-volume-keys.sh).
+set +e
+sh tests/app/check-volume-keys.sh >"$FIX/app/check-volume-keys.txt" 2>&1; tcv=$?
+set -e
+if [ "$tcv" -eq 0 ] && grep -qx 'VOLUME KEYS CHECK: PASS' "$FIX/app/check-volume-keys.txt"; then
+  echo "ok:   Main takes volume keys before Input.key/Android and steps on the volume thread with flags 0 (check-volume-keys.sh)"
+else
+  echo "FAIL: check-volume-keys.sh (exit $tcv):"; sed 's/^/      /' "$FIX/app/check-volume-keys.txt"; fail=1
+fi
+
+# push-game.sh copies code.elf, romfs.bin and input scripts, leaves equal copies, replaces stale
+# ones, refuses damaged copies, missing sources, bad names and no adb (check-push-game.sh).
+set +e
+sh tests/app/check-push-game.sh "$FIX/app-push" >"$FIX/app/check-push-game.txt" 2>&1; tcp=$?
+set -e
+if [ "$tcp" -eq 0 ] && grep -qx 'PUSH-GAME CHECK: PASS' "$FIX/app/check-push-game.txt"; then
+  echo "ok:   push-game.sh copies code.elf, romfs.bin and input scripts, leaves equal copies, replaces stale ones, refuses damaged copies, missing sources, bad names and no adb (check-push-game.sh)"
+else
+  echo "FAIL: check-push-game.sh (exit $tcp):"; sed 's/^/      /' "$FIX/app/check-push-game.txt"; fail=1
+fi
+
+# screen-check.py's --size scaling matches g_blit's sharp output and refuses wrong offsets/sizes
+# (check-screen.sh).
+set +e
+sh tests/app/check-screen.sh "$BUILD/app/g_blit" "$FIX/app-screen" >"$FIX/app/check-screen.txt" 2>&1; tcs=$?
+set -e
+if [ "$tcs" -eq 0 ] && grep -qx 'SCREEN-CHECK CHECK: PASS' "$FIX/app/check-screen.txt"; then
+  echo "ok:   screen-check.py --size scaling matches g_blit's sharp output and refuses wrong offsets/sizes (check-screen.sh)"
+else
+  echo "FAIL: check-screen.sh (exit $tcs):"; sed 's/^/      /' "$FIX/app/check-screen.txt"; fail=1
+fi
 
 area_done app
