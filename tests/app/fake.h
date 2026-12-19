@@ -35,8 +35,8 @@ bool stream_closed(AAudioStream* s);
 void callback_delay_us(int us);
 // The next `n` openStream calls fail.
 void fail_opens(int n);
-// Calls the stream's error callback on this thread (as AAudio does on a thread of its own after a
-// disconnect). Refused (false) once the stream is closed: AAudio calls nothing after close.
+// Calls the stream's error callback on this thread. Refused (false) once the stream is closed:
+// the fake itself makes no callback on a closed stream (fire_error_late models one in flight).
 bool fire_error(AAudioStream* s);
 // Calls the error callback of the n-th stream opened (0-based), with the stream and the userData
 // it was opened with, even when it is closed: an error callback that was in flight across

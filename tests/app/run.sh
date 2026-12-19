@@ -34,7 +34,7 @@ for c in play open-fails reopen error-in-reopen second-run late-error late-error
   fi
 done
 if [ -z "$bas" ]; then
-  echo "ok:   the app's audio sink: play, a failed open, a reopen after an error, an error during the reopen, a second run, a late error of the last run (also at a reused address), stop() during a reopen, a pause, a reopen at the old address, a pause left by the last run, a failed reopen, fades at every start, pause and underrun, every callback's time counted (p50, p95, max) ($nas cases, t_audio_sink)"
+  echo "ok:   the app's audio sink: play, a failed open, a reopen after an error, an error during the reopen, a second run, a late error of the last run (also at a reused address), stop() during a reopen, a pause, a reopen at the old address, a pause left by the last run, a failed reopen, fades at every start, pause and underrun, every callback's time counted as p50, p95 and max ($nas cases, t_audio_sink)"
 else
   echo "FAIL: t_audio_sink:$bas"; for c in $bas; do sed 's/^/      /' "$AS/$c.txt" | tail -n 8; done; fail=1
 fi
