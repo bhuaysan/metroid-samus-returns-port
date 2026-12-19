@@ -1,10 +1,15 @@
 // A PNG file of RGB pixels without a compressor (the in-game menu's screenshot, app.cpp): the
 // image data goes into deflate's stored blocks ("non-compressed blocks", BTYPE 00) inside a zlib
-// stream, so the file is as large as its pixels and any viewer opens it. The formats are the
-// PNG specification's (signature, IHDR, IDAT, IEND, the CRC of each chunk, filter type 0 per
-// scanline), RFC 1950 (the zlib header and the Adler-32 of the data) and RFC 1951 (a stored
-// block: one header byte, LEN and its one's complement as 16-bit little-endian, the bytes).
-// Pure but for the file it writes; tests/app/t_menu.cpp reads one back.
+// stream, so the file is as large as its pixels. Pure but for the file it writes;
+// tests/app/t_menu.cpp reads one back.
+// ASSUMPTION: PNG's signature, chunk layout (big-endian length, 4-byte type, data and big-endian
+// CRC over type and data), IHDR (big-endian width and height, bit depth 8, colour type 2 RGB,
+// compression, filter and interlace 0), IDAT, IEND, per-scanline filter type 0, zlib's header
+// (CMF 0x78, FLG 0x01), big-endian Adler-32 and deflate's stored blocks (BFINAL in bit 0, BTYPE
+// 00 in bits 1-2, little-endian LEN, its 16-bit complement NLEN, then LEN bytes, at most 65535
+// bytes) are as this writer emits and tests/app/t_menu.cpp reads back; no saved page here covers
+// PNG, zlib or deflate. Flips if a PNG from another implementation has another layout, or a
+// checked PNG reader refuses this writer's output.
 #ifndef APP_JNI_PNG_STORE_H
 #define APP_JNI_PNG_STORE_H
 
@@ -15,6 +20,9 @@
 
 namespace png_store {
 
+// ASSUMPTION: PNG's CRC-32 is the reflected CRC with polynomial 0xEDB88320, initial and final
+// XOR 0xFFFFFFFF, and a running `crc` (0 to start) as crc32() implements it; no saved page here
+// covers PNG. Flips if a chunk CRC written by another implementation does not match crc32().
 inline uint32_t crc32(uint32_t crc, const uint8_t* p, size_t n) {
   crc = ~crc;
   for (size_t i = 0; i < n; ++i) {
@@ -23,6 +31,10 @@ inline uint32_t crc32(uint32_t crc, const uint8_t* p, size_t n) {
   }
   return ~crc;
 }
+// ASSUMPTION: zlib's Adler-32 of the uncompressed data is the two sums modulo 65521 (`a` started
+// from 1 and `b` from 0, carried in the low and high halves of the running `adler`), returned as
+// b << 16 | a; no saved page here covers zlib. Flips if a stored stream from another zlib
+// implementation has an Adler-32 this function does not match.
 inline uint32_t adler32(uint32_t adler, const uint8_t* p, size_t n) {
   uint32_t a = adler & 0xFFFF, b = adler >> 16;
   for (size_t i = 0; i < n; ++i) {
@@ -34,6 +46,9 @@ inline uint32_t adler32(uint32_t adler, const uint8_t* p, size_t n) {
 inline void be32(uint8_t* p, uint32_t v) {
   p[0] = uint8_t(v >> 24), p[1] = uint8_t(v >> 16), p[2] = uint8_t(v >> 8), p[3] = uint8_t(v);
 }
+// ASSUMPTION: a PNG chunk is a big-endian length, 4-byte type, data and big-endian CRC over type
+// and data; no saved page here covers PNG. Flips if a PNG from another implementation has
+// another chunk layout or refuses a chunk this writer emits.
 inline bool chunk(FILE* f, const char type[4], const uint8_t* data, uint32_t n) {
   uint8_t head[8], tail[4];
   be32(head, n);
@@ -44,6 +59,10 @@ inline bool chunk(FILE* f, const char type[4], const uint8_t* data, uint32_t n) 
 }
 
 // Writes `rgb` (width x height pixels, 3 bytes each, the top row first) to `path`.
+// ASSUMPTION: the file is the PNG signature, one IHDR, one IDAT and one IEND chunk, and its zlib
+// stream is CMF 0x78, FLG 0x01, stored blocks with little-endian LEN and NLEN, then a big-endian
+// Adler-32; no saved page here covers PNG, zlib or deflate. Flips if a PNG from another
+// implementation has another layout or a checked PNG reader refuses this writer's output.
 inline bool write(const char* path, const uint8_t* rgb, uint32_t width, uint32_t height) {
   if (width == 0 || height == 0) return false;
   const size_t line = 1 + size_t(width) * 3, raw = line * height;  // a filter byte, then the row
