@@ -2,7 +2,7 @@
 """Write the maintainer's report on one milestone, in German, from what the driver recorded.
 
 Usage: python3 -I report.py --runs <runs/> --milestone <number> --title <name> --base <branch>
-       --goal <goal> --ended <complete, or why it stopped> [--pr <number>] [--retro <file>] [--left <file>]
+       --goal <goal> --ended <complete, or why it stopped> [--model <provider and model>] [--pr <number>] [--retro <file>] [--left <file>]
        [--conflicts <pull request>:<tried or next>,...]
 
 It reads runs/*/summary.txt, runs/tickets.json and runs/frontier.tsv and adds nothing of its own:
@@ -57,6 +57,7 @@ def main():
     p = argparse.ArgumentParser()
     for name in ("runs", "milestone", "title", "base", "goal", "ended"):
         p.add_argument("--" + name, required=True)
+    p.add_argument("--model", default="")
     p.add_argument("--pr", default="")
     p.add_argument("--retro", default="")
     p.add_argument("--left", default="")
@@ -105,6 +106,8 @@ def main():
             f"- Arbeitszeit der Schleife: {duration(seconds)} (nur die Sitzungen des Modells)",
             f"- Kosten: {cost:.2f} USD",
             f"- Ziel: `{a.goal}`"]
+    if a.model:
+        out.append(f"- Modell: `{a.model}`")
     lines = [row.split("\t") for row in read(os.path.join(a.runs, "frontier.tsv")).splitlines()]
     lines = [row for row in lines if len(row) > 3 and row[3] == a.base]
     if lines:
