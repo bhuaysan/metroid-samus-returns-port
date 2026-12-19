@@ -6,7 +6,7 @@
 // screens turned as screen_shown turns them from the textures a DisplayTransfer in GL wrote
 // (session_screen_texture), each centred at the largest size its surface holds (blit.h). Everything
 // it reports goes through app_log (app_log.h).
-//
+
 // Measurement: every presented frame's time (CLOCK_MONOTONIC, after both swaps) is kept from
 // warmup seconds after the first frame for measure seconds; then the frame intervals' p50/p95,
 // the app's and the guest's RSS are logged, the guest is asked to stop, and the frames still in the
@@ -20,7 +20,7 @@
 // its own stages go to guest.log, every 100 frames ("guest: MEASURE ..."). Each interval between
 // two frames shown is also split by cause (Causes: "MEASURE causes" lines), and the sound over the
 // window is given ("MEASURE audio": the rate and the silence).
-//
+
 // Sound (audio.h): unless --ei audio 0, an AAudio stream plays the guest's audio ring, and the
 // boundary is created with audio_consumer set, so the guest is paced by the stream (--ei audiohw
 // sets the ring's high-water mark, 1 to 32 frames, default 8). An AUDIO line every 10 s and the END
@@ -590,8 +590,8 @@ struct DisplayClock {
     // refreshes it spans (rounded), summed (WINDOW lines).
     int64_t period_ns = 0;
     uint64_t period_n = 0;
-// ( part 1, ontime.h): the frame of the last picture shown (with `last`), and
-// the new pictures' intervals against their distance in guest VBlanks.
+    // The frame of the last picture shown (with `last`), and the new pictures' intervals
+    // against their distance in guest VBlanks (ontime.h).
     uint32_t last_frame = 0;
     ontime::Counts vblank;
     // The ids of the last two frames swapped on this surface, older first (backed_up).
@@ -660,8 +660,8 @@ struct DisplayClock {
     c.lost += uint64_t(c.count);
     c.count = 0, c.last = 0, c.on = false;
     c.target = 0, c.timing = false; // the next picture goes to the first refresh
-    c.recents = 0; //
-    c.qp.forget(), c.phase_on = false; //
+    c.recents = 0;
+    c.qp.forget(), c.phase_on = false;
     if (!usable) return;
     c.on = platform::frame_times_on(display, s) &&
            platform::frame_time_supported(display, s, kDisplayPresentTime);
@@ -725,7 +725,7 @@ struct DisplayClock {
       c.last = 0;
       c.qp.broken(); // the next one resolved does not follow the last
     }
-    added[i] = (c.head + c.count) % kRing; //
+    added[i] = (c.head + c.count) % kRing;
     c.ring[added[i]] = Picture{id, target, frame, gap, recv, pub, c.latency, LateAcc(),
                                int64_t(now_ns()), target != 0 ? c.given : 0,
                                target != 0 ? c.queued_at : 0};
@@ -771,7 +771,7 @@ struct DisplayClock {
       } else if (t == kInvalid) {
         ++c.not_shown;
         done(c, display, s, p);
-        c.qp.broken(); //
+        c.qp.broken();
       } else {
         done(c, display, s, p);
         compose(c, display, s, p);
@@ -794,7 +794,7 @@ struct DisplayClock {
           else if (t > p.target + kRefresh / 2) ++c.later;
           else ++c.on_time;
         }
-// where it landed against its queued refresh (QueuePhase).
+        // Where it landed against its queued refresh (QueuePhase).
         if (c.phase_on && p.target != 0) {
           c.qp.add(p.target, p.given, t, kRefresh);
         } else if (c.phase_on) {
@@ -804,7 +804,7 @@ struct DisplayClock {
       c.head = (c.head + 1) % kRing, --c.count;
     }
   }
-// picture p's GPU completion, once its present time is known (poll).
+  // Picture p's GPU completion, once its present time is known (poll()).
   void done(Screen& c, EGLDisplay display, EGLSurface s, const Picture& p) {
     if (!c.done_on) return;
     const platform::Stamp name = kRenderingComplete;
@@ -823,9 +823,9 @@ struct DisplayClock {
       if (t > p.target - p.latency) ++c.done_late;
     }
   }
-// picture p's compositor times, once its present time is known
-// (poll; the latch and composition come before the present): GPU or display composition, and
-// a picture shown later than queued sorted by late_cause.
+  // Picture p's compositor times, once its present time is known (poll(); the latch and
+  // composition come before the present): GPU or display composition, and a picture shown later
+  // than queued sorted by late_cause.
   void compose(Screen& c, EGLDisplay display, EGLSurface s, const Picture& p) {
     if (!c.comp_on) return;
     platform::Stamp names[6];
@@ -873,13 +873,13 @@ struct DisplayClock {
     }
     return 0;
   }
-// after a present that showed a new picture on screen i, its interval: the sums now
-// less the sums at the screen's last new picture.
+  // After a present that showed a new picture on screen i, its interval: the sums now less the
+  // sums at the screen's last new picture.
   void fill(int i, const LateAcc& now) {
     if (added[i] >= 0) screen[i].ring[added[i]].d = now.minus(at[i]);
     at[i] = now, added[i] = -1;
   }
-// the LATE line of a late picture p of screen i, shown at
+  // The LATE line of a late picture p of screen i, shown at
 // `shown`, due at `due` (the picture before it on the display plus the guest VBlanks between
 // their frames, in refreshes: when it would have been on time), `by` refreshes late. Times
 // relative to the app's receive of its frame; the interval from the screen's new picture before.
@@ -895,8 +895,8 @@ struct DisplayClock {
     const auto rel = [&](int64_t t) { return double(t - int64_t(p.recv)) / 1e6; };
     const auto ms = [](uint64_t v) { return double(v) / 1e6; };
     const LateAcc& d = p.d;
-// when its refresh was chosen, which one, and why it missed the one it was
-// due at (ontime::why_late).
+    // When its refresh was chosen, which one, and why it missed the one it was due at
+    // (ontime::why_late).
     const int64_t margin = queue_margin(g_opt.native);
     const ontime::Why why = ontime::why_late(int64_t(p.pub), int64_t(p.recv), p.queued, p.target,
                                              due, p.latency, margin, kRefresh);
@@ -954,7 +954,7 @@ struct DisplayClock {
           done_at(c, 0.95), double(c.done_max) / 1e6, (unsigned long long)c.done_late,
           (unsigned long long)c.done_queued, (unsigned long long)c.done_unknown);
     }
-// MEASURE compositor, per screen.
+    // MEASURE compositor, per screen.
     static const char* const kTimeNames[6] = {"rendering complete", "latch",
                                               "first composition start", "its GPU finished",
                                               "display present", "last composition start"};
@@ -992,7 +992,7 @@ struct DisplayClock {
           (unsigned long long)c.comp_failed, (unsigned long long)later, causes,
           (unsigned long long)c.cause[6], missing[0] ? missing : "none");
     }
-// MEASURE phase, per screen (QueuePhase).
+    // MEASURE phase, per screen (QueuePhase).
     for (int i = 0; i < 2; ++i) {
       const Screen& c = screen[i];
       const QueuePhase& q = c.qp;
@@ -1091,7 +1091,7 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, ui
     LOG("present %s screen on display %d surface %dx%d image %ux%u at x=%d y=%d size %dx%d",
         index == 0 ? "top" : "bottom", g_opt.display[index],
         s.width, s.height, tex_h, tex_w, s.x, s.height - s.y - s.h, s.w, s.h);
-    if (index == 1) input_place(s.x, s.height - s.y - s.h, s.w, s.h, int(width)); //
+    if (index == 1) input_place(s.x, s.height - s.y - s.h, s.w, s.h, int(width));
   }
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
   glDisable(GL_DEPTH_TEST);
@@ -1167,9 +1167,9 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, ui
   if (g_shot_due[index]) g_shot_due[index] = false, write_shot(index, s.width, s.height);
   if (g_opt.profile == 2) glFinish();
   const uint64_t blit_end_w = now_ns(), blit_end_c = count != nullptr ? cpu_ns() : 0;
-  const int64_t target = clock.queue_picture(index, display, surface); //
+  const int64_t target = clock.queue_picture(index, display, surface);
   if (picture) clock.swapping(index, display, surface, target);
-  clock.queued(index, display, surface); //
+  clock.queued(index, display, surface);
   const uint64_t t = now_ns(), tc = count != nullptr ? cpu_ns() : 0;
   bool ok;
   {
@@ -1406,20 +1406,17 @@ struct Window {
   uint64_t wait = 0, present = 0, swap = 0; // app stages since the window began
   audio::Counts a0;
   ontime::Counts v0[2]; // the screens' counts at the window's start
-// the displays' measured refresh periods at the window's start
-// (DisplayClock), and the guest's VBlanks: the newest frame received and its publish time
-// (got), at the window's start and now. A frame is a VBlank pair: the top and the bottom
-// screen's VBlank, raised together at one 1/60 s grid point (runtime/hle/threads.cpp
-// idle_vblank, ++g_frames once per pair). The rate counts one screen's VBlanks, the rate the
-// display's refresh is compared with: frames over the publish times' span. 's device
-// run (fca5101) counted both screens' (2 x frames): ~119 a second against a 60.05 Hz panel.
+  // The displays' measured refresh periods at the window's start (DisplayClock), and the guest's
+  // VBlanks: the newest frame received and its publish time (got), at the window's start and now.
+  // A frame is a VBlank pair (runtime/hle/threads.cpp idle_vblank, once per pair). The rate
+  // counts one screen's VBlanks over the publish times' span.
   int64_t period0_ns[2] = {};
   uint64_t period0_n[2] = {};
   uint32_t got_k = 0, k0 = 0;
   uint64_t got_pub = 0, pub0 = 0;
   void got(uint32_t k, uint64_t pub) { got_k = k, got_pub = pub; }
-// (cbtime.h): the sink's callback times at this second's start and at the measure
-// window's (all0, set by start_all), and the largest of the seconds logged since then.
+  // The sink's callback times at this second's start and at the measure window's (all0, set by
+  // start_all), and the largest of the seconds logged since then (cbtime.h).
   uint32_t cb0[cbtime::kBuckets] = {}, all0[cbtime::kBuckets] = {}, cb_now[cbtime::kBuckets] = {};
   uint32_t cb_max_all = 0;
   void start_all(bool sound) {
@@ -1522,12 +1519,10 @@ struct Window {
   }
 };
 
-// One run, from the boundary to the END line : play takes what the run needs and
-// fills this in as far as it gets; finish ends all of it. run calls the two in a row, so every
-// way out of play - a start-up failure or the end of the frames - goes through finish: the
-// sink is stopped (two early returns after audio::start left the stream running
-// with its g_map on this thread's stack, and a failed boundary::create left it open) and the
-// guest is ended and waited for.
+// One run, from the boundary to the END line: play() takes what the run needs and fills this
+// in as far as it gets; finish() ends all of it. run() calls the two in a row, so every way out
+// of play() - a start-up failure or the end of the frames - goes through finish(): the sink is
+// stopped and the guest is ended and waited for.
 struct Run {
   boundary::Map m;
   bool sink = false; // audio::open succeeded: finish stops (closes) the stream
@@ -2333,9 +2328,8 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
 // through runtime/pica and the GL calls it queues, not their completion on the GPU).
   uint64_t* work = static_cast<uint64_t*>(malloc(max_times * sizeof(uint64_t)));
   size_t ntimes = 0, nwork = 0;
-// The measured frames' app stages (ns): the wait for the frame, the screens' textures (the
-// turn until ), the present before the swaps, the swaps; the replay's own are
-// profile::ns.
+  // The measured frames' app stages (ns): the wait for the frame, the screens' textures, the
+  // present before the swaps, the swaps; the replay's own are profile::ns.
   uint64_t app_wait = 0, app_shown = 0, app_present = 0, app_swap = 0;
   Causes causes; // with profile 1 or 2
   Window window; // with profile 1 or 2
@@ -2351,7 +2345,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   int& code = r.code;
   uint32_t& k = r.k;
   uint32_t measured_from_k = 0; // frames read; the one shown first in the measure window
-// (178): a guest that stops publishing frames reads neither app_request
+  // A guest that stops publishing frames reads neither app_request
 // nor the app's lock, so it would live on until --frames. The app measures how long it has
 // waited for the next frame; past quiet_ms the run ends and finish ends the guest (asked,
 // then killed). 0 while no wait is going on.
@@ -2360,9 +2354,9 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   const uint64_t audio_from = now_ns();
   uint64_t audio_next = audio_from + 10000000000ull;
   uint32_t audio_read_before = 0;
-// The measurement's lines, at the window's end - or, since (the finding of
-// 126), at the run's end when that comes first (`partial`): the route ended inside the window,
-// and the part of it measured is reported all the same, said so by a line before.
+  // The measurement's lines, at the window's end - or at the run's end when that comes first
+  // (`partial`): the route ended inside the window, and the part of it measured is reported all
+  // the same, said so by a line before.
   auto report = [&](bool partial) {
     clock.late_on = false; // the LATE lines are the window's, as the counts below
     if (g_opt.profile != 0) window.log(now_ns(), measure_from, k, sound, clock); // its last part
@@ -2377,8 +2371,8 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     const int seconds = partial ? int(part_s) : g_opt.measure_s;
 // The measurement: intervals between frames shown, sorted.
     const size_t n = ntimes - 1;
-// The mean rate : frames shown per second from the first measured frame to the
-// last, since the intervals' p50 falls on either of two modes .
+    // The mean rate: frames shown per second from the first measured frame to the last, since
+    // the intervals' p50 falls on either of two modes.
     const double mean_fps = double(n) * 1e9 / double(times[n] - times[0]);
     for (size_t i = 0; i < n; ++i) times[i] = times[i + 1] - times[i];
     qsort(times, n, sizeof(uint64_t), compare_u64);
@@ -2466,9 +2460,9 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     }
   };
   while (!g_quit) {
-// paused (the app has left the screen) the thread waits here; : the
-// quiet time is CLOCK_MONOTONIC, which also runs while the app is paused or frozen, so a wait
-// for a frame that began before the pause starts again after it.
+    // Paused (the app has left the screen) the thread waits here; the quiet time is
+    // CLOCK_MONOTONIC, which also runs while the app is paused or frozen, so a wait for a frame
+    // that began before the pause starts again after it.
 // Rule 4: back from a pause the surfaces are new, so the next frame is shown whatever it holds.
     if (park(r, sound, c)) {
       waiting_since = 0, r.must_show = true;
@@ -2548,7 +2542,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       break;
     }
     const uint64_t w0 = now_ns();
-    window.got(k, boundary::published_ns(m, k)); //
+    window.got(k, boundary::published_ns(m, k));
     if (k == 0) r.first_wait_ns = w0 - waiting_since;
     else if (w0 - waiting_since > r.longest_wait_ns) r.longest_wait_ns = w0 - waiting_since;
     waiting_since = 0;
@@ -2623,21 +2617,19 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
 // Until a DisplayTransfer has loaded both screens nothing is shown (the game's first frames).
     uint32_t rows[2];
     if (!session_screen_loaded(session, 0) || !session_screen_loaded(session, 1)) continue;
-// ( amended): the frame queue blocks the guest, because frame
-// records are deltas and every one must be replayed; so when the app falls behind real time
-// it catches up by not presenting a frame whose successor is already published - the newest
-// ready frame is the one shown. A present (two swaps, each waiting for a buffer of its
-// display) costs about as much as a replay, so a frame not shown is about half a frame's work
-// saved. At most kMaxSkipped frames in a row go unshown, so a replay that stays slower than
-// real time still shows every (kMaxSkipped + 1)-th frame instead of freezing the picture.
-// which frames is the skip rule's choice (skip_present).
+    // The frame queue blocks the guest: frame records are deltas and every one must be replayed,
+    // so when the app falls behind real time it catches up by not presenting a frame whose
+    // successor is already published - the newest ready frame is the one shown. At most
+    // kMaxSkipped frames in a row go unshown, so a replay that stays slower than real time still
+    // shows every (kMaxSkipped + 1)-th frame instead of freezing the picture. Which frames is the
+    // skip rule's choice (skip_present).
     const uint32_t changes = session_screen_changes(session);
     const bool changed = r.must_show || changes != r.changes_shown;
-// (ontime.h): frame k - 1 (the one just replayed) holds a new picture of the
-// game's when the screens changed in it, shown or not; its gap counts from the one before.
-// A frame shown without a change of its own (the first on new surfaces) counts from the last.
+    // Frame k - 1 (the one just replayed) holds a new picture of the game's when the screens
+    // changed in it, shown or not; its gap counts from the one before (ontime.h). A frame shown
+    // without a change of its own (the first on new surfaces) counts from the last.
     clock.frame = k - 1, clock.gap = (k - 1) - r.game_frame;
-    clock.recv = w0, clock.pub = pub; //
+    clock.recv = w0, clock.pub = pub;
     if (changes != r.changes_seen) r.game_frame = k - 1, r.changes_seen = changes;
     const uint32_t newer = boundary::load(c.frame_seq) - k;
     if (wake_skip_present(r.wake, boundary::load(c.audio_written) - boundary::load(c.audio_read),
@@ -2650,11 +2642,11 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       else ++r.skipped, ++r.skipped_in_row;
       continue;
     }
-// (DisplayClock::backed_up): in the 3 s after a resume (until the 3 s line, not
-// only while the sound's phases run: they may end before the display takes pictures again)
-// a present never waits for a display that holds its pictures back; the frame is replayed
-// and not shown, and the next one tries again. Not the first frame on new surfaces (no frame
-// of theirs is pending yet anyway).
+    // In the 3 s after a resume (until the 3 s line, not only while the sound's phases run: they
+    // may end before the display takes pictures again) a present never waits for a display that
+    // holds its pictures back (DisplayClock::backed_up); the frame is replayed and not shown, and
+    // the next one tries again. Not the first frame on new surfaces (no frame of theirs is
+    // pending yet anyway).
     if (!r.wake_counted && !r.must_show) {
       bool held = false;
       {
@@ -2672,13 +2664,13 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     if (!r.wake_counted) ++r.wake_shown;
     uint64_t swap = 0, buffer = 0;
     bool shown = true;
-// the presents that add a picture to the display's count (and so may be late).
+    // The presents that add a picture to the display's count (and so may be late).
     const bool picture =
         ((counted && g_opt.profile != 0) || g_counter.load(std::memory_order_relaxed)) && changed;
     {
       ledger::Scope part(&ledger::render(), ledger::kPresent);
-// the surfaces only under the lock, and current only inside it; paused (a
-// pause between the loop's top and here), the frame is replayed but not shown.
+      // The surfaces only under the lock, and current only inside it; paused (a pause between the
+      // loop's top and here), the frame is replayed but not shown.
       std::lock_guard<std::mutex> l(g_present_mu);
       const uint64_t p_all = now_ns();
       bool presented = false;
@@ -2703,8 +2695,8 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
         }
         if (g_opt.shot > 0 && r.k >= uint32_t(g_opt.shot) && (r.shot_done & (1u << i)) == 0)
           r.shot_done |= 1u << i, g_shot_due[i] = true;
-// with R3's counter on, every new picture's present time is collected too
-// (never in a measurement run: the counter is off there).
+        // With R3's counter on, every new picture's present time is collected too (never in a
+        // measurement run: the counter is off there).
         if (!present(display, context, screen[i], image, rows[i], tex_w, tex_h, program, vao, i,
                      &swap, clock, picture, &buffer, pc)) {
           LOG("FAIL present display %d: EGL error 0x%x", g_opt.display[i], eglGetError());
@@ -2760,7 +2752,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       boundary::request_stop(m); // the frames already in the ring are still read
     }
   }
-  if (counting && !stopping && g_opt.measure_s > 0) report(true); //
+  if (counting && !stopping && g_opt.measure_s > 0) report(true);
   if (g_quit) {
 // The activity ending is a normal exit, not a failure; a run another activity took over keeps
 // its FAIL. The frames the stop leaves unread are counted in finish
@@ -2769,7 +2761,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     end(r, why);
     if (strcmp(why, kActivityEnded) == 0) r.ok = true, r.stopped_by_app = true;
   }
-  sched.stop(); //
+  sched.stop();
   clock.late_on = false;
   free(times);
   free(work);

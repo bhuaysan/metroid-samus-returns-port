@@ -4,7 +4,7 @@
 // directly. The guest it starts is tests/app/fake_guest.cpp, a host program that does what the
 // image's name says. One case per process: t_app <case> <scratch dir> <fake guest>. Prints
 // "PASS <case>" last, or "FAIL <case>: ..." and exits 1.
-//
+
 // The cases cover: the run itself and its start-up failures (normal, exit, session-fails/fault,
 // spawn-fails/fault, boundary-fails, quiet, quiet-stubborn, slow); the activity's end, pause,
 // resume and takeover (restart, activity-end, pause*, takeover*, stop-in-startup); the EGL
@@ -328,7 +328,7 @@ void put_file(const char* path, const char* text) {
   }
 }
 
-// check : the guest's audio wait mark as the app last set it (boundary.h Control's
+// The guest's audio wait mark as the app last set it (boundary.h Control's
 // audio_high_water, offset 0x2cc of the boundary file); 0 when it cannot be read.
 uint32_t high_water() {
   char path[1300];
@@ -1726,8 +1726,8 @@ int main(int argc, char** argv) {
     end_logs(newest, sizeof newest);
     snprintf(named, sizeof named, " The log: %s.", newest);
     check(why != nullptr && strstr(why, named) != nullptr, "ended() does not name the end log");
-// check : <files>/logs of a run with private saves is the app's private 0700
-// folder (private_dir.h), not the shared folder's 0770.
+// <files>/logs of a run with private saves is the app's private 0700 folder
+// (private_dir.h).
     char logs_dir[1300];
     snprintf(logs_dir, sizeof logs_dir, "%s/logs", g_files);
     struct stat lst;
@@ -2565,8 +2565,8 @@ int main(int argc, char** argv) {
               "(d)'s delay not in the 16.6-16.7 ms step");
     }
   } else if (strcmp(g_case, "egl-ext-order") == 0) {
-// check : the display clock's EGL extension calls in main's order (57b4775's
-// DisplayClock::open and surface): the entry points looked up as get_frame_timestamps'
+// The display clock's EGL extension calls in main's order (DisplayClock::open and
+// surface): the entry points looked up as get_frame_timestamps'
 // four, then eglPresentationTimeANDROID; per surface eglSurfaceAttrib(EGL_TIMESTAMPS_ANDROID)
 // first, then the supported queries - the display present time, the rendering complete
 // (--ei profile), the six compositor names in late_cause's order - and then the compositor's
@@ -2662,8 +2662,7 @@ int main(int argc, char** argv) {
     refused("the savestate extra (state)", [](Args& r) { r.state = "village"; });
     refused("the gyroscope request (gyro)", [](Args& r) { r.gyro = 1; });
   } else if (strcmp(g_case, "resume-unpaused") == 0) {
-// check : resume of a run that is not paused takes no windows (main's resume
-// returned before ANativeWindow_fromSurface): after the run's stop nothing is left.
+// Resume of a run that is not paused takes no windows: after the run's stop nothing is left.
     Args a;
     a.image = "slow";
     a.frames = 20;
@@ -2675,8 +2674,7 @@ int main(int argc, char** argv) {
     check_released("after the stop of a run resumed unpaused");
   } else if (strcmp(g_case, "present-queue-early") == 0 ||
              strcmp(g_case, "present-queue-late") == 0) {
-// check : the MEASURE line's queued counts are what the device's "later 0,
-// earlier 0" rests on; a display that does not keep the queued refresh must show in them.
+// The MEASURE line's queued counts show a display that does not keep the queued refresh; a display that does not keep the queued refresh must show in them.
     const bool early = strcmp(g_case, "present-queue-early") == 0;
     fake::frame_timestamps(1);
     fake::present_queue(early ? 2 : 3);
@@ -2717,7 +2715,7 @@ int main(int argc, char** argv) {
       }
     }
   } else if (strcmp(g_case, "measure-ontime") == 0) {
-// ( part 1, ontime.h): the queued display of present-queue-run, but every 20th
+// The queued display of present-queue-run, but every 20th
 // picture of a surface two refreshes late, and the game drawing nothing for 20 frames (a load
 // pause) in the window.
     fake::frame_timestamps(1);
@@ -2860,7 +2858,7 @@ int main(int argc, char** argv) {
                   shown - due >= double(by) * 16.6 && queries >= 1 &&
                   fabs(qwait - 0.1 * double(queries)) < 0.01 && present >= 0 && swap >= 0 &&
                   buffer >= 0;
-        if (n == 19 && pub < 0) ++before; // check : the guest's time, not the receive
+        if (n == 19 && pub < 0) ++before; // the guest's time, not the receive
 // each LATE line ends with when its refresh was chosen, the margin, the
 // refresh against its due one and the cause (ontime.h why_late), the margin the run's.
         {
@@ -2886,7 +2884,7 @@ int main(int argc, char** argv) {
       check(late >= 3, "fewer than 3 late pictures on a screen");
       check(lines == late, "not one LATE line per late picture");
       check(bad == 0, "a LATE line without its fields or with values off");
-// check : a publish 0.000 ms from the receive on every line is the receive's own
+// A publish 0.000 ms from the receive on every line is the receive's own
 // time (a frame is published before the app's wait for it returns, most by far more than 1 us).
       check(before >= 1, "no LATE line's publish before the app's receive");
     }
@@ -2945,7 +2943,7 @@ int main(int argc, char** argv) {
     check(fake::scissor_clears() > 0, "the counter drew nothing: no present time was collected");
     check(fake::log_lines("LATE") == 0, "a LATE line in a run without --ei profile");
   } else if (strcmp(g_case, "measure-partial") == 0) {
-// (the finding of ): a route that ends inside the measure window still
+// A route that ends inside the measure window still
 // prints the window's numbers, for the part measured.
     fake::frame_timestamps(1);
     fake::present_queue(1);
@@ -2989,7 +2987,7 @@ int main(int argc, char** argv) {
     check(windows >= 3, "not a WINDOW line for each second and the last part");
   } else if (strcmp(g_case, "present-queue-no-timing") == 0 ||
              strcmp(g_case, "present-queue-interval0") == 0) {
-// check : no compositor timing on the surfaces, or swap interval 0: nothing is
+// No compositor timing on the surfaces, or swap interval 0: nothing is
 // queued, and every frame is still read and shown.
     const bool interval0 = strcmp(g_case, "present-queue-interval0") == 0;
     fake::frame_timestamps(1);
@@ -3373,7 +3371,7 @@ int main(int argc, char** argv) {
     const char* end = fake::log_wait("END ", 8000);
     check(end != nullptr && strncmp(end, "END ok:", 7) == 0, "the run did not end ok");
   } else if (strncmp(g_case, "save-", 5) == 0 || strncmp(g_case, "shader-", 7) == 0) {
-// (blocker 94): the save and shader-cache directories are the app's own and 0700.
+// The save and shader-cache directories are the app's own and 0700.
     const bool save = g_case[0] == 's' && g_case[1] == 'a';
     const bool symlinked = strstr(g_case, "symlink") != nullptr;
     char d[1300], target[1300];
@@ -3435,7 +3433,7 @@ int main(int argc, char** argv) {
     check(guest_pid(0) == -1 || reaped(guest_pid(0)), "a guest is left");
     check(fake::streams_opened() == 1, "no stream was opened");
     check(fake::streams_open() == 0, "a stream is left open");
-// check : a start-up failure inside the run leaves its end log too
+// A start-up failure inside the run leaves its end log too
 // (written after the END line: waited for).
     fake::log_wait("end log: ", 5000);
     check_end_log("", "start-up: ", g_case);

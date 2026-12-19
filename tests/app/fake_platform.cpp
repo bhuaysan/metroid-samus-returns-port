@@ -51,7 +51,7 @@ struct ANativeWindow {
 struct Session {
   uint32_t frames = 0;
   uint32_t first = 0; // the frame a session from a state started at
-// session_leave_out_draws() was called; the draw stops this session has
+// Whether session_leave_out_draws() was called: the draw stops this session has
 // left out, the first line of each kind (fake::draw_stop_at's, the test hook's); the hook's
 // frame (0: none) and whether its draw has come.
   bool leave = false;
@@ -76,7 +76,7 @@ std::atomic<bool> g_gles_lacking{false}; // glcompat::prepare fails
 std::atomic<int> g_depth_check_ms{0};
 std::atomic<int> g_windows{0}, g_surfaces{0}, g_contexts{0}, g_sessions{0}, g_frames{0};
 std::atomic<bool> g_session_fails{false};
-// session_save() fails (fake::renderer_save_fails), and the files it wrote; the line
+// Whether session_save() fails (fake::renderer_save_fails), and the files it wrote; the line
 // session_line() gives after a failed save or open.
 std::atomic<bool> g_save_fails{false};
 std::atomic<int> g_renderer_saves{0};
@@ -99,7 +99,7 @@ std::atomic<int> g_surface_w{640}, g_surface_h{480};
 constexpr int kShownFrames = 4096;
 // Every how many frames the screens change (session_screen_changes), from the first.
 std::atomic<int> g_change_every{1};
-std::atomic<int> g_pause_from{0}, g_pause_len{0}; // (fake::screen_pause)
+std::atomic<int> g_pause_from{0}, g_pause_len{0}; // fake::screen_pause
 std::atomic<int> g_bottom_every{1}; // fake::bottom_change_every
 std::atomic<bool> g_shown[kShownFrames];
 // A display for EGL_ANDROID_get_frame_timestamps (fake::frame_timestamps): it refreshes
@@ -453,10 +453,10 @@ EGLBoolean eglMakeCurrent(EGLDisplay, EGLSurface draw, EGLSurface, EGLContext ct
 }
 const char* eglQueryString(EGLDisplay, EGLint name) {
   if (name != EGL_EXTENSIONS) return nullptr;
-  if (g_frame_timestamps.load() != 0 && g_present_queue.load() != 0) //
+  if (g_frame_timestamps.load() != 0 && g_present_queue.load() != 0)
     return "EGL_KHR_fence_sync EGL_KHR_surfaceless_context EGL_ANDROID_get_frame_timestamps "
            "EGL_ANDROID_presentation_time";
-  if (g_frame_timestamps.load() != 0) //
+  if (g_frame_timestamps.load() != 0)
     return "EGL_KHR_fence_sync EGL_KHR_surfaceless_context EGL_ANDROID_get_frame_timestamps";
   return g_no_surfaceless.load() ? "EGL_KHR_fence_sync" : "EGL_KHR_fence_sync EGL_KHR_surfaceless_context";
 }
@@ -500,7 +500,7 @@ EGLBoolean eglSwapBuffers(EGLDisplay, EGLSurface s) {
       v = ((times.requested + kRefresh - 1) / kRefresh) * kRefresh;
     times.composed.push_back(v - kLatency); // latched and composed then
     if (mode == 3) v += kRefresh;
-    if (mode == 5 && (shown.size() + 1) % 20 == 0) v += 2 * kRefresh; //
+    if (mode == 5 && (shown.size() + 1) % 20 == 0) v += 2 * kRefresh;
     if (times.requested != 0 && mode == 6) { // early, late, early
       const int k = ++times.given % 10;
       if (k == 9 || k == 1) v -= kRefresh;
@@ -558,12 +558,12 @@ EGLBoolean fake_frame_timestamps(EGLDisplay, EGLSurface s, uint64_t id, EGLint n
   const FakeTimes& t = g_times[s];
   if (!t.on || id == 0 || id > t.shown.size()) return EGL_FALSE;
   for (EGLint i = 0; i < n; ++i) {
-    if (names[i] != 0x343A) ++g_names_asked; //
-    if (names[i] == 0x3435 && g_render_done.load() >= 0) { //
+    if (names[i] != 0x343A) ++g_names_asked;
+    if (names[i] == 0x3435 && g_render_done.load() >= 0) {
       values[i] = t.done[id - 1] <= mono_ns() ? t.done[id - 1] : -2;
       continue;
     }
-    if (names[i] >= 0x3436 && names[i] <= 0x3439 && g_compositor.load() != 0) { //
+    if (names[i] >= 0x3436 && names[i] <= 0x3439 && g_compositor.load() != 0) {
       const int mode = g_compositor.load();
       int64_t v = t.composed[id - 1];
       if (names[i] == 0x3439)
@@ -581,7 +581,7 @@ EGLBoolean fake_timestamp_supported(EGLDisplay, EGLSurface s, EGLint name) {
     std::lock_guard<std::mutex> l(g_egl_mu);
     ext_call('S', s, &name, 1);
   }
-  if (name != 0x343A) ++g_names_asked; //
+  if (name != 0x343A) ++g_names_asked;
   return name == 0x343A || (name == 0x3435 && g_render_done.load() >= 0) ||
                  (name >= 0x3436 && name <= 0x3439 && g_compositor.load() != 0)
              ? EGL_TRUE
@@ -638,7 +638,7 @@ __eglMustCastToProperFunctionPointerType eglGetProcAddress(const char* name) {
     std::lock_guard<std::mutex> l(g_egl_mu);
     g_ext_calls.push_back(std::string("P ") + name);
   }
-  if (g_frame_timestamps.load() != 0) { //
+  if (g_frame_timestamps.load() != 0) {
     if (strcmp(name, "eglGetNextFrameIdANDROID") == 0) return reinterpret_cast<F>(fake_next_frame_id);
     if (strcmp(name, "eglGetFrameTimestampsANDROID") == 0)
       return reinterpret_cast<F>(fake_frame_timestamps);
@@ -1020,7 +1020,7 @@ namespace profile {
 bool on = false, finish = false;
 uint64_t ns[kStages];
 uint64_t count[kStages];
-uint64_t query_ns = 0, query_count = 0; //
+uint64_t query_ns = 0, query_count = 0;
 void reset() {
   for (uint64_t& v : ns) v = 0;
   for (uint64_t& v : count) v = 0;
