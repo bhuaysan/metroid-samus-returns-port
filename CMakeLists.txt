@@ -113,6 +113,14 @@ target_link_libraries(app_t_touch PRIVATE m)
 set_target_properties(app_t_touch PROPERTIES OUTPUT_NAME t_touch
                       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
 
+# The first start's link pool and stamp without the run (app/jni/shader_prep.h).
+add_executable(app_t_shader_prep tests/app/t_shader_prep.cpp)
+target_include_directories(app_t_shader_prep PRIVATE app/jni)
+target_compile_options(app_t_shader_prep PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+target_link_libraries(app_t_shader_prep PRIVATE pthread)
+set_target_properties(app_t_shader_prep PROPERTIES OUTPUT_NAME t_shader_prep
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+
 # The app's blit on the host's GLES 3.2 (app/jni/blit.h): placement, shaders and pixels.
 add_executable(app_g_blit tests/app/g_blit.cpp)
 target_include_directories(app_g_blit PRIVATE app/jni)
