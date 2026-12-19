@@ -9,8 +9,10 @@ A proposal is a Markdown file: "# <title>", then the sections "## Source", "## W
 names a ticket, "Blocked by proposal 1" an earlier proposal.
 
 Prints one JSON object per accepted proposal: {"file", "title", "body", "blockers", "proposals",
-"guarded"}. `guarded`: it asks for a change only the maintainer may make. Each refusal is one line
-on stderr: "plan: STOP <file>: <why>".
+"guarded"}. `guarded`: it asks for a change only the maintainer may make: "What comes" names a
+guarded path that "What stays out" does not name too. #163 and #164 named AGENTS.md and
+ALLOWED-HOSTS in "What comes" only to cite them, and kept both out. Each refusal is one line on
+stderr: "plan: STOP <file>: <why>".
 """
 import json
 import os
@@ -32,6 +34,17 @@ def sections(body):
     """The text under each second-level heading."""
     parts = re.split(r"^## +(.+?) *$", body, flags=re.M)
     return dict(zip(parts[1::2], parts[2::2]))
+
+
+def named(text):
+    """The guarded paths a text names, each to its end: tools/loop/run.sh, not tools/loop/."""
+    return {(m.group(0) + re.match(r"[\w./-]*", text[m.end():]).group(0)).rstrip(".")
+            for m in GUARDED.finditer(text)}
+
+
+def guarded(found):
+    """Whether "What comes" names a guarded path that "What stays out" does not name as well."""
+    return bool(named(found["What comes"]) - named(found.get("What stays out", "")))
 
 
 def check(text, known, taken, earlier):
@@ -60,7 +73,7 @@ def check(text, known, taken, earlier):
         if n not in earlier:
             return f"it is blocked by proposal {n}, which was not accepted before it"
     return {"title": title, "body": body, "blockers": blockers, "proposals": proposals,
-            "guarded": bool(GUARDED.search(found["What comes"]))}
+            "guarded": guarded(found)}
 
 
 def main():

@@ -34,6 +34,10 @@
 #   REVIEW_RETRIES=1          reviewers that may start again on the same commits after one ran out
 #                             of time without a verdict
 #   CHECK_TIMEOUT=1800        seconds the driver's own preflight may take
+#   LOAD_LIMIT=$(nproc)       the load from which the driver waits before its preflight, and runs a red
+#                             one again once the load is below it; timing tests fail under load
+#   QUIET_WAIT=1800           seconds the driver waits at most for that
+#   LOADAVG=/proc/loadavg     where the load is read (the tests use a file)
 #   PROVIDER=ds               the model API: ds DeepSeek's own, oc OpenCode Go (sandbox.sh)
 #   MODEL=                    another model of that provider; empty: the provider's own
 #   PI_ARGS=                  more options for Pi, for example --thinking high
@@ -57,6 +61,9 @@ STALL_LIMIT=${STALL_LIMIT:-10}
 MAP_TICKET=${MAP_TICKET:-28}
 SESSION_TIMEOUT=${SESSION_TIMEOUT:-3600}
 CHECK_TIMEOUT=${CHECK_TIMEOUT:-1800}
+LOAD_LIMIT=${LOAD_LIMIT:-$(nproc)}
+QUIET_WAIT=${QUIET_WAIT:-1800}
+LOADAVG=${LOADAVG:-/proc/loadavg}
 MILESTONE=${MILESTONE:-}
 MERGE=${MERGE:-${MILESTONE:+1}}
 MERGE=${MERGE:-0}
@@ -320,6 +327,19 @@ hand_on() {
   rm -f "$left.to" "$left.comment"
 }
 
+# busy: whether the load of the last minute is LOAD_LIMIT or more. Other programs on this machine
+# make timing tests fail: on 2026-12-19 another session held it at 30 to 76 on 16 cores, and the
+# app area's measure-compositor, measure-gpu-done and present-queue-run failed, at no fault of the
+# commits.
+busy() { [ "$(cut -d ' ' -f 1 "$LOADAVG" | cut -d . -f 1)" -ge "$LOAD_LIMIT" ]; }
+
+# quiet: wait until the machine is not busy, QUIET_WAIT seconds at most.
+quiet() {
+  waited=0
+  while busy && [ "$waited" -lt "$QUIET_WAIT" ]; do sleep 30; waited=$((waited + 30)); done
+  [ "$waited" -eq 0 ] || say "waited $waited s for a load below $LOAD_LIMIT (now $(cut -d ' ' -f 1 "$LOADAVG"))"
+}
+
 # accept: take over the commits the last session left in $tree, if they may become public and are
 # green. Then $tested points at them, and title and text of the pull request are the session's.
 # Otherwise it returns 1, `why` says what is wrong and `label` whose turn it is; `red` is yes when
@@ -349,9 +369,20 @@ accept() {
   fi
 
   new_tree "check-$sessions" "$new"
+  quiet
   check_status=0
   with_sources "$CHECK_TIMEOUT" "$tree" -- sh tools/preflight.sh >"$here/preflight.log" 2>&1 ||
     check_status=$?
+  # Red while the machine was busy: once more when it is not, before a session repairs what may be
+  # no fault. The first log stays beside the second.
+  if { [ "$check_status" -ne 0 ] || [ "$(tail -n 1 "$here/preflight.log")" != "PREFLIGHT: PASS" ]; } && busy; then
+    say "the preflight is not green under a load of $(cut -d ' ' -f 1 "$LOADAVG"); once more when it is below $LOAD_LIMIT"
+    mv "$here/preflight.log" "$here/preflight-busy.log"
+    quiet
+    check_status=0
+    with_sources "$CHECK_TIMEOUT" "$tree" -- sh tools/preflight.sh >"$here/preflight.log" 2>&1 ||
+      check_status=$?
+  fi
   # The whole line: "PREFLIGHT: PASS (skipped: ...)" is not green.
   if [ "$check_status" -ne 0 ] || [ "$(tail -n 1 "$here/preflight.log")" != "PREFLIGHT: PASS" ]; then
     why="The session reported a pull request, but \`sh tools/preflight.sh\` is not green on a fresh clone of its commits (exit $check_status). Nothing of it was pushed."
@@ -549,9 +580,13 @@ publish() {
   gh pr comment "$pr" --body-file "$run/review-comment.md" >/dev/null || die "gh pr comment failed"
   case "$note" in "The driver merges"*) ;; *) return 0 ;; esac
 
+  # The squash commit's message is the pull request's title and text, which passed the check of
+  # what becomes public and the review; the branch's own messages do not reach the target branch.
+  # A fault only in one of them cost #168 a repair.
   # GitHub may still be working out whether a new pull request can be merged.
   try=1
-  until gh pr merge "$pr" --squash --match-head-commit "$sha" >>"$run/merge.log" 2>&1; do
+  until gh pr merge "$pr" --squash --match-head-commit "$sha" --subject "$(cat "$run/pr-title.txt") (#$pr)" \
+      --body-file "$run/pr-text.md" >>"$run/merge.log" 2>&1; do
     if [ "$try" -ge 4 ]; then
       label=needs-human
       echo "The merge failed; the maintainer merges." >"$run/merge-comment.md"
