@@ -517,13 +517,15 @@ bool u32_at(View& v, uint64_t off, uint32_t* out) {
   return true;
 }
 
-// ASSUMPTION: a ZAR archive holds its cmb models as this parser reads them: the header's u16 at
-// +0x8 is the number of types, the u32 at +0xC, +0x10 and +0x14 the offsets of the type table,
-// the file table and the data-offset table; a type is 16 bytes, +0x0 its file count, +0x4 the
-// offset of its u32 index list, +0x8 the offset of its name (only a type named "cmb" is read);
-// model k is at start + data[index[k]]; file table entry i (8 bytes) holds at +0x4 the offset
-// of file i's name. No saved page or site in this game confirms this; flips if a cmb's name in
-// the table does not end in ".cmb" or a model parses otherwise. False, with `why`, where the
+// The ZAR archive layout is from the saved page https://problemkaputt.de/gbatek.htm ("3DS Files
+// - Archive ZAR", listed in docs/reference/SOURCES.md): the header's u16 at +0x8 is the number
+// of filetype entries, the u32 at +0xC, +0x10 and +0x14 the offsets of the filetype, file
+// size/name and file offset sections; a filetype entry is 16 bytes, +0x0 its file count, +0x4
+// the offset of its u32 file-index list and +0x8 the offset of its NUL-terminated type name
+// (this parser reads only the type named "cmb"); the 8-byte file size/name entry i holds at
+// +0x4 the offset of file i's NUL-terminated name, and the u32 file offset entry i is the
+// offset of file i's data. ASSUMPTION: bytes above 0x7F in a name are latin-1 (the page names
+// ASCII names); flips if a name has bytes that are not latin-1. False, with `why`, where the
 // parse fails: the whole archive is one UNDECODED row.
 bool zar_models(Walk& w, Why* why) {
   View& v = w.view;
