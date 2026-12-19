@@ -751,8 +751,6 @@ public final class Main extends Activity {
     private View makeImportView() {
         importView = new LinearLayout(this);
         importView.setOrientation(LinearLayout.VERTICAL);
-        // The stone (about 4 MB decoded) is set in importScreen, the first time the screen shows:
-        // a start with its game never decodes it.
         importView.setClickable(true);
         // Clickable makes a view focusable on API 26+ (FOCUSABLE_AUTO): the d-pad then moved the
         // focus onto the background instead of the buttons (RG DS, 2026-12-05).
