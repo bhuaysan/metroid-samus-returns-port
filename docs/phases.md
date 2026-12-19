@@ -22,7 +22,7 @@ and is worked before it.
 | 2 | 2, Phase 2: Renderer on the host | tickets | on `main` |
 | 3 | 3, Phase 3: Services | 1800 frames on the host without a stop | on `main` |
 | 4 | 4, Phase 4: Boundary and savestates | tickets | on `main`, in part |
-| 5 | 6, Phase 4b: Savestates and the rest of the boundary | tickets | in work |
+| 5 | 6, Phase 4b: Savestates and the rest of the boundary | tickets | on `main` |
 | 6 | 5, Phase 5: App on the devices | not set | waits |
 
 ## Phase 1: Kernel
@@ -72,6 +72,11 @@ events, the guest side of the audio ring), the kept svc-line ring and the
 fatal-signal writer in `svc.cpp`, the savestate core (row 27), and savestates
 of services and frame records (row 28). The game makes no service calls after
 its start, so these are tested with test programs.
+
+- Tickets: #129 to #131, #137 to #139, #143 to #145.
+- On `main` through #151 (merge commit `ec07f4f`).
+- The milestone also brought rows 18 (`y2r:u`, #139) and 24 (the DSP mixer and
+  voices, #137) of the import map.
 
 ## Phase 5: App on the devices
 
