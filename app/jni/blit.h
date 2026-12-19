@@ -69,11 +69,13 @@ constexpr const char* kVertex =
 // nearest texel is (size.x - 1 - floor(uv.y * size.x), floor(uv.x * size.y)) wherever those
 // products are not whole numbers. One read and no arithmetic per panel pixel, where computing
 // that texel and fetching it with texelFetch gave the same picture.
-// ASSUMPTION: the sampler's own arithmetic is exact to well under the smallest distance of a
-// panel pixel's centre from a texel's edge in the layouts we ship (1/64 of a texel: 800 pixels on
-// 1024; 1/2 at 1:1); flips if tests/app/g_blit.cpp or a capture of a panel shows a neighbour.
-// A pixel centre exactly on a texel's edge (an image reduced by a whole factor without `reduce`
-// 1) reads either neighbour, as it did by floor() of a rounded product.
+// ASSUMPTION: the sampler's own arithmetic is exact to well under the smallest non-zero distance
+// of a panel pixel's centre from a texel's edge in the layouts we ship (1/307 of a texel: the 480
+// rows of the 800x480 top on its 614-pixel place on the RG DS Plus's 1024x768, where place()
+// rounds 480 * 1024 / 800 = 614.4 down; 1/64 along x there, 1/2 at 1:1); flips if
+// tests/app/g_blit.cpp or a capture of a panel shows a neighbour. A pixel centre exactly on a
+// texel's edge (two rows of that top's place, or the native 640x384 filling 640x480 along y)
+// reads either neighbour, as it did by floor() of a rounded product.
 //
 // `reduce` 1 (the 2x top's 800x480 on its 640x384 place): the image is larger than its place
 // (`place`, the viewport's w x h). Each place pixel (ox, oy) covers the image area

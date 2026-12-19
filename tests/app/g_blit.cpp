@@ -1,9 +1,9 @@
 // The app's blit on the host's GLES 3.2 (app/jni/blit.h, the text app.cpp's present() compiles):
-// blit::place on the RG DS's 640x480 surfaces and on others, and each destination pixel of the
-// drawn image against the source pixel it must show, at 1.6x (the top screen, 400x240 -> 640x384)
-// and 2.0x (the bottom, 320x240 -> 640x480), on an image of random pixels, so that any pixel
-// taken from the wrong place shows. The rule tested is the sharp (nearest) upscale: destination
-// pixel (dx, dy) of a w x h placement shows image pixel
+// blit::place on the RG DS's 640x480 surfaces, the RG DS Plus's 1024x768 and on others, and each
+// destination pixel of the drawn image against the source pixel it must show, at 1.6x (the top
+// screen, 400x240 -> 640x384), 2.0x (the bottom, 320x240 -> 640x480) and 800x480 on 1024x768, on
+// an image of random pixels, so that any pixel taken from the wrong place shows. The rule tested
+// is the sharp (nearest) upscale: destination pixel (dx, dy) of a w x h placement shows image pixel
 // (floor((dx + 0.5) * rows / w), floor((dy + 0.5) * 240 / h)), exactly; at 2.0x that is exact
 // pixel doubling, pixel (dx / 2, dy / 2), checked as such too.
 // Outside the placement nothing is drawn. The texture is laid out as session_screen_texture's
@@ -76,10 +76,10 @@ void write_png(const char* name, int rows, int w, int h, const uint8_t* top_firs
 }
 
 // Draws an image of `rows` x `cols` random pixels (a screen: rows x 240 at 1x; at native
-// resolution the panel's 640x384 or 640x480) at blit::place on a 640x480 colour
+// resolution the panel's 640x384 or 640x480) at blit::place on a surface_w x surface_h colour
 // buffer, reads it back and compares every pixel. Returns the pixels that differ.
-int run(int rows, int cols = 240, bool fill = false, bool smooth = false) {
-  constexpr int kW = 640, kH = 480;
+int run(int rows, int cols = 240, bool fill = false, bool smooth = false,
+        int surface_w = 640, int surface_h = 480) {
   std::vector<uint8_t> img(size_t(rows) * cols * 4);  // image pixel (x, y) at (y * rows + x) * 4
   for (uint8_t& b : img) b = rnd();
   for (int i = 3; i < int(img.size()); i += 4) img[size_t(i)] = 255;
@@ -99,7 +99,7 @@ int run(int rows, int cols = 240, bool fill = false, bool smooth = false) {
   GLuint rb, fb;
   glGenRenderbuffers(1, &rb);
   glBindRenderbuffer(GL_RENDERBUFFER, rb);
-  glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, kW, kH);
+  glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, surface_w, surface_h);
   glGenFramebuffers(1, &fb);
   glBindFramebuffer(GL_FRAMEBUFFER, fb);
   glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, rb);
@@ -117,13 +117,14 @@ int run(int rows, int cols = 240, bool fill = false, bool smooth = false) {
   glUniform2i(glGetUniformLocation(program, "size"), cols, rows);  // the texture's (app.cpp)
   GLuint vao;
   glGenVertexArrays(1, &vao);
-  const blit::Place p = fill ? blit::fill(kW, kH) : blit::place(kW, kH, rows, cols);
+  const blit::Place p =
+      fill ? blit::fill(surface_w, surface_h) : blit::place(surface_w, surface_h, rows, cols);
   // As app.cpp's present(): reduced when larger than the place.
   const int mode = blit::filter(p, rows, cols, true, smooth);
   const bool reduce = mode != 0;  // either area filter: the check below is the same mean
   glUniform2i(glGetUniformLocation(program, "place"), p.w, p.h);
   glUniform1i(glGetUniformLocation(program, "reduce"), mode);
-  glViewport(0, 0, kW, kH);
+  glViewport(0, 0, surface_w, surface_h);
   glClearColor(1, 0, 1, 1);  // a colour no blit pixel has (alpha 255, the image's random)
   glClear(GL_COLOR_BUFFER_BIT);
   glActiveTexture(GL_TEXTURE0);
@@ -143,22 +144,23 @@ int run(int rows, int cols = 240, bool fill = false, bool smooth = false) {
   glViewport(p.x, p.y, p.w, p.h);
   glBindVertexArray(vao);
   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-  std::vector<uint8_t> got(size_t(kW) * kH * 4);  // rows bottom first (GL)
-  glReadPixels(0, 0, kW, kH, GL_RGBA, GL_UNSIGNED_BYTE, got.data());
+  std::vector<uint8_t> got(size_t(surface_w) * surface_h * 4);  // rows bottom first (GL)
+  glReadPixels(0, 0, surface_w, surface_h, GL_RGBA, GL_UNSIGNED_BYTE, got.data());
   check(glGetError() == GL_NO_ERROR, "GL failed");
 
   if (g_out != nullptr && cols == 240 && !fill && !smooth) {  // the default layout's pictures only
     std::vector<uint8_t> flip(got.size());
-    for (int y = 0; y < kH; ++y)
-      memcpy(&flip[size_t(y) * kW * 4], &got[size_t(kH - 1 - y) * kW * 4], size_t(kW) * 4);
-    write_png("sharp", rows, kW, kH, flip.data());
+    for (int y = 0; y < surface_h; ++y)
+      memcpy(&flip[size_t(y) * surface_w * 4],
+             &got[size_t(surface_h - 1 - y) * surface_w * 4], size_t(surface_w) * 4);
+    write_png("sharp", rows, surface_w, surface_h, flip.data());
     write_png("host", rows, rows, 240, img.data());
   }
-  const int top = kH - p.y - p.h;  // the image's first row, counted from the top
+  const int top = surface_h - p.y - p.h;  // the image's first row, counted from the top
   int bad = 0;
-  for (int dy = 0; dy < kH; ++dy) {
-    for (int dx = 0; dx < kW; ++dx) {
-      const uint8_t* g = &got[(size_t(kH - 1 - dy) * kW + size_t(dx)) * 4];
+  for (int dy = 0; dy < surface_h; ++dy) {
+    for (int dx = 0; dx < surface_w; ++dx) {
+      const uint8_t* g = &got[(size_t(surface_h - 1 - dy) * surface_w + size_t(dx)) * 4];
       uint8_t want[3] = {255, 0, 255}, alt[3] = {255, 0, 255};
       if (reduce && dx >= p.x && dx < p.x + p.w && dy >= top && dy < top + p.h) {
         // The box filter (blit.h): place pixel (ox, oy) covers image [ox, ox + 1) rx by
@@ -191,10 +193,11 @@ int run(int rows, int cols = 240, bool fill = false, bool smooth = false) {
         const int ny = (2 * (dy - top) + 1) * cols / (2 * p.h);
         memcpy(want, &img[(size_t(ny) * rows + size_t(nx)) * 4], 3);
         memcpy(alt, want, 3);
-        // A fill whose factor is not a whole number or 1.6 (the native 640x384 at y 1.25) puts some
-        // surface pixels' centres exactly on an edge between two image rows; GL may take either
-        // (its interpolation rounds), so there the row before is accepted too.
-        if (fill && (2 * (dy - top) + 1) * cols % (2 * p.h) == 0 && ny > 0)
+        // Some placements put surface pixels' centres exactly on an edge between two image rows
+        // (the native 640x384 filling 640x480 along y; the 800x480 top on 1024x768 at 480/614);
+        // GL may take either neighbour (its interpolation rounds), so the row before is accepted
+        // too.
+        if ((2 * (dy - top) + 1) * cols % (2 * p.h) == 0 && ny > 0)
           memcpy(alt, &img[(size_t(ny - 1) * rows + size_t(nx)) * 4], 3);
         if (rows == p.w && cols == p.h && (nx != dx - p.x || ny != dy - top)) {
           check(false, "1:1: the rule is not the image's own pixel");
@@ -244,6 +247,10 @@ int main(int argc, char** argv) {
   check(same_place(blit::place(640, 480, 640, 480), 0, 0, 640, 480), "native bottom is not 1:1");
   check(same_place(blit::place(640, 480, 400, 240), 0, 48, 640, 384), "the height's default is not 240");
   check(same_place(blit::place(640, 480, 400, 0), 0, 0, 0, 0), "an image of height 0 gets a place");
+  check(same_place(blit::place(1024, 768, 800, 480), 0, 77, 1024, 614),
+        "the 800x480 top on 1024x768 is not 1024x614 at y 77");
+  check(same_place(blit::place(1024, 768, 640, 480), 0, 0, 1024, 768),
+        "the 640x480 bottom on 1024x768 is not the whole panel");
   check(same_place(blit::fill(640, 480), 0, 0, 640, 480), "fill on 640x480 is not the whole surface");
   check(same_place(blit::fill(800, 600), 0, 0, 800, 600), "fill on 800x600 is not the whole surface");
   check(same_place(blit::fill(0, 480), 0, 0, 0, 0), "fill on a surface of width 0 gets a place");
@@ -261,6 +268,18 @@ int main(int argc, char** argv) {
     } else {
       printf("ok sharp %dx240 at %s: every pixel of 640x480%s\n", w, w == 400 ? "1.6x" : "2.0x",
              w == 320 ? " (pixel doubling)" : "");
+    }
+  }
+  // The RG DS Plus's 1024x768 panel: the 800x480 top at 1024x614 (blit::place rounds 614.4 down).
+  // Its 480 rows put two centres exactly on an edge and the closest other centre 1/307 of a
+  // texel from one.
+  {
+    const int bad = run(800, 480, false, false, 1024, 768);
+    if (bad != 0) {
+      printf("FAIL sharp 800x480 on 1024x768 at 1024x614: %d pixels wrong\n", bad);
+      ++failures;
+    } else {
+      printf("ok sharp 800x480 on 1024x768 at 1024x614: every pixel of 1024x768\n");
     }
   }
   // The screens rendered at the panels' size, drawn 1:1, every pixel its own.
