@@ -715,10 +715,10 @@ S
 { echo 'cp "$IN/milestone.md" "$FAKE_LOG/in-milestone"'
   echo 'if grep -q "^Goal: tickets" "$IN/milestone.md"; then echo "Nothing is left." >"$OUT/none.md"; exit 0; fi'
   proposal 1 "Add the missing kernel call" ""; } >"$MS/plan"
-# mile <case> [milestone] <VAR=value...>: one call of start.sh.
+# mile <case> [milestone and options] <VAR=value...>: one call of start.sh.
 mile() {
   M=$MS/log/$1 which=""; shift
-  case "${1:-}" in [0-9]*) which=$1; shift ;; esac
+  case "${1:-}" in [0-9]*|-*) which=$1; shift ;; esac
   mkdir -p "$M"; : >"$M/reviews"; : >"$MS/gh/log"
   (cd "$MS/repo" && env PATH="$MS/bin:$PATH" FAKE_GH="$MS/gh" FAKE_LOG="$M" SANDBOX="$LP/stub/sandbox.sh" IMPORT="$LP/import" \
     OKARINA= SKILLS="$LP/skills" RETRY_WAITS= NET_WAITS= MERGE_WAIT=0 NO_INHIBIT=1 FAKE_SESSION="$MS/work" FAKE_PLAN="$MS/plan" \
@@ -748,7 +748,8 @@ check "one pull request to main is open and names the tickets and the goal" \
 R1=$(report_of 1)
 check "the report says in German what is done, what it cost and what to do" \
   sh -c 'grep -q "Kernel calls: fertig" "$1" && grep -q "3 erledigt, 0 offen" "$1" && grep -q "mergen" "$1" && grep -q "^| #18 Threads" "$1" &&
-    grep -q "zuletzt mit: .guest: STOP GetServiceHandle" "$1" && grep -q "Kosten: 0.0[0-9] USD" "$1" && grep -q "Vorschlag eins" "$1"' _ "$R1"
+    grep -q "zuletzt mit: .guest: STOP GetServiceHandle" "$1" && grep -q "Kosten: 0.0[0-9] USD" "$1" && grep -q "Vorschlag eins" "$1" &&
+    grep -q "^- Modell: .ds.$" "$1"' _ "$R1"
 check "the last session got the report, the reviews and the events" \
   sh -c 'grep -q "report.md" "$1" && grep -q "review.md" "$1" && grep -q "1-work.events.jsonl.gz" "$1"' _ "$MS/log/first/in-retro"
 check "the report is not published" sh -c '! grep -rq "erledigt" "$1"' _ "$MS/gh/state.json"
@@ -757,7 +758,8 @@ expect 0 "a second start waits for the merge" mile second
 check "and starts nothing" sh -c 'case "$1" in *"waits for your merge"*) [ ! -e "$2/sandbox" ] ;; *) exit 1 ;; esac' _ "$LAST_OUT" "$MS/log/second"
 FAKE_GH=$MS/gh "$MS/bin/gh" pr merge "$(jq '.prs[] | select(.base == "main") | .number' "$MS/gh/state.json")" --merge x
 
-expect 0 "after the merge the next milestone starts" mile third FAKE_VERDICTS="human pass pass"
+expect 0 "after the merge the next milestone starts, with the model through OpenCode Go" mile third "--provider oc" FAKE_VERDICTS="human pass pass"
+check "its report names the provider" grep -q "^- Modell: .oc.$" "$(report_of 2)"
 check "the merged one is closed on the way" state '.milestones[0].state == "closed"'
 check "a goal that is the tickets needs no run of the game, and nothing is planned" \
   sh -c '[ ! -e "$1/plays" ] && [ ! -e "$1/plans" ]' _ "$MS/log/third"
@@ -783,6 +785,8 @@ expect 1 "a milestone without a goal does not start" mile nogoal 3
 check "and says what is missing" sh -c 'case "$1" in *"has no line '"'Goal: ...'"'"*) ;; *) exit 1 ;; esac' _ "$LAST_OUT"
 expect 1 "nor one that does not exist" mile none 9
 expect 2 "start.sh refuses an argument that is no number" mile word 7x
+expect 2 "and a provider it does not know" mile provider "--provider xx"
+expect 2 "and --provider without a provider" mile noprovider --provider
 
 # A goal that is a number of frames.
 jq '.milestones |= map(if .number == 3 then .description = "Goal: the run ends with /^guest: END after 1800 frames$/" else . end)
@@ -1035,7 +1039,7 @@ expect 0 "publish-check passes a removed line, which is public already" publish_
 
 # (3) The sandbox itself, for real. The model API is a small server here.
 SB=$FIX/sandbox; rm -rf "$SB"; mkdir -p "$SB/tree" "$SB/out" "$SB/pi" "$SB/ro"; echo fact >"$SB/ro/fact"
-echo '{"deepseek":{"type":"api_key","key":"test-key-0001"}}' >"$SB/pi/auth.json"
+echo '{"deepseek":{"type":"api_key","key":"test-key-0001"},"opencode-go":{"type":"api_key","key":"test-key-0002"}}' >"$SB/pi/auth.json"
 echo '{"defaultProvider":"deepseek","defaultModel":"m","packages":["npm:x"]}' >"$SB/pi/settings.json"
 box() { PI_HOME="$SB/pi" sh tools/loop/sandbox.sh "$@"; }
 expect 5 "the sandbox returns the command's exit code" box "$SB/tree" -- sh -c 'exit 5'
@@ -1075,12 +1079,28 @@ expect 0 "a session reaches the model API and nothing that is not listed" \
     ! curl -sSf -d x http://127.0.0.1:3128/model/other 2>/dev/null || exit 12
     ! curl -sS https://github.com 2>/dev/null || exit 13
     ! grep -rq "test-key-0001" "$HOME/.pi" /proc/self/environ || exit 14
-    ! grep -q "packages" "$HOME/.pi/agent/settings.json" || exit 15'
-kill "$api" 2>/dev/null || true
+    ! grep -q "packages" "$HOME/.pi/agent/settings.json" || exit 15
+    jq -e ".defaultProvider == \"deepseek\" and .defaultModel == \"deepseek-flash\"" "$HOME/.pi/agent/settings.json" >/dev/null || exit 16
+    jq -e ".providers.deepseek.baseUrl == \"http://127.0.0.1:3128/model\"" "$HOME/.pi/agent/models.json" >/dev/null || exit 17'
 check "the proxy adds the key outside the sandbox" \
   sh -c '[ "$(cat "$1")" = "/chat/completions Bearer test-key-0001 question" ]' _ "$SB/port.log"
 check "the proxy names the refused host" \
   sh -c 'case "$1" in *"netproxy: STOP host not allowed: '"'github.com:443'"'"*) ;; *) exit 1 ;; esac' _ "$LAST_OUT"
+expect 0 "with PROVIDER=oc a session uses OpenCode Go, its model and its key" \
+  env PROVIDER=oc MODEL_UPSTREAM="http://127.0.0.1:$(cat "$SB/port")/inference/go/openai/v1" PI_HOME="$SB/pi" \
+  sh tools/loop/sandbox.sh --net "$SB/tree" -- sh -c '
+    [ "$(curl -sS -d question2 http://127.0.0.1:3128/model/chat/completions)" = "streamed answer" ] || exit 11
+    ! grep -rq "test-key-0002" "$HOME/.pi" /proc/self/environ || exit 14
+    jq -e ".defaultProvider == \"opencode-go\" and .defaultModel == \"deepseek-v4.1-flash\"" "$HOME/.pi/agent/settings.json" >/dev/null || exit 16
+    jq -e ".providers | keys == [\"opencode-go\"] and .[\"opencode-go\"].baseUrl == \"http://127.0.0.1:3128/model\"" "$HOME/.pi/agent/models.json" >/dev/null || exit 17'
+check "and the proxy sends it to OpenCode Go's path with OpenCode Go's key" \
+  sh -c '[ "$(cat "$1")" = "/inference/go/openai/v1/chat/completions Bearer test-key-0002 question2" ]' _ "$SB/port.log"
+expect 0 "MODEL names another model of the provider" \
+  env PROVIDER=oc MODEL=glm-5.3 MODEL_UPSTREAM="http://127.0.0.1:$(cat "$SB/port")" PI_HOME="$SB/pi" \
+  sh tools/loop/sandbox.sh --net "$SB/tree" -- jq -e '.defaultModel == "glm-5.3"' "$HOME/.pi/agent/settings.json"
+kill "$api" 2>/dev/null || true
+expect 2 "the sandbox refuses a provider it does not know" env PROVIDER=xx PI_HOME="$SB/pi" sh tools/loop/sandbox.sh "$SB/tree" -- true
+check "and names it" sh -c 'case "$1" in *"sandbox: STOP unknown provider: xx"*) ;; *) exit 1 ;; esac' _ "$LAST_OUT"
 check "a tunnel needs a listed host and port 443" python3 - <<'PY'
 import sys
 sys.dont_write_bytecode = True

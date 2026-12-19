@@ -304,5 +304,5 @@ report() {
   mkdir -p "$RUNS/reports"
   report="$RUNS/reports/$started-milestone-$mile.md"
   python3 -I "$TEXTS/report.py" --runs "$RUNS" --milestone "$mile" --title "$mile_title" --base "$BASE" \
-    --goal "$goal" --ended "$ended" --pr "${mile_pr:-}" --retro "${run:-}/retro.md" --left "${run:-}/left.md" --conflicts "$(conflict_list)" >"$report.new" && mv "$report.new" "$report"
+    --goal "$goal" --model "$PROVIDER${MODEL:+ $MODEL}" --ended "$ended" --pr "${mile_pr:-}" --retro "${run:-}/retro.md" --left "${run:-}/left.md" --conflicts "$(conflict_list)" >"$report.new" && mv "$report.new" "$report"
 }

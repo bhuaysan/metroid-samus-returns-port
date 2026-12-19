@@ -32,6 +32,8 @@
 #   SESSION_TIMEOUT=3600      seconds one working session may take
 #   REVIEW_TIMEOUT=1800       seconds one review may take
 #   CHECK_TIMEOUT=1800        seconds the driver's own preflight may take
+#   PROVIDER=ds               the model API: ds DeepSeek's own, oc OpenCode Go (sandbox.sh)
+#   MODEL=                    another model of that provider; empty: the provider's own
 #   PI_ARGS=                  more options for Pi, for example --thinking high
 #   REVIEW_ARGS=$PI_ARGS      the same for the reviewer, for example another --model
 #   BASE=origin/main          the remote branch tickets start from; MILESTONE sets it
@@ -59,6 +61,8 @@ MERGE=${MERGE:-0}
 MAX_REWORK=${MAX_REWORK:-3}
 REVIEW_PASSES=${REVIEW_PASSES:-2}
 REVIEW_TIMEOUT=${REVIEW_TIMEOUT:-1800}
+PROVIDER=${PROVIDER:-ds}
+MODEL=${MODEL:-}
 PI_ARGS=${PI_ARGS:-}
 REVIEW_ARGS=${REVIEW_ARGS-$PI_ARGS}
 BASE=${BASE:-origin/main}
@@ -82,6 +86,9 @@ for tool in git gh timeout jq gzip python3 flock; do
   command -v "$tool" >/dev/null 2>&1 || die "missing program: $tool"
 done
 case "$MERGE" in 0|1) ;; *) die "MERGE is 0 or 1, not '$MERGE'" ;; esac
+case "$PROVIDER" in ds|oc) ;; *) die "PROVIDER is ds or oc, not '$PROVIDER'" ;; esac
+# The sandbox reads both.
+export PROVIDER MODEL
 for file in "$TEXTS/prompt.md" "$TEXTS/review.md" "$TEXTS/rework.md" "$TEXTS/review-hints.sh" \
   "$TEXTS/milestone.sh" "$TEXTS/report.py" "$TEXTS/retro.md" \
   "$TEXTS/plan.md" "$TEXTS/plan-check.py" "$TEXTS/stop-line.sh" "$TEXTS/play.sh" "$SANDBOX" "$ROOT/tools/loop/release.sh" "$ROOT/tools/loop/publish-check.py"; do

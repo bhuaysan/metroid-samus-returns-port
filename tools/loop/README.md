@@ -44,13 +44,16 @@ sh tools/loop/labels.sh                  # once
 build/romtool import <dump> --out build/import   # once; the loop stops without it
 sh tools/loop/start.sh                   # the first open milestone, to its end
 sh tools/loop/start.sh 3                 # or a certain one
+sh tools/loop/start.sh --provider oc 6   # the model through OpenCode Go; ds, the default: DeepSeek
 touch runs/STOP                          # stop after the ticket in work; ^C stops at once
 sh tools/loop/run.sh                     # dry run: prints the plan for the next ticket
 DRY_RUN=0 MAX_TICKETS=1 sh tools/loop/run.sh      # one ticket, no milestone
 ```
 
-Settings are environment variables; `run.sh` lists them at its top. The model
-and the thinking level are the defaults of your Pi configuration.
+Settings are environment variables; `run.sh` lists them at its top. The
+provider (`--provider` or `PROVIDER`) picks the model API, the key in Pi's
+`auth.json` and the model; `MODEL` names another model of it. The thinking
+level is the default of your Pi configuration.
 
 ## Who may do what
 
