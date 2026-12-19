@@ -1757,8 +1757,8 @@ int main(int argc, char** argv) {
     const char* want = "The game reached something this port does not do yet: forced at frame 3 "
                        "(test). Your save is kept; the next start continues from it.";
     check(why != nullptr && strncmp(why, want, strlen(want)) == 0 &&
-              strstr(why, "SELECT+L3+R3") == nullptr,
-          "ended() does not name the STOP and the kept save, or names a load hint");
+              strstr(why, "(SELECT+L3+R3 loads the last state)") != nullptr,
+          "ended() does not name the STOP, the kept save and the load hint");
     if (why != nullptr) printf("ended: %s\n", why);
     usleep(300000);
     check(fake::log_lines("guest started:") == 1 && !running(), "a run started after the STOP");
@@ -1766,7 +1766,7 @@ int main(int argc, char** argv) {
     check_end_log("guest: STOP forced at frame 3 (test)\n", "ended: the guest stopped", "guest-stop");
     char newest[1400], named[1500];
     end_logs(newest, sizeof newest);
-    snprintf(named, sizeof named, " The log: %s.", newest);
+    snprintf(named, sizeof named, " The log: %s. (SELECT+L3+R3", newest);
     check(why != nullptr && strstr(why, named) != nullptr, "ended() does not name the end log");
 // <files>/logs of a run with private saves is the app's private 0700 folder
 // (private_dir.h).
@@ -1937,7 +1937,8 @@ int main(int argc, char** argv) {
     check(fake::log_wait("end log: /", 0) == nullptr, "an end log was named");
     const char* why = ended();
     check(why != nullptr && strncmp(why, "The game reached something", 26) == 0 &&
-              strstr(why, "The log:") == nullptr && strstr(why, "SELECT+L3+R3") == nullptr,
+              strstr(why, "The log:") == nullptr &&
+              strstr(why, "(SELECT+L3+R3 loads the last state)") != nullptr,
           "the player's line is not the STOP's, without a log");
     DIR* d = opendir(elsewhere);
     int n = 0;
