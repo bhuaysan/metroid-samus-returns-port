@@ -31,8 +31,9 @@ struct Egl {
 };
 
 struct Args {
-  const char* files;     // the run's directory: the cache is <files>/shader-cache
-  const char* romfs;     // the run's RomFS, "<path>:<offset>:<size>" (decimal or 0x hex)
+  const char* files;        // the run's directory: the cache is <files>/shader-cache
+  const char* romfs;        // the run's RomFS, "<path>:<offset>:<size>" (decimal or 0x hex)
+  const char* vertex_path;  // the vertex program's path in the RomFS (starting with '/')
   int64_t version_code;  // the build's identity in the stamp (the APK's versionCode)
   Egl egl;
   // Whether the linked pairs are made too: each fragment program of the list with the vertex

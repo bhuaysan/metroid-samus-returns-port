@@ -62,9 +62,9 @@ struct Counts {
 // is a row with `why`, never dropped.
 bool walk(const RomFs& fs, Visit visit, void* ctx, Counts* counts, char* err, size_t err_size);
 
-// The vertex program: CmbVShader.shbin's one executable, loaded into a pica::Gpu the way the
-// game's upload leaves it, its configuration as vsh_config() decodes it, and the 64-bit FNV-1a
-// of vsh_glsl()'s text (vshader::Cache::source_hash).
+// The vertex program: a SHBIN's vertex executable, loaded into a pica::Gpu the way the upload
+// leaves it, its configuration as vsh_config() decodes it, and the 64-bit FNV-1a of vsh_glsl()'s
+// text (vshader::Cache::source_hash).
 struct Vertex {
   pica::VshConfig config;
   uint64_t glsl_hash;
@@ -76,9 +76,6 @@ struct Vertex {
 // caller frees it; nullptr on false).
 bool vertex_from_shbin(const uint8_t* d, size_t n, Vertex* out, char* err, size_t err_size,
                        char** glsl = nullptr);
-// ASSUMPTION: the game draws its models with /CmbVShader.shbin; flips if a draw uses another
-// vertex program.
-constexpr const char kVertexShbin[] = "/CmbVShader.shbin";
 
 // One fragment program: the inputs fshader::Cache::get takes besides the vertex shader object,
 // with the VshConfig the list's Vertex::config. `textures` is nullptr or a text the List owns.
@@ -109,13 +106,14 @@ class List {
   List& operator=(const List&) = delete;
   ~List();
 
-  // Builds the list from the RomFS: the vertex program from kVertexShbin, then every decoded
-  // material variant (walk()) through the renderer's decoders, with the fog off and on, and for
-  // a variant whose draw the renderer decides by an occlusion count narrowed by zero_factor(),
-  // its kCountFactorNonZero program too. Programs are distinct by glsl_hash, in the order first
-  // met. False, with a reason in `err`, when the RomFS or the SHBIN cannot be read; a material
-  // that cannot be decoded only counts.
-  bool make(const RomFs& fs, char* err, size_t err_size);
+  // Builds the list from the RomFS: the vertex program from `vertex_path` (a RomFS path as walk()
+  // names files, beginning with '/'), then every decoded material variant (walk()) through the
+  // renderer's decoders, with the fog off and on, and for a variant whose draw the renderer decides
+  // by an occlusion count narrowed by zero_factor(), its kCountFactorNonZero program too. Programs
+  // are distinct by glsl_hash, in the order first met. False, with a reason in `err`, when
+  // `vertex_path` is null or empty, the RomFS or the SHBIN cannot be read, or the SHBIN does not
+  // decode; a material that cannot be decoded only counts.
+  bool make(const RomFs& fs, const char* vertex_path, char* err, size_t err_size);
 
   const Vertex& vertex() const { return vertex_; }
   // The vertex program's GLSL (vsh_glsl()'s text, the one vertex().glsl_hash is of), and program

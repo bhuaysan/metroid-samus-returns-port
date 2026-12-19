@@ -699,8 +699,8 @@ bool vertex_from_shbin(const uint8_t* d, size_t n, Vertex* out, char* err, size_
   if (ncode > pica::kShaderCodeWords || nops > pica::kShaderOpdescs || !in(code, 4 * ncode) ||
       !in(ops, 8 * nops))
     return say(err, err_size, "the program or its descriptors do not fit"), false;
-  // ASSUMPTION: the game draws its models with the first executable (CmbVShader.shbin has one);
-  // flips if a model draw uses another executable.
+  // ASSUMPTION: the SHBIN's first executable is the vertex program the game draws with; flips if
+  // a draw uses another executable.
   const uint64_t e = le32(d + 8);
   if (!in(e, 0x40) || memcmp(d + e, "DVLE", 4) != 0 || d[e + 6] != 0)
     return say(err, err_size, "the first DVLE is not a vertex shader"), false;
@@ -924,14 +924,16 @@ void add_row(void* ctx, const Row& r) {
 
 }  // namespace
 
-bool List::make(const RomFs& fs, char* err, size_t err_size) {
-  Find f = {kVertexShbin, 0, 0, false};
+bool List::make(const RomFs& fs, const char* vertex_path, char* err, size_t err_size) {
+  if (vertex_path == nullptr || *vertex_path == '\0')
+    return say(err, err_size, "no vertex program path given"), false;
+  Find f = {vertex_path, 0, 0, false};
   if (!each_file(fs, find_file, &f, err, err_size)) return false;
-  if (!f.found) return say(err, err_size, "no %s in the RomFS", kVertexShbin), false;
+  if (!f.found) return say(err, err_size, "no %s in the RomFS", vertex_path), false;
   if (f.size == 0 || f.size > (1u << 20))
-    return say(err, err_size, "%s: size %llu", kVertexShbin, (unsigned long long)f.size), false;
+    return say(err, err_size, "%s: size %llu", vertex_path, (unsigned long long)f.size), false;
   uint8_t* d = static_cast<uint8_t*>(malloc(f.size));
-  if (d == nullptr) return say(err, err_size, "no memory for %s", kVertexShbin), false;
+  if (d == nullptr) return say(err, err_size, "no memory for %s", vertex_path), false;
   char why[160] = "";
   const bool read = read_at(fs, f.offset, d, f.size);
   free(vertex_glsl_);
@@ -940,7 +942,7 @@ bool List::make(const RomFs& fs, char* err, size_t err_size) {
       read && vertex_from_shbin(d, f.size, &vertex_, why, sizeof why, &vertex_glsl_);
   free(d);
   if (!vertex)
-    return say(err, err_size, "%s: %s", kVertexShbin, read ? why : "cannot be read"), false;
+    return say(err, err_size, "%s: %s", vertex_path, read ? why : "cannot be read"), false;
   if (!walk(fs, add_row, this, &counts_, err, err_size)) return false;
   if (failed_) return say(err, err_size, "no memory for the list"), false;
   return true;

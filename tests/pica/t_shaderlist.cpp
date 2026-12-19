@@ -510,7 +510,7 @@ int main() {
   // programs), M3 2 (no stage; M4's override is the same text, its own state an alpha test
   // Never), the room's M0 the same as the ZAR's.
   shaderlist::List list;
-  CHECK(list.make(fs, err, sizeof err));
+  CHECK(list.make(fs, "/v.shbin", err, sizeof err));
   CHECK(list.vertex().glsl_hash == vx.glsl_hash);
   CHECK(list.counts().rows == 7 && list.variants() == 9);
   CHECK(list.skipped(shaderlist::kSkipNever) == 1);
@@ -555,8 +555,16 @@ int main() {
   const Bytes img2 = image(none);
   CHECK(pwrite(fd, img2.data(), img2.size(), off_t(lead.size())) == ssize_t(img2.size()));
   shaderlist::List list2;
-  CHECK(!list2.make({fd, lead.size(), img2.size()}, err, sizeof err));
+  CHECK(!list2.make({fd, lead.size(), img2.size()}, "/v.shbin", err, sizeof err));
   CHECK(strstr(err, "no /v.shbin") != nullptr);
+  // A caller-supplied vertex path: none or empty is refused by name.
+  {
+    shaderlist::List l;
+    CHECK(!l.make(fs, nullptr, err, sizeof err));
+    CHECK(strstr(err, "no vertex program path") != nullptr);
+    CHECK(!l.make(fs, "", err, sizeof err));
+    CHECK(strstr(err, "no vertex program path") != nullptr);
+  }
   // A walk that loops forever ends the test (SIGALRM) instead of hanging the gate.
   alarm(30);
   refusals(fd);

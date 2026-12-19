@@ -343,12 +343,14 @@ EGLContext context32(EGLDisplay d, EGLConfig c, EGLContext s) { return fake_cont
 
 shader_prep::Outcome run(const std::string& files, const std::string& romfs, bool no_surface,
                          int64_t version, const shader_prep::Stop* stop = nullptr,
-                         bool pairs = false, const std::vector<uint64_t>* seen = nullptr) {
+                         bool pairs = false, const std::vector<uint64_t>* seen = nullptr,
+                         const char* vertex_path = "/v.shbin") {
   reset();
   shader_prep::Progress p;
   shader_link::Args a = {};
   a.files = files.c_str();
   a.romfs = romfs.c_str();
+  a.vertex_path = vertex_path;
   a.version_code = version;
   a.egl = {fake_display, context32, no_surface ? "GLES 3" : "GLES 3.2", no_surface};
   a.pairs = pairs;
@@ -557,8 +559,8 @@ int main(int argc, char** argv) {
   o = run(files, spec, true, 10);
   CHECK(o.result == shader_prep::kComplete && g_prelinks.load() == int(n) && exists(stamp));
 
-  // 7. Refused RomFS specs: missing file, zero size, no spec fields or too long: failed,
-  //    nothing linked, no stamp.
+  // 7. Refused RomFS specs: missing file, zero size, no spec fields or too long; and a missing or
+  //    absent vertex path: failed, nothing linked, no stamp.
   {
     const std::string refused_specs[] = {
         root + "/missing.bin:0x0:0x100", root + "/rom.bin:0x0:0", "nospec",
@@ -568,6 +570,14 @@ int main(int argc, char** argv) {
       o = run(files, bad, true, 11);
       CHECK(o.result == shader_prep::kFailed && g_prelinks.load() == 0 && !exists(stamp));
     }
+    o = run(files, spec, true, 11, nullptr, false, nullptr, nullptr);
+    CHECK(o.result == shader_prep::kFailed &&
+          strstr(o.why, "no vertex program path") != nullptr && g_prelinks.load() == 0 &&
+          !exists(stamp));
+    o = run(files, spec, true, 11, nullptr, false, nullptr, "/missing.shbin");
+    CHECK(o.result == shader_prep::kFailed &&
+          strstr(o.why, "no /missing.shbin") != nullptr && g_prelinks.load() == 0 &&
+          !exists(stamp));
   }
 
   // 8. A stop asked before the start: stopped, no stamp.

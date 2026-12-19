@@ -45,6 +45,7 @@ struct Device {
   EGLContext ctx[kThreads] = {};
   EGLSurface surface[kThreads] = {};
   const char* romfs = nullptr;  // "<path>:<offset>:<size>"
+  const char* vertex_path = nullptr;  // the list's vertex program path in the RomFS
   shaderlist::List* list = nullptr;
   bool pairs = false;               // Args::pairs
   const uint64_t* seen = nullptr;   // Args::seen
@@ -155,7 +156,7 @@ bool make_list(void* c, uint32_t* jobs, uint32_t* undecoded, char* err, size_t e
   }
   d.list = new (std::nothrow) shaderlist::List;
   const double t0 = now_ms();
-  const bool made = d.list != nullptr && d.list->make(fs, err, es);
+  const bool made = d.list != nullptr && d.list->make(fs, d.vertex_path, err, es);
   close(fs.fd);
   if (d.list == nullptr) return snprintf(err, es, "no memory for the list"), false;
   if (!made) return false;
@@ -275,6 +276,7 @@ shader_prep::Outcome prepare(const Args& a, shader_prep::Progress* progress,
   Device d;
   d.egl = a.egl;
   d.romfs = a.romfs;
+  d.vertex_path = a.vertex_path;
   d.pairs = a.pairs;
   d.seen = a.seen, d.nseen = a.nseen;
   // The directory the run takes (the app's own, 0700); refused, the cache is off and nothing is
