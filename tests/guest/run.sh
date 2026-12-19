@@ -387,17 +387,20 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
       fi
     done
     # The gyroscope and gravity logs name where a turn or gravity starts or stops, not every
-    # change while it is held.
+    # change while it is held (f_hid_five_events holds its turn over a HOME, changes at 4 and
+    # stops at 5).
     grav_log=$(grep -a '^guest: input frame [0-9]* gravity ' "$FIX/guest-f_hid_accel_gravity.txt" | tr '\n' '|')
     gyro_disable_log=$(grep -a '^guest: input frame [0-9]* gyro ' "$FIX/guest-f_hid_gyro_disable.txt" | tr '\n' '|')
+    five_gyro_log=$(grep -a '^guest: input frame [0-9]* gyro ' "$FIX/guest-f_hid_five_events.txt" | tr '\n' '|')
     if [ "$grav_log" = "guest: input frame 1 gravity 100 -200 300|guest: input frame 5 gravity 0 0 0|guest: input frame 8 gravity -32767 32767 1|" ] &&
        [ "$gyro_disable_log" = "guest: input frame 1 gyro 327680 0 0|" ] &&
+       [ "$five_gyro_log" = "guest: input frame 2 gyro 65536 -1 7|guest: input frame 5 gyro 0 0 0|" ] &&
        grep -aqx 'guest: input frame 10671 gyro 0 0 0' "$FIX/guest-f_hid_gyro_ring.txt" &&
        grep -aqx 'guest: input frame 10761 gyro 1441792 0 0' "$FIX/guest-f_hid_gyro_ring.txt"; then
       echo "ok:   gyroscope and gravity log lines name where the turn or gravity starts and stops"
     else
       echo "FAIL: gyroscope or gravity log lines:"
-      grep -a '^guest: input frame [0-9]* \(gyro\|gravity\) ' "$FIX/guest-f_hid_accel_gravity.txt" "$FIX/guest-f_hid_gyro_disable.txt" | head -8
+      grep -a '^guest: input frame [0-9]* \(gyro\|gravity\) ' "$FIX/guest-f_hid_accel_gravity.txt" "$FIX/guest-f_hid_gyro_disable.txt" "$FIX/guest-f_hid_five_events.txt" | head -8
       grep -a '^guest: input frame \(10671\|10761\) gyro ' "$FIX/guest-f_hid_gyro_ring.txt"; fail=1
     fi
     # The anchor log of f_input_anchor: its three anchors at the frames its own requests name,
