@@ -1,7 +1,8 @@
 #!/bin/sh
 # tests/app: the app's host tests of app/jni/resample.h, audio.cpp (audio.h, cbtime.h), chord.h,
 # counter.h, ontime.h, record.h, private_dir.h (with end_log.h), menu.h (with png_store.h),
-# shader_prep.h, shader_link.h (with preload_keys.h), motion_core.h and app/linux/text.h.
+# shader_prep.h, shader_link.h (with preload_keys.h), motion_core.h, app.cpp (app_core.h,
+# ledger.h, queue_phase.h, input_core.cpp) and app/linux/text.h.
 # Run by tests/run.sh, or alone: sh tests/app/run.sh.
 . "$(dirname "$0")/../lib.sh"
 
@@ -167,6 +168,48 @@ if [ "$tshl" -eq 0 ] && [ "$(tail -n 1 "$FIX/app/t_shader_link.txt")" = "PASS sh
   echo "ok:   the links before play on a stand-in EGL: pbuffer and surfaceless contexts, every context and surface destroyed; stamp only for a whole list that all linked; key-file contents; an absent or stale seen table makes every instanced pair; refused RomFS specs; preload_keys read, write and room (t_shader_link)"
 else
   echo "FAIL: t_shader_link (exit $tshl):"; sed 's/^/      /' "$FIX/app/t_shader_link.txt"; fail=1
+fi
+
+# The app's portable run core without Android (app/jni/app.cpp): compiled on the host with only
+# the core's include paths, no Android header.
+if sh tests/app/check-core-portable.sh "$FIX/app-core-portable" app/jni/app.cpp >"$FIX/app-core-portable.txt" 2>&1 &&
+   grep -q '^CORE PORTABLE CHECK: PASS' "$FIX/app-core-portable.txt"; then
+  echo "ok:   the run core without Android: app.cpp compiles on the host with only the core's include paths, no Android header"
+else
+  echo "FAIL: the run core without Android:"; sed 's/^/      /' "$FIX/app-core-portable.txt"; fail=1
+fi
+
+# The app's run seam on the host (tests/app/t_app.cpp over app/jni/app.cpp and the other app files
+# with the stand-ins in tests/app/fake_*, tests/app/fake_guest.cpp): one process per case.
+TA=$FIX/app/t-app; rm -rf "$TA"; mkdir -p "$TA"
+TA_CASES="normal lever exit session-fails session-fault spawn-fails spawn-fault boundary-fails quiet quiet-stubborn slow restart activity-end pause pause-changed pause-quiet pause-stop pause-early takeover takeover-paused stop-in-startup no-surfaceless gles-lacking window-config-pick window-config-run window-config-rgba window-config-none window-config-first timer-fails present-newest present-cap present-all skip-rules skip-low skip-high skip-1 skip-2 skip-3 present-changed present-changed-behind wake-audio wake-ring wake-held wake-held-late wake-held-screen wake-nice wake-nice-values place-nice place-cores place-both place-order place-mask ship-layout defaults panel-layout native-layout native-twice native-first-small native-small native-off touch-lift touch-placed touch-placed-panel touch-scaled end-text guest-stop end-log-text stop-frame language left-out pica-stop-frame end-log-refused end-log-file save-repair save-symlink shader-repair shader-symlink mark focus-lost counter counter-measure counter-scripted counter-restart counter-forced measure-present measure-pictures measure-display present-queue present-queue-run present-queue-early present-queue-late present-queue-no-timing present-queue-interval0 measure-gpu-margin measure-gpu-margin-1x measure-gpu-done late-cause measure-compositor measure-compositor-gpu measure-compositor-display measure-compositor-off queue-phase measure-phase measure-phase-off egl-ext-order refused-extra resume-unpaused measure-ontime measure-late measure-refresh late-unmeasured measure-partial"
+TA_CASES=$(printf '%s\n' $TA_CASES | awk '!seen[$0]++' | tr '\n' ' ')
+nat=0; bat=""
+for c in $TA_CASES; do
+  sh tests/app/run-case.sh "$c" "$TA"
+  rac=$(cat "$TA/$c.rc" 2>/dev/null || echo 99)
+  if [ "$rac" -eq 0 ] && [ "$(tail -n 1 "$TA/$c.txt" 2>/dev/null)" = "PASS $c" ]; then
+    nat=$((nat + 1))
+  else
+    bat="$bat $c"
+  fi
+done
+# The player-mode build of the same seam: left-out and pica-stop-frame play on END ok.
+TAP=$FIX/app/t-app-player; rm -rf "$TAP"; mkdir -p "$TAP"
+for c in left-out pica-stop-frame; do
+  set +e
+  timeout -s KILL 60 "$BUILD/app/t_app_player" "$c" "$TAP" "$BUILD/app/fake_guest" >"$TAP/$c.txt" 2>&1; rap=$?
+  set -e
+  if [ "$rap" -eq 0 ] && [ "$(tail -n 1 "$TAP/$c.txt")" = "PASS $c" ]; then
+    nat=$((nat + 1))
+  else
+    bat="$bat player-$c"
+  fi
+done
+if [ -z "$bat" ]; then
+  echo "ok:   the app's run core on the host: options, EGL config/context and surfaces, boundary, audio, guest command line, replay loop, skip rules, presents and blit placement, display clock (queue, GPU timer, causes, WINDOW/MEASURE/LATE/phase), wake and scheduling, pause/resume/takeover, counter, end line and end logs; the player build (MSR_PLAYER_MODE) leaves out a draw STOP ($nat cases, t_app/t_app_player)"
+else
+  echo "FAIL: t_app:$bat"; for c in $bat; do f="$TA/${c#player-}.txt"; [ "${c#player-}" = "$c" ] || f="$TAP/${c#player-}.txt"; sed 's/^/      /' "$f" 2>/dev/null | tail -n 12; done; fail=1
 fi
 
 # The app's blit on the host's GLES 3.2 (tests/app/g_blit.cpp over app/jni/blit.h).

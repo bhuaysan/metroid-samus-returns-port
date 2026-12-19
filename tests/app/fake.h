@@ -61,6 +61,10 @@ bool pull(AAudioStream* s, int16_t* out, int32_t frames);
 int calls_after_close();
 
 // --- EGL, the native window, the replay library (fake_platform.cpp; app.cpp only) ------------
+// Host replacement for the Android glue's window attach: makes the two windows a run's screens
+// use from the surfaces the test hands start() and resume() (ANativeWindow_fromSurface),
+// releasing any earlier ones through platform::release_window.
+void attach_windows(const void* top, const void* bottom);
 // Each counted from its creation to its release.
 int windows_live();
 int egl_surfaces_live();
