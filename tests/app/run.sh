@@ -1,6 +1,7 @@
 #!/bin/sh
 # tests/app: the app's host tests of app/jni/resample.h, chord.h, counter.h, ontime.h, record.h,
-# private_dir.h (with end_log.h) and motion_core.h. Run by tests/run.sh, or alone: sh tests/app/run.sh.
+# private_dir.h (with end_log.h) and motion_core.h, and app/linux/text.h. Run by tests/run.sh, or
+# alone: sh tests/app/run.sh.
 . "$(dirname "$0")/../lib.sh"
 
 mkdir -p "$FIX/app"
@@ -78,6 +79,17 @@ if [ "$tmo" -eq 0 ] && [ "$(tail -n 1 "$FIX/app/t_motion.txt")" = "PASS motion" 
   echo "ok:   aiming by motion: 90 degrees about each axis within 2^-16 degree on jittered timestamps (yaw +Z, pitch +X, roll +Y), a biased noisy device at rest drifting under 0.5 degree in 60 s, a slow turn in the first still window refused or replaced by the windows at rest (never locked), a gap over 50 ms not integrated, the fraction carried, the wrap, sensitivity, inversion, enable; a linear ramp of rate exact (the trapezoid), a slow yaw after the bias's estimate a turn, not bias; an offset step after 150 s at rest re-estimated within 60 s, a slow turn broken by short holds and disagreeing slow pans never made a bias; the gravity none before an event, 1 g as 512 in the sensor's own axes, low-passed with tau 50 ms on the events' times, a reanchor taking the next event as is, clamped, none with enable off (t_motion)"
 else
   echo "FAIL: t_motion (exit $tmo):"; sed 's/^/      /' "$FIX/app/t_motion.txt"; fail=1
+fi
+
+# Plain text on a panel (tests/app/t_linux_text.cpp over app/linux/text.cpp): the 5x7 font,
+# normalisation, wrapping and drawing.
+set +e
+timeout -s KILL 60 "$BUILD/app/t_linux_text" >"$FIX/app/t_linux_text.txt" 2>&1; tlt=$?
+set -e
+if [ "$tlt" -eq 0 ] && [ "$(tail -n 1 "$FIX/app/t_linux_text.txt")" = "PASS linux_text" ]; then
+  echo "ok:   plain text on a panel: its own 5x7 font (95 printable glyphs, each its own, '?' for any other byte), a player's text normalised (UTF-8 as one '?'), wrapped at spaces with long words cut, drawn at its scale and margin, an overflow ending in ... (t_linux_text)"
+else
+  echo "FAIL: t_linux_text (exit $tlt):"; sed 's/^/      /' "$FIX/app/t_linux_text.txt"; fail=1
 fi
 
 area_done app

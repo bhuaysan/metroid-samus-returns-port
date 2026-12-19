@@ -81,6 +81,13 @@ target_link_libraries(app_t_motion PRIVATE m)
 set_target_properties(app_t_motion PROPERTIES OUTPUT_NAME t_motion
                       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
 
+# Plain text on a panel (app/linux/text.cpp): the 5x7 font, normalisation, wrapping and drawing.
+add_executable(app_t_linux_text tests/app/t_linux_text.cpp app/linux/text.cpp)
+target_include_directories(app_t_linux_text PRIVATE app/linux)
+target_compile_options(app_t_linux_text PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+set_target_properties(app_t_linux_text PROPERTIES OUTPUT_NAME t_linux_text
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+
 # runtime/pica: the PICA200 command processor, no GL. Host code, 64-bit here and later Android
 # arm64: no exceptions, no RTTI.
 add_library(pica STATIC runtime/pica/pica.cpp runtime/pica/draw.cpp runtime/pica/transfer.cpp
