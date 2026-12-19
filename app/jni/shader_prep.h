@@ -179,10 +179,10 @@ inline void* pool_thread(void* arg) {
 }  // namespace detail
 
 // Runs jobs 0 to n - 1 on `threads` threads (1 to kThreads): each thread takes the next index
-// from one counter, so the jobs start in order (job 0 first: the vertex program) and each runs
-// exactly once. A thread whose begin() fails takes no job; `stop`, when set, ends every thread
-// before its next job. Sets p->total to n; p->done counts the jobs that ran. Returns once every
-// thread has ended: the number of jobs that ran.
+// from one counter, so the jobs start in order (job 0 first) and each runs exactly once. A
+// thread whose begin() fails takes no job; `stop`, when set, ends every thread before its next
+// job. Sets p->total to n; p->done counts the jobs that ran. Returns once every thread has
+// ended: the number of jobs that ran.
 inline uint32_t run_pool(int threads, uint32_t n, const Worker& w, Progress* p,
                          const Stop* stop) {
   if (threads < 1) threads = 1;
@@ -202,8 +202,8 @@ inline uint32_t run_pool(int threads, uint32_t n, const Worker& w, Progress* p,
 
 // --- the first start ----------------------------------------------------------------------------
 // What prepare() needs from the device. driver(): GL_RENDERER and GL_VERSION (on the device from a
-// context made for it). make_list(): the list from the RomFS: its jobs (the vertex program and
-// every fragment program) and its undecoded materials. Both false with a reason in `err`.
+// context made for it). make_list(): the list from the RomFS: its jobs and its undecoded
+// materials. Both false with a reason in `err`.
 struct Io {
   void* ctx;
   bool (*driver)(void* ctx, char* renderer, size_t rsize, char* version, size_t vsize, char* err,
