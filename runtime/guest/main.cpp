@@ -25,8 +25,8 @@
 // keeps it. --language <code> names the player's language as Android's Locale.getLanguage()
 // gives it (2 to 8 letters a-z); cfg:u's language block answers the title's value for it when
 // the title offers it, else the title's default. --lever <mask> names experimental levers, one
-// bit each; divider 1 (bit 2) and panel (bit 3) have no patch sites recorded for this title
-// and are refused by name. --audio-out names a WAV file (32728 Hz, stereo, s16) that receives
+// bit each; this port does not implement divider 1 (bit 2) or panel (bit 3), so the guest
+// refuses either by name. --audio-out names a WAV file (32728 Hz, stereo, s16) that receives
 // every audio frame the DSP's mixer makes; without it nothing is written, and the run is the
 // same.
 // Every line this process prints about itself starts with "guest: "; the
@@ -395,14 +395,14 @@ int main(int argc, char** argv) {
                (unsigned long long)image_hash);
   cfg_title_set(title != nullptr, image_hash, title ? title->cfg_region : 0,
                 title ? title_language(*title, language) : 0);
-  // The divider and panel levers need title-specific patch sites; this port's title row records
-  // none, so a request is refused by name rather than ignored.
+  // This port does not implement the divider 1 and panel levers, so a request is refused by
+  // name rather than ignored.
   if ((lever_mask() & kLeverDivider1) != 0) {
     if (title == nullptr)
       fprintf(stderr, "guest: FAIL lever: divider 1: image 0x%016llx is not a known title (runtime/guest/title.cpp)\n",
               (unsigned long long)image_hash);
     else
-      fprintf(stderr, "guest: FAIL lever: divider 1: no patch sites are recorded for %s (runtime/guest/title.cpp)\n",
+      fprintf(stderr, "guest: FAIL lever: divider 1: not implemented for %s (runtime/guest/title.cpp)\n",
               title->name);
     return 2;
   }
@@ -411,7 +411,7 @@ int main(int argc, char** argv) {
       fprintf(stderr, "guest: FAIL lever: panel: image 0x%016llx is not a known title (runtime/guest/title.cpp)\n",
               (unsigned long long)image_hash);
     else
-      fprintf(stderr, "guest: FAIL lever: panel: no patch sites are recorded for %s (runtime/guest/title.cpp)\n",
+      fprintf(stderr, "guest: FAIL lever: panel: not implemented for %s (runtime/guest/title.cpp)\n",
               title->name);
     return 2;
   }

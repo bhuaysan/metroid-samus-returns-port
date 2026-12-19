@@ -448,10 +448,9 @@ int64_t vblank_spacing(int64_t spacing, int64_t distance) {
 // aspect or the guest's lever output differs.
 constexpr unsigned kGuestLeverPanel = 1u << 3;
 bool top_fills_panel(unsigned lever) { return (lever & kGuestLeverPanel) != 0; }
-// ASSUMPTION: the default lever is 0: the panel lever (bit 3, kGuestLeverPanel) needs patch
-// sites in the guest's title row, which this title's row does not record, so the guest refuses
-// it by name and the app does not pass it by default; flips when the row records those sites.
-// An extra given (0 included) replaces the default whole.
+// The default lever is 0: this port does not implement the guest's divider 1 or panel levers,
+// so the guest refuses either bit by name and the app does not pass one by default. An extra
+// given (0 included) replaces the default whole.
 int resolve_lever(int given, bool = false) { return given < 0 ? 0 : given; }
 int resolve_native(int given) { return given < 0 ? 2 : given; }
 
@@ -2266,8 +2265,8 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   argv[argc++] = path;
   char lever[16];
   // The renderer's bits (pipeline::kRendererLevers) are kept here; the other bits are the
-  // guest's, which refuses a bit no lever has, and a lever without patch sites for this title,
-  // by name (exit 2, its log says why).
+  // guest's, which refuses a bit no lever has and the levers this port does not implement, by
+  // name (exit 2, its log says why).
   if (const unsigned guest_levers = unsigned(g_opt.lever) & ~pipeline::kRendererLevers; guest_levers != 0) {
     snprintf(lever, sizeof lever, "%u", guest_levers);
     argv[argc++] = const_cast<char*>("--lever");

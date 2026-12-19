@@ -617,7 +617,7 @@ PY
     # --language: a valid code reaches cfg:u's language block (offered codes from the EUR row,
     # any other a-z code falls back to English); malformed codes and a duplicate are refused
     # before the guest starts. --lever: decimal masks with known bits only, once, and the two
-    # levers have no patch sites in this title's row, so they are refused by name before entering.
+    # levers are not implemented in this port, so they are refused by name before entering.
     lang_ok=1
     for bad in EN e "" fr-FR abcdefghi; do
       set +e
@@ -679,12 +679,12 @@ PY
          ! grep -a '^guest: FAIL' "$FIX/guest-lever-unknown.txt" |
            grep -Eqx "guest: FAIL lever: $what: image 0x[0-9a-f]{16} is not a known title \(runtime/guest/title.cpp\)" ||
          [ "$gb" -ne 2 ] || grep -q '^guest: enter' "$FIX/guest-lever-words.txt" ||
-         [ "$(grep -a '^guest: FAIL' "$FIX/guest-lever-words.txt")" != "guest: FAIL lever: $what: no patch sites are recorded for Samus Returns EUR (runtime/guest/title.cpp)" ]; then
+         [ "$(grep -a '^guest: FAIL' "$FIX/guest-lever-words.txt")" != "guest: FAIL lever: $what: not implemented for Samus Returns EUR (runtime/guest/title.cpp)" ]; then
         echo "FAIL: guest --lever $bit on smoke.elf (exit $ga without a row, $gb as eur)"
         tail -n 1 "$FIX/guest-lever-unknown.txt" "$FIX/guest-lever-words.txt"; lv_ok=0; fail=1
       fi
     done
-    [ "$lv_ok" -eq 1 ] && echo "ok:   --lever divider 1 and panel are refused by name: an image without a row by its hash, this title's row for having no patch sites"
+    [ "$lv_ok" -eq 1 ] && echo "ok:   --lever divider 1 and panel are refused by name: an image without a row by its hash, and this port's unimplemented levers for this title's row"
     # --capture records what f_hid_no_input sent into five framebuffer-info frames, the same bytes
     # in two runs, and adds only its own log line.
     rm -rf "$FIX/cap-a" "$FIX/cap-b" "$FIX/cap-e" "$FIX/cap-f"

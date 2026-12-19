@@ -1400,9 +1400,9 @@ int main(int argc, char** argv) {
     const char* text = slurp(log);
     check(strstr(text, "fake guest: lever 8\n") != nullptr, "--ei lever 8 is not the guest's --lever 8");
   } else if (strcmp(g_case, "defaults") == 0) {
-// Without --ei native and --ei lever (-1) the app runs 2x with lever 0: the guest's panel
-// lever has no patch sites in this title's row and is refused by name, so it is not a default.
-// A value given replaces its default whole.
+// Without --ei native and --ei lever (-1) the app runs 2x with lever 0: the guest does not
+// implement the panel lever and refuses it by name, so it is not a default. A value given
+// replaces its default whole.
     check(resolve_native(-1) == 2 && resolve_lever(-1) == 0, "the defaults are not native 2 and lever 0");
     check(resolve_native(0) == 0 && resolve_native(1) == 1 && resolve_native(2) == 2 &&
               resolve_lever(0) == 0 && resolve_lever(4) == 4 && resolve_lever(1) == 1,
@@ -1439,7 +1439,7 @@ int main(int argc, char** argv) {
     stop();
     targets::native_screens = targets::twice_screens = false;
 // The default start (no image extra: the synthetic program) has no default guest lever either;
-// an explicit one is kept and the guest refuses it by name when it has no patch sites.
+// an explicit one is kept and the guest refuses an unimplemented lever by name.
     check(resolve_lever(-1, true) == 0 && resolve_lever(8, true) == 8 && resolve_lever(-1, false) == 0,
           "the default lever is not 0");
     const int from2 = fake::log_count();
