@@ -2791,9 +2791,9 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   // An owner's play (no input script) is recorded (record_begin). Its log is the recording's
   // guest.log, and <files>/guest.log a symlink to it; any other run writes <files>/guest.log
   // itself, made anew (a symlink of an earlier run is removed, never followed). The core reads
-  // the guest's log by its own path (r.guest_log), never through the symlink: on a file system
-  // without symlinks (exFAT, BananaOS's /data: symlink() fails with EPERM) the link is missing
-  // and only the line below says so; the run, its title line and its end log hold.
+  // the guest's log by its own path (r.guest_log), never through the symlink: on a filesystem
+  // where symlink() fails the link is missing and only the line below says so; the run, its
+  // title line and its end log hold.
   char rec[1300], rec_input[1400], rec_log[1400];
   // A run from a state is not recorded (the guest refuses it: a recording replays from the start).
   if (g_opt.input[0] == '\0' && r.from[0] != '\0')

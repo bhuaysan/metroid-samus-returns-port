@@ -3295,11 +3295,11 @@ int main(int argc, char** argv) {
       check(g != nullptr && strstr(g, want) != nullptr, "the start line does not name the record");
     }
   } else if (strcmp(g_case, "record-nolink") == 0) {
-    // A recorded run where <files>/guest.log cannot become the symlink (BananaOS's exFAT /data
-    // refuses symlink() with EPERM; here a non-empty directory stands in its way, so unlink and
-    // symlink both fail): the run is recorded and ends ok, one line names the missing link, and
-    // the core still reads the guest's log - its title line reaches logcat (title_step) from the
-    // recording's guest.log.
+    // A recorded run where <files>/guest.log cannot become the symlink (as on a filesystem where
+    // symlink() fails; here a non-empty directory stands in its way, so unlink and symlink both
+    // fail): the run is recorded and ends ok, one line names the missing link, and the core still
+    // reads the guest's log - its title line reaches logcat (title_step) from the recording's
+    // guest.log.
     char d[1400], f[1500];
     snprintf(d, sizeof d, "%s/save", g_files);
     mkdir(d, 0700);
