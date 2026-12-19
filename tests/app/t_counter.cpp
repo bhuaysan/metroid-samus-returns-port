@@ -66,7 +66,7 @@ int main() {
     CHECK(r.last == 0);
     r.advance(kT0 + 245 * kRefresh);   // closes second 3: none either
     CHECK(r.last == 0);
-    run(r, 246, 420, 2);               // second 4 from refresh 246 (27), second 5 whole (30)
+    run(r, 246, 420, 2);               // second 4 from refresh 246 has 27, second 5 whole has 30
     CHECK(r.last == 30);
   }
   {  // a jump over more than one second at once: the last whole second had no picture, 0
@@ -78,7 +78,7 @@ int main() {
   {  // a present time resolved after its second was closed: dropped, not counted into the next
     counter::Rate r;
     run(r, 0, 120, 2);
-    r.advance(kT0 + 125 * kRefresh);   // second 1 closed (30), second 2 open
+    r.advance(kT0 + 125 * kRefresh);   // second 1 closed with 30, second 2 open
     CHECK(r.last == 30);
     r.picture(kT0 + 118 * kRefresh);   // late: second 1's
     run(r, 120, 181, 2);
