@@ -15,7 +15,6 @@
 #include <sys/resource.h>
 #include <time.h>
 #include <unistd.h>
-#include <android/log.h>
 #include <android/native_window_jni.h>
 
 #include <algorithm>
@@ -26,8 +25,6 @@
 #include <string>
 #include <vector>
 
-#include "app_core.h"
-#include "app_log.h"
 #include "fake.h"
 #include "fshader.h"
 #include "glcompat.h"
@@ -35,15 +32,6 @@
 #include "profile.h"
 #include "replay.h"
 #include "targets.h"
-
-void app_log(const char* fmt, ...) {
-  char line[4096];
-  va_list a;
-  va_start(a, fmt);
-  vsnprintf(line, sizeof line, fmt, a);
-  va_end(a);
-  __android_log_print(ANDROID_LOG_INFO, "MSR", "%s", line);
-}
 
 struct ANativeWindow {
   int refs = 0;
@@ -115,8 +103,6 @@ std::atomic<int64_t> g_hold_until{0};
 std::atomic<const void*> g_hold_surface{nullptr};
 // The Java surface each window was made from (under g_egl_mu).
 std::map<const void*, const void*> g_window_surface;
-// The host platform's attached windows (platform::has_window/window_surface/release_window).
-ANativeWindow* g_platform_window[2] = {nullptr, nullptr};
 // Fake::nice_default: what getpriority reads for a thread nobody set.
 std::atomic<int> g_nice_default{0};
 struct FakeTimes {
@@ -388,18 +374,6 @@ void ANativeWindow_release(ANativeWindow* w) {
     delete w;
   }
 }
-
-namespace fake {
-void attach_windows(const void* top, const void* bottom) {
-  ANativeWindow* t = ANativeWindow_fromSurface(
-      nullptr, reinterpret_cast<jobject>(const_cast<void*>(top)));
-  ANativeWindow* b = ANativeWindow_fromSurface(
-      nullptr, reinterpret_cast<jobject>(const_cast<void*>(bottom)));
-  std::lock_guard<std::mutex> l(g_egl_mu);
-  g_platform_window[0] = t;
-  g_platform_window[1] = b;
-}
-} // namespace fake
 
 // --- EGL ------------------------------------------------------------------------------------
 EGLDisplay eglGetDisplay(EGLNativeDisplayType) { return &g_display; }
@@ -1046,89 +1020,6 @@ void format_tex_miss(char* buf, unsigned long size, const TexMiss& m) {
   snprintf(buf, size, "TEXMISS addr 0x%08x", m.addr);
 }
 } // namespace profile
-
-#ifndef APP_LINUX_CORE_TEST
-// The host platform seam (app_core.h): the fake EGL display and windows, its frame timestamps and
-// presentation-time entry points, and the stubs for the menu's platform queries.
-namespace {
-using NextId = EGLBoolean (*)(EGLDisplay, EGLSurface, uint64_t*);
-using FrameTimes = EGLBoolean (*)(EGLDisplay, EGLSurface, uint64_t, EGLint, const EGLint*,
-                                  int64_t*);
-using Supported = EGLBoolean (*)(EGLDisplay, EGLSurface, EGLint);
-using Compositor = EGLBoolean (*)(EGLDisplay, EGLSurface, EGLint, const EGLint*, int64_t*);
-using PresentationTime = EGLBoolean (*)(EGLDisplay, EGLSurface, int64_t);
-NextId g_p_next_id = nullptr;
-FrameTimes g_p_frame_times = nullptr;
-Supported g_p_supported = nullptr;
-Compositor g_p_compositor = nullptr;
-PresentationTime g_p_presentation = nullptr;
-constexpr EGLint kTimestamps = 0x3430, kCompositeDeadline = 0x3431, kCompositeInterval = 0x3432,
-                 kCompositeToPresent = 0x3433;
-constexpr EGLint kStampToken[platform::kStamps] = {0x3435, 0x3436, 0x3437, 0x3439, 0x343A, 0x3438};
-} // namespace
-
-namespace platform {
-EGLDisplay egl_display() { return eglGetDisplay(EGL_DEFAULT_DISPLAY); }
-bool swap(int, EGLDisplay display, EGLSurface s) { return eglSwapBuffers(display, s) == EGL_TRUE; }
-bool has_window(int i) { return g_platform_window[i] != nullptr; }
-EGLSurface window_surface(int i, EGLDisplay display, EGLConfig config) {
-  return eglCreateWindowSurface(display, config, g_platform_window[i], nullptr);
-}
-void release_window(int i) {
-  if (g_platform_window[i] != nullptr) ANativeWindow_release(g_platform_window[i]);
-  g_platform_window[i] = nullptr;
-}
-DisplayTimes display_times(const char* egl_ext) {
-  g_p_next_id = nullptr, g_p_frame_times = nullptr, g_p_supported = nullptr;
-  g_p_compositor = nullptr, g_p_presentation = nullptr;
-  bool usable = egl_ext != nullptr && strstr(egl_ext, "EGL_ANDROID_get_frame_timestamps") != nullptr;
-  if (usable) {
-    g_p_next_id = reinterpret_cast<NextId>(eglGetProcAddress("eglGetNextFrameIdANDROID"));
-    g_p_frame_times =
-        reinterpret_cast<FrameTimes>(eglGetProcAddress("eglGetFrameTimestampsANDROID"));
-    g_p_supported =
-        reinterpret_cast<Supported>(eglGetProcAddress("eglGetFrameTimestampSupportedANDROID"));
-    g_p_compositor =
-        reinterpret_cast<Compositor>(eglGetProcAddress("eglGetCompositorTimingANDROID"));
-    usable = g_p_next_id != nullptr && g_p_frame_times != nullptr && g_p_supported != nullptr;
-  }
-  LOG("display clock: EGL_ANDROID_get_frame_timestamps %s", usable ? "yes" : "no");
-  const bool pt = egl_ext != nullptr && strstr(egl_ext, "EGL_ANDROID_presentation_time") != nullptr;
-  if (pt)
-    g_p_presentation = reinterpret_cast<PresentationTime>(
-        eglGetProcAddress("eglPresentationTimeANDROID"));
-  return DisplayTimes{usable, g_p_compositor != nullptr, g_p_presentation != nullptr};
-}
-bool frame_times_on(EGLDisplay display, EGLSurface s) {
-  return eglSurfaceAttrib(display, s, kTimestamps, EGL_TRUE) == EGL_TRUE;
-}
-bool frame_time_supported(EGLDisplay display, EGLSurface s, Stamp name) {
-  return g_p_supported != nullptr && g_p_supported(display, s, kStampToken[name]) == EGL_TRUE;
-}
-bool next_frame(EGLDisplay display, EGLSurface s, uint64_t* id) {
-  return g_p_next_id != nullptr && g_p_next_id(display, s, id) == EGL_TRUE;
-}
-bool frame_times(EGLDisplay display, EGLSurface s, uint64_t id, int n, const Stamp* names,
-                 int64_t* times) {
-  if (g_p_frame_times == nullptr) return false;
-  EGLint tokens[platform::kStamps];
-  for (int k = 0; k < n; ++k) tokens[k] = kStampToken[names[k]];
-  return g_p_frame_times(display, s, id, n, tokens, times) == EGL_TRUE;
-}
-bool compositor_timing(EGLDisplay display, EGLSurface s, int64_t v[3]) {
-  if (g_p_compositor == nullptr) return false;
-  const EGLint names[3] = {kCompositeDeadline, kCompositeInterval, kCompositeToPresent};
-  return g_p_compositor(display, s, 3, names, v) == EGL_TRUE;
-}
-bool present_at(EGLDisplay display, EGLSurface s, int64_t t) {
-  return g_p_presentation != nullptr && g_p_presentation(display, s, t) == EGL_TRUE;
-}
-int battery() { return -1; }
-int brightness() { return -1; }
-void set_brightness(int) {}
-bool chooses_size() { return false; }
-} // namespace platform
-#endif  // APP_LINUX_CORE_TEST
 
 // runtime/pica/replay/glcompat.h's context: the stand-in EGL's context, called OpenGL ES 3.2 (the
 // fake has every call); the 3.1 path is runtime/pica's own tests'.

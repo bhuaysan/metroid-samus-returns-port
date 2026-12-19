@@ -227,8 +227,9 @@ set_target_properties(app_t_shader_link PROPERTIES OUTPUT_NAME t_shader_link
 # input_core.cpp, the host platform/audio/sensor stand-ins and the fake guest). The player-mode
 # build leaves out renderer stops (MSR_PLAYER_MODE). build/app/t_app_player runs the same cases.
 function(add_app_t_app target out)
-  add_executable(${target} tests/app/t_app.cpp app/jni/app.cpp app/jni/audio.cpp
-                 app/jni/input_core.cpp tests/app/fake_audio.cpp tests/app/fake_platform.cpp
+  add_executable(${target} tests/app/t_app.cpp app/jni/app.cpp app/jni/app_android.cpp
+                 app/jni/audio.cpp app/jni/input.cpp app/jni/input_core.cpp app/jni/motion.cpp
+                 app/jni/motion_core.cpp tests/app/fake_audio.cpp tests/app/fake_platform.cpp
                  tests/app/fake_sensor.cpp app/linux/text.cpp runtime/guest/title.cpp)
   target_include_directories(${target} PRIVATE tests/app/fake tests/app app/jni
                              runtime/pica/replay runtime/pica runtime/guest)

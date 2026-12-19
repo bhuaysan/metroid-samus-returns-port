@@ -2,7 +2,8 @@
 # tests/app: the app's host tests of app/jni/resample.h, audio.cpp (audio.h, cbtime.h), chord.h,
 # counter.h, ontime.h, record.h, private_dir.h (with end_log.h), menu.h (with png_store.h),
 # shader_prep.h, shader_link.h (with preload_keys.h), motion_core.h, app.cpp (app_core.h,
-# ledger.h, queue_phase.h, input_core.cpp) and app/linux/text.h.
+# ledger.h, queue_phase.h, input_core.cpp, app_android.cpp, input.cpp, motion.cpp), the Android
+# shell's Java parts, its source checks and scripts, and app/linux/text.h.
 # Run by tests/run.sh, or alone: sh tests/app/run.sh.
 . "$(dirname "$0")/../lib.sh"
 
@@ -263,7 +264,7 @@ fi
 # The app's run seam on the host (tests/app/t_app.cpp over app/jni/app.cpp and the other app files
 # with the stand-ins in tests/app/fake_*, tests/app/fake_guest.cpp): one process per case.
 TA=$FIX/app/t-app; rm -rf "$TA"; mkdir -p "$TA"
-TA_CASES="normal lever exit session-fails session-fault spawn-fails spawn-fault boundary-fails quiet quiet-stubborn slow restart activity-end pause pause-changed pause-quiet pause-stop pause-early takeover takeover-paused stop-in-startup no-surfaceless gles-lacking window-config-pick window-config-run window-config-rgba window-config-none window-config-first timer-fails present-newest present-cap present-all skip-rules skip-low skip-high skip-1 skip-2 skip-3 present-changed present-changed-behind wake-audio wake-ring wake-held wake-held-late wake-held-screen wake-nice wake-nice-values place-nice place-cores place-both place-order place-mask ship-layout defaults panel-layout native-layout native-twice native-first-small native-small native-off touch-lift touch-placed touch-placed-panel touch-scaled end-text guest-stop end-log-text stop-frame language left-out pica-stop-frame end-log-refused end-log-file record record-prune record-scripted record-nolink save-repair save-symlink shader-repair shader-symlink state-save state-load state-refused state-renderer state-start state-start-bad state-load-busy state-load-input state-stale-chord state-load-exit3 state-load-bad-renderer state-load-after-stop state-load-after-end-none mark focus-lost counter counter-measure counter-scripted counter-restart counter-forced measure-present measure-pictures measure-display present-queue present-queue-run present-queue-early present-queue-late present-queue-no-timing present-queue-interval0 measure-gpu-margin measure-gpu-margin-1x measure-gpu-done late-cause measure-compositor measure-compositor-gpu measure-compositor-display measure-compositor-off queue-phase measure-phase measure-phase-off egl-ext-order refused-extra resume-unpaused measure-ontime measure-late measure-refresh late-unmeasured measure-partial"
+TA_CASES="normal lever exit session-fails session-fault spawn-fails spawn-fault boundary-fails quiet quiet-stubborn slow restart activity-end pause pause-changed pause-quiet pause-stop pause-early takeover takeover-paused stop-in-startup no-surfaceless gles-lacking window-config-pick window-config-run window-config-rgba window-config-none window-config-first timer-fails present-newest present-cap present-all skip-rules skip-low skip-high skip-1 skip-2 skip-3 present-changed present-changed-behind wake-audio wake-ring wake-held wake-held-late wake-held-screen wake-nice wake-nice-values place-nice place-cores place-both place-order place-mask ship-layout defaults panel-layout native-layout native-twice native-first-small native-small native-off gyro gyro-none gyro-options gyro-bounds gyro-stop-busy gyro-race touch-lift touch-placed touch-placed-panel touch-scaled end-text guest-stop end-log-text stop-frame language left-out pica-stop-frame end-log-refused end-log-file record record-prune record-scripted record-nolink save-repair save-symlink shader-repair shader-symlink state-save state-load state-refused state-renderer state-start state-start-bad state-load-busy state-load-input state-stale-chord state-load-exit3 state-load-bad-renderer state-load-after-stop state-load-after-end-none mark focus-lost counter counter-measure counter-scripted counter-restart counter-forced measure-present measure-pictures measure-display present-queue present-queue-run present-queue-early present-queue-late present-queue-no-timing present-queue-interval0 measure-gpu-margin measure-gpu-margin-1x measure-gpu-done late-cause measure-compositor measure-compositor-gpu measure-compositor-display measure-compositor-off queue-phase measure-phase measure-phase-off egl-ext-order refused-extra resume-unpaused measure-ontime measure-late measure-refresh late-unmeasured measure-partial"
 TA_CASES=$(printf '%s\n' $TA_CASES | awk '!seen[$0]++' | tr '\n' ' ')
 nat=0; bat=""
 for c in $TA_CASES; do
@@ -301,6 +302,133 @@ if [ "$tgb" -eq 0 ] && [ "$(tail -n 1 "$FIX/app/g_blit.txt")" = "PASS blit" ]; t
   echo "ok:   the app's blit on host GLES 3.2: placement on 640x480 and other surfaces, every pixel of the sharp 1.6x and 2.0x upscales, native 1:1, the fill lever, the smoothed upscale and the box-filtered 2x top including the 2.75 bound, with shaders that compile and run (g_blit)"
 else
   echo "FAIL: g_blit (exit $tgb):"; sed 's/^/      /' "$FIX/app/g_blit.txt"; fail=1
+fi
+
+# The d-pad words on the host JVM (tests/app/PadTest.java over app/src/dev/msr/app/Pad.java).
+JD=$FIX/app/java-pad; rm -rf "$JD"; mkdir -p "$JD"
+set +e
+{ javac -encoding UTF-8 -d "$JD" app/src/dev/msr/app/Pad.java tests/app/PadTest.java &&
+  timeout -s KILL 60 java -cp "$JD" dev.msr.app.PadTest; } >"$JD/out.txt" 2>&1; tpad=$?
+set -e
+if [ "$tpad" -eq 0 ] && [ "$(tail -n 1 "$JD/out.txt")" = "PASS pad" ]; then
+  echo "ok:   the d-pad hat samples, key OR, batched press/release order and focus release (PadTest)"
+else
+  echo "FAIL: PadTest (exit $tpad):"; sed 's/^/      /' "$JD/out.txt"; fail=1
+fi
+
+# Volume keys on the host JVM (tests/app/VolumeTest.java over app/src/dev/msr/app/Volume.java).
+JD=$FIX/app/java-volume; rm -rf "$JD"; mkdir -p "$JD"
+set +e
+{ javac -encoding UTF-8 -d "$JD" app/src/dev/msr/app/Volume.java tests/app/VolumeTest.java &&
+  timeout -s KILL 60 java -cp "$JD" dev.msr.app.VolumeTest; } >"$JD/out.txt" 2>&1; tvol=$?
+set -e
+if [ "$tvol" -eq 0 ] && [ "$(tail -n 1 "$JD/out.txt")" = "PASS volume" ]; then
+  echo "ok:   volume-key repeat pacing and the refused step's once-per-press panel (VolumeTest)"
+else
+  echo "FAIL: VolumeTest (exit $tvol):"; sed 's/^/      /' "$JD/out.txt"; fail=1
+fi
+
+# The settings on the host JVM (tests/app/SettingsTest.java over app/src/dev/msr/app/Settings.java).
+JD=$FIX/app/java-settings; rm -rf "$JD"; mkdir -p "$JD"
+set +e
+{ javac -encoding UTF-8 -d "$JD" app/src/dev/msr/app/Settings.java tests/app/SettingsTest.java &&
+  timeout -s KILL 60 java -cp "$JD" dev.msr.app.SettingsTest; } >"$JD/out.txt" 2>&1; tset=$?
+set -e
+if [ "$tset" -eq 0 ] && [ "$(tail -n 1 "$JD/out.txt")" = "PASS settings" ]; then
+  echo "ok:   setting precedence, ranges, override handling, stamp check and title languages (SettingsTest)"
+else
+  echo "FAIL: SettingsTest (exit $tset):"; sed 's/^/      /' "$JD/out.txt"; fail=1
+fi
+
+# The settings screen's words on the host JVM (tests/app/SettingsTextTest.java over
+# app/src/dev/msr/app/Settings.java and SettingsText.java).
+JD=$FIX/app/java-settings-text; rm -rf "$JD"; mkdir -p "$JD"
+set +e
+{ javac -encoding UTF-8 -d "$JD" app/src/dev/msr/app/Settings.java app/src/dev/msr/app/SettingsText.java tests/app/SettingsTextTest.java &&
+  timeout -s KILL 60 java -cp "$JD" dev.msr.app.SettingsTextTest; } >"$JD/out.txt" 2>&1; tstx=$?
+set -e
+if [ "$tstx" -eq 0 ] && [ "$(tail -n 1 "$JD/out.txt")" = "PASS settings-text" ]; then
+  echo "ok:   the settings screen's words and language labels, including Dutch 8 (SettingsTextTest)"
+else
+  echo "FAIL: SettingsTextTest (exit $tstx):"; sed 's/^/      /' "$JD/out.txt"; fail=1
+fi
+
+# The shader screen on the host JVM (tests/app/ShadersTest.java over app/src/dev/msr/app/Shaders.java).
+JD=$FIX/app/java-shaders; rm -rf "$JD"; mkdir -p "$JD"
+set +e
+{ javac -encoding UTF-8 -d "$JD" app/src/dev/msr/app/Shaders.java tests/app/ShadersTest.java &&
+  timeout -s KILL 60 java -cp "$JD" dev.msr.app.ShadersTest; } >"$JD/out.txt" 2>&1; tshad=$?
+set -e
+if [ "$tshad" -eq 0 ] && [ "$(tail -n 1 "$JD/out.txt")" = "PASS shaders" ]; then
+  echo "ok:   shader phases, result parsing, per-mille and English/German words (ShadersTest)"
+else
+  echo "FAIL: ShadersTest (exit $tshad):"; sed 's/^/      /' "$JD/out.txt"; fail=1
+fi
+
+# The look on the host JVM (tests/app/LookTest.java over app/src/dev/msr/app/Look.java).
+JD=$FIX/app/java-look; rm -rf "$JD"; mkdir -p "$JD"
+set +e
+{ javac -encoding UTF-8 -d "$JD" app/src/dev/msr/app/Look.java tests/app/LookTest.java &&
+  timeout -s KILL 60 java -cp "$JD" dev.msr.app.LookTest; } >"$JD/out.txt" 2>&1; tlook=$?
+set -e
+if [ "$tlook" -eq 0 ] && [ "$(tail -n 1 "$JD/out.txt")" = "PASS look" ]; then
+  echo "ok:   plain-colour panels' contrast for text, accent, refusal and focus ring (LookTest)"
+else
+  echo "FAIL: LookTest (exit $tlook):"; sed 's/^/      /' "$JD/out.txt"; fail=1
+fi
+
+# Source and script checks of the Android shell:
+# BACK moves the task to the back during a run and finishes only with no run (check-back.sh).
+set +e
+sh tests/app/check-back.sh >"$FIX/app/check-back.txt" 2>&1; tcb=$?
+set -e
+if [ "$tcb" -eq 0 ] && grep -qx 'BACK CHECK: PASS' "$FIX/app/check-back.txt"; then
+  echo "ok:   BACK moves the task to the back during a run and finishes only with no run (check-back.sh)"
+else
+  echo "FAIL: check-back.sh (exit $tcb):"; sed 's/^/      /' "$FIX/app/check-back.txt"; fail=1
+fi
+
+# start()'s parameter list matches across Main.java, app_android.cpp and t_app.cpp (check-jni-start.py).
+set +e
+python3 tests/app/check-jni-start.py >"$FIX/app/check-jni-start.txt" 2>&1; tcj=$?
+set -e
+if [ "$tcj" -eq 0 ] && grep -q '^JNI START CHECK: PASS ' "$FIX/app/check-jni-start.txt"; then
+  echo "ok:   start()'s parameters match across Main.java, app_android.cpp and t_app.cpp ($(tail -n 1 "$FIX/app/check-jni-start.txt"))"
+else
+  echo "FAIL: check-jni-start.py (exit $tcj):"; sed 's/^/      /' "$FIX/app/check-jni-start.txt"; fail=1
+fi
+
+# Main takes volume keys before Input.key/Android and steps on the volume thread with flags 0
+# (check-volume-keys.sh).
+set +e
+sh tests/app/check-volume-keys.sh >"$FIX/app/check-volume-keys.txt" 2>&1; tcv=$?
+set -e
+if [ "$tcv" -eq 0 ] && grep -qx 'VOLUME KEYS CHECK: PASS' "$FIX/app/check-volume-keys.txt"; then
+  echo "ok:   Main takes volume keys before Input.key/Android and steps on the volume thread with flags 0 (check-volume-keys.sh)"
+else
+  echo "FAIL: check-volume-keys.sh (exit $tcv):"; sed 's/^/      /' "$FIX/app/check-volume-keys.txt"; fail=1
+fi
+
+# push-game.sh copies code.elf, romfs.bin and input scripts, leaves equal copies, replaces stale
+# ones, refuses damaged copies, missing sources, bad names and no adb (check-push-game.sh).
+set +e
+sh tests/app/check-push-game.sh "$FIX/app-push" >"$FIX/app/check-push-game.txt" 2>&1; tcp=$?
+set -e
+if [ "$tcp" -eq 0 ] && grep -qx 'PUSH-GAME CHECK: PASS' "$FIX/app/check-push-game.txt"; then
+  echo "ok:   push-game.sh copies code.elf, romfs.bin and input scripts, leaves equal copies, replaces stale ones, refuses damaged copies, missing sources, bad names and no adb (check-push-game.sh)"
+else
+  echo "FAIL: check-push-game.sh (exit $tcp):"; sed 's/^/      /' "$FIX/app/check-push-game.txt"; fail=1
+fi
+
+# screen-check.py's --size scaling matches g_blit's sharp output and refuses wrong offsets/sizes
+# (check-screen.sh).
+set +e
+sh tests/app/check-screen.sh "$BUILD/app/g_blit" "$FIX/app-screen" >"$FIX/app/check-screen.txt" 2>&1; tcs=$?
+set -e
+if [ "$tcs" -eq 0 ] && grep -qx 'SCREEN-CHECK CHECK: PASS' "$FIX/app/check-screen.txt"; then
+  echo "ok:   screen-check.py --size scaling matches g_blit's sharp output and refuses wrong offsets/sizes (check-screen.sh)"
+else
+  echo "FAIL: check-screen.sh (exit $tcs):"; sed 's/^/      /' "$FIX/app/check-screen.txt"; fail=1
 fi
 
 area_done app

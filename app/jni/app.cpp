@@ -58,6 +58,7 @@
 #include "audio.h"
 #include "blit.h"
 #include "input.h"
+#include "motion.h"
 #include "fshader.h"
 #include "glcompat.h"
 #include "pairlink.h"
@@ -121,6 +122,7 @@ struct Options {
 // Where a run that did not end ok leaves its log (end_log.h): <files>/logs; "" = none (a path
 // too long).
   char logs[1100];
+  motion::Config gyro; // --ei gyro, gyrosens, gyroinvert (motion_options)
 };
 
 Options g_opt;
@@ -3793,6 +3795,23 @@ void* run(void*) {
   return nullptr;
 }
 
+// The intent's --ei gyro (0 off, any other value on), gyrosens (percent of the device's turn
+// given to the game, 1-1000) and gyroinvert (bit 0 yaw, bit 1 pitch; other bits ignored) as
+// motion_core's options. A sensitivity out of its range is not made up into one: the line names
+// it and aiming by motion is off for the run.
+motion::Config motion_options(int gyro, int sens, int invert) {
+  motion::Config c;
+  c.enable = gyro != 0;
+  c.sens_pct = sens;
+  c.invert = uint32_t(invert) & 3u;
+  if (!c.enable) LOG("motion: --ei gyro 0: aiming by motion is off");
+  if (c.enable && (sens < 1 || sens > 1000)) {
+    LOG("motion: FAIL --ei gyrosens %d is not 1-1000: aiming by motion is off", sens);
+    c.enable = false;
+  }
+  return c;
+}
+
 void* run_thread(void*) {
   run(nullptr);
   if (g_display != EGL_NO_DISPLAY)
@@ -3810,6 +3829,7 @@ void* run_thread(void*) {
 // to it: input.cpp writes on this same thread), the EGL surfaces and the context, the windows. On
 // the UI thread.
 void release_run(const char* why) {
+  motion_stop(); // the sensor thread ends with the run it was started for
   if (g_thread_live) {
     {
       std::lock_guard<std::mutex> l(g_present_mu);
@@ -3867,7 +3887,6 @@ uint64_t start(const Start& a) {
     return refuse("the imported RomFS extra (game_romfs)");
   if (a.shared_save != nullptr && a.shared_save[0] != '\0')
     return refuse("the shared save folder extra (shared_save)");
-  if (a.gyro != 0) return refuse("the gyroscope request (gyro)");
 // A string longer than its buffer is refused, not cut (a cut name could name another file).
   const char* const from[] = {a.files, a.libs, a.image, a.romfs, a.save, a.input, a.fault,
                               a.state, a.language, a.absolute_romfs};
@@ -3904,6 +3923,7 @@ uint64_t start(const Start& a) {
   for (int i = 0; i < 2; ++i) g_opt.screen_w[i] = a.screen_w[i], g_opt.screen_h[i] = a.screen_h[i];
   g_opt.smooth = a.smooth;
   g_opt.shot = a.shot;
+  g_opt.gyro = motion_options(a.gyro, a.gyro_sens, a.gyro_invert);
   g_opt.display[0] = a.top_display, g_opt.display[1] = a.bottom_display;
 // R3's counter, hidden at the start, and never shown in a measurement run - unless --ei
 // counter 1 asks for it, which shows it from the start, in any run, and lets R3 toggle it there.
@@ -3952,6 +3972,8 @@ uint64_t start(const Start& a) {
     LOG("FAIL start: no render thread");
   }
   g_run_id = ++g_runs; // released by its stop even without a thread (the windows)
+  // The gyroscope's thread, for the run's whole life (release_run stops it).
+  if (g_thread_live) motion_start(g_opt.gyro);
   LOG("run %llu started", (unsigned long long)g_run_id);
   return g_run_id;
 }
@@ -4023,6 +4045,7 @@ void pause(uint64_t id) {
   if (g_paused) return;
   g_paused = true;
   drop_surfaces();
+  motion_pause(); // the sensors off while the game is off the screen
   LOG("pause: run %llu, the surfaces are released", (unsigned long long)g_run_id);
 }
 
@@ -4036,6 +4059,7 @@ void resume(uint64_t id, void (*attach)(void* ctx), void* ctx) {
     const bool egl = g_display != EGL_NO_DISPLAY && g_context != EGL_NO_CONTEXT;
     const bool made = egl && make_surfaces();
     g_paused = false;
+    motion_resume(); // the sensors on; their first event only re-anchors (motion.h)
     LOG("resume: run %llu, surfaces %s", (unsigned long long)g_run_id,
         !egl ? "left to the render thread" : made ? "made" : "FAIL not made");
   }

@@ -43,6 +43,18 @@
 #include "platform_linux.h"
 #include "preload_keys.h"
 
+// app_log.h on the host: each line goes to the stand-in liblog (fake_audio.cpp), whose lines
+// fake::log_lines and fake::log_wait read. On Android app_android.cpp defines it, on the device
+// app/linux/main.cpp.
+void app_log(const char* fmt, ...) {
+  char line[4096];
+  va_list a;
+  va_start(a, fmt);
+  vsnprintf(line, sizeof line, fmt, a);
+  va_end(a);
+  __android_log_print(ANDROID_LOG_INFO, "MSR", "%s", line);
+}
+
 // EGL_PLATFORM_GBM_KHR's window surface on the fake: the "GBM surface" is a fake native window.
 EGLSurface eglCreatePlatformWindowSurface(EGLDisplay d, EGLConfig c, void* native, const EGLAttrib*) {
   return eglCreateWindowSurface(d, c, static_cast<ANativeWindow*>(native), nullptr);
