@@ -1,7 +1,7 @@
 #!/bin/sh
 # The app's core without Android: app/jni/shader_link.cpp is compiled for the host with only
-# the include paths the core needs (app/jni, runtime/pica, its replay, romtool/src) and none of
-# Android's or tests/app/fake's, and the headers it pulls in are listed: the check fails when
+# the include paths the core needs (app/jni, runtime/pica, its replay, runtime/guest, romtool/src)
+# and none of Android's or tests/app/fake's, and the headers it pulls in are listed: the check fails when
 # the core does not compile so, or when any header it includes is an Android one (a path through
 # android/ or aaudio/, a jni.h, a native window header) - also one that a later include path or a
 # directory beside the source would have found. What the core needs of Android it asks through
@@ -15,7 +15,7 @@ SRC=${2:-app/jni/shader_link.cpp}
 CXX=${CXX:-c++}
 mkdir -p "$OUT"
 FLAGS="-std=c++20 -Wall -Wextra -Werror -fno-exceptions -fno-rtti -DROMTOOL_NO_MAIN \
--I app/jni -I runtime/pica -I runtime/pica/replay -I romtool/src"
+-I app/jni -I runtime/pica -I runtime/pica/replay -I runtime/guest -I romtool/src"
 
 # shellcheck disable=SC2086
 if ! $CXX $FLAGS -M -MT core "$SRC" >"$OUT/core.d" 2>"$OUT/core-deps.txt"; then

@@ -162,7 +162,7 @@ set_target_properties(app_t_shader_link PROPERTIES OUTPUT_NAME t_shader_link
 function(add_app_t_app target out)
   add_executable(${target} tests/app/t_app.cpp app/jni/app.cpp app/jni/audio.cpp
                  app/jni/input_core.cpp tests/app/fake_audio.cpp tests/app/fake_platform.cpp
-                 tests/app/fake_sensor.cpp)
+                 tests/app/fake_sensor.cpp app/linux/text.cpp runtime/guest/title.cpp)
   target_include_directories(${target} PRIVATE tests/app/fake tests/app app/jni
                              runtime/pica/replay runtime/pica runtime/guest)
   target_compile_options(${target} PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)

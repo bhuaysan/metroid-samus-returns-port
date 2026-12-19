@@ -64,7 +64,10 @@
 #include "preload_keys.h"
 #include "private_dir.h"
 #include "end_log.h"
+#include "record.h"
 #include "counter.h"
+#include "menu.h"
+#include "png_store.h"
 #include "ontime.h"
 #include "queue_phase.h"
 #include "cbtime.h"
@@ -109,6 +112,9 @@ struct Options {
   int smooth; // core::Start's: 1 an upscaled screen is drawn with blit.h's area filter
   int shot; // core::Start's: the guest frame from which each panel's picture is written once
   int screen_w[2], screen_h[2]; // core::Start's: the screens' sizes at native 1; 0 the default
+  char state[64]; // --es state: the run starts from <files>/states/<state>; "" = from the start
+// Where the savestates live: <files>/states; set by the start's checks (run).
+  char states[1100];
 // Where a run that did not end ok leaves its log (end_log.h): <files>/logs; "" = none (a path
 // too long).
   char logs[1100];
@@ -157,10 +163,38 @@ std::atomic<bool> g_ended{false};
 // counter is hidden at every run's start.
 std::atomic<bool> g_counter{false}, g_counter_allowed{false};
 std::atomic<int> g_counter_drawn{-1}; // the value drawn last (-1: none), for the hide's line
-// The last line for the player, numbered by g_note_seq, under g_note_mu.
+// Savestates: the player's chord (chord.h, input_core.cpp) leaves its save or load here for the
+// render thread (boundary::kStateSave, kStateLoad; 0 none), which asks the guest for it at its
+// next frame (state_step). A save goes to kQuickState; a load starts (the menu's go to their
+// slot instead: the word's bits from 8 up, 1..menu::kSlots, name "slotN") a new guest and
+// session from it (run). The last line about it for the player is g_note, numbered by
+// g_note_seq, under g_note_mu.
+std::atomic<uint32_t> g_state_want{0};
+constexpr char kQuickState[] = "quick";
 std::mutex g_note_mu;
 char g_note[300] = "";
 uint32_t g_note_seq = 0, g_note_shown = 0; // g_note_shown: the UI thread's
+// The in-game menu (menu.h). g_menu_open is set by the input thread's menu key (core::
+// menu_toggle) and cleared by the render thread when the menu closes; while it is set the render
+// thread stays in menu_hold() at the top of its frame loop and takes the input thread's keys
+// from g_menu_keys (under g_menu_mu, woken by g_menu_cv). g_menu_ready: the run has shown a
+// picture the menu can stand on. g_menu is the render thread's, but for start(), which fills
+// its settings before the thread exists.
+std::atomic<bool> g_menu_open{false}, g_menu_ready{false};
+std::mutex g_menu_mu;
+std::condition_variable g_menu_cv;
+int g_menu_keys[16];
+int g_menu_nkeys = 0; // under g_menu_mu
+menu::State g_menu;
+int g_menu_render_now = 0; // the menu::kRenderList entry this run renders at; -1 none of them
+int g_menu_language_now = 0; // menu::Settings::language as this run started with it
+constexpr const char* kMenuQuit = "the player ended the game from the menu";
+// A line shown over the game for kToastNs after a savestate's answer or a left-out draw (the
+// render thread's).
+constexpr uint64_t kToastNs = 2500000000ull;
+char g_toast[64] = "";
+uint64_t g_toast_until = 0;
+uint32_t g_toast_seq = 0;
 bool g_thread_live = false; // the UI thread's: g_thread is to be joined
 EGLDisplay g_display = EGL_NO_DISPLAY;
 EGLContext g_context = EGL_NO_CONTEXT;
@@ -1040,7 +1074,11 @@ struct DisplayClock {
 // --shot (core::Start::shot): the panel's picture as it was just drawn, the whole surface, into
 // <files>/shot-top.ppm or shot-bottom.ppm (binary PPM, top row first). The read waits for the GPU,
 // so the run's times after it are not a measurement's.
+// With --shot the in-game menu's pictures are written too, each time the menu is drawn, as
+// shot-menu-top.ppm and shot-menu-bottom.ppm (g_shot_menu, set by menu_hold): what a device
+// check of the menu looks at.
 bool g_shot_due[2] = {false, false};
+bool g_shot_menu = false;
 void write_shot(int index, int width, int height) {
   const size_t row = size_t(width) * 4;
   uint8_t* px = static_cast<uint8_t*>(malloc(row * size_t(height)));
@@ -1048,7 +1086,8 @@ void write_shot(int index, int width, int height) {
   glPixelStorei(GL_PACK_ALIGNMENT, 1);
   glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, px);
   char path[1200];
-  snprintf(path, sizeof path, "%s/shot-%s.ppm", g_opt.files, index == 0 ? "top" : "bottom");
+  snprintf(path, sizeof path, "%s/shot-%s%s.ppm", g_opt.files, g_shot_menu ? "menu-" : "",
+           index == 0 ? "top" : "bottom");
   FILE* f = fopen(path, "wb");
   if (f != nullptr) {
     fprintf(f, "P6\n%d %d\n255\n", width, height);
@@ -1058,6 +1097,148 @@ void write_shot(int index, int width, int height) {
   }
   LOG("shot: %s %s, %dx%d", path, f != nullptr ? "written" : "not written", width, height);
   free(px);
+}
+
+// The in-game menu's picture over a screen (menu.h), and a toast's over the top one: a canvas of
+// half the surface's size per screen, painted on the CPU, uploaded as an RGBA texture and drawn
+// over the screen's image with its alpha, each canvas pixel on 2x2 surface pixels (nearest). All
+// on the render thread; the GL objects belong to the context they were made in (a savestate's
+// load starts a run with a new one).
+struct Overlay {
+  EGLContext in = EGL_NO_CONTEXT;
+  GLuint program = 0, tex[2] = {0, 0};
+  uint32_t* px[2] = {nullptr, nullptr};
+  int w[2] = {0, 0}, h[2] = {0, 0};
+  bool menu = false; // the menu's canvases are uploaded and shown on both screens
+  uint32_t toast_seq = 0; // the g_toast_seq the top's texture holds (when it holds a toast)
+  bool top_is_toast = false;
+};
+Overlay g_overlay;
+constexpr const char* kOverlayFragment =
+    "#version 300 es\n"
+    "precision mediump float;\n"
+    "uniform sampler2D image;\n"
+    "in vec2 uv;\n"
+    "out vec4 colour;\n"
+    "void main() { colour = texture(image, uv); }\n";
+
+// Screen `index`'s canvas for a surface of w x h, cleared of nothing: the painter fills it.
+menu::Canvas overlay_canvas(int index, int w, int h) {
+  Overlay& o = g_overlay;
+  const int cw = w / 2 > 0 ? w / 2 : 1, ch = h / 2 > 0 ? h / 2 : 1;
+  if (o.px[index] == nullptr || o.w[index] != cw || o.h[index] != ch) {
+    free(o.px[index]);
+    o.px[index] = static_cast<uint32_t*>(calloc(size_t(cw) * size_t(ch), 4));
+    o.w[index] = cw, o.h[index] = ch;
+  }
+  return {o.px[index], o.px[index] != nullptr ? cw : 0, o.px[index] != nullptr ? ch : 0};
+}
+
+// The canvas of screen `index` into its texture, in `context` (current on this thread). The
+// replay's unpack state is put back: it uploads the game's textures with its own.
+void overlay_upload(int index, EGLContext context) {
+  Overlay& o = g_overlay;
+  if (o.px[index] == nullptr) return;
+  if (o.in != context) { // another run's context: nothing of the last one is there
+    o.in = context;
+    o.program = glCreateProgram();
+    glAttachShader(o.program, compile(GL_VERTEX_SHADER, blit::kVertex));
+    glAttachShader(o.program, compile(GL_FRAGMENT_SHADER, kOverlayFragment));
+    glLinkProgram(o.program);
+    glUseProgram(o.program);
+    glUniform1i(glGetUniformLocation(o.program, "image"), 0);
+    glGenTextures(2, o.tex);
+    for (int i = 0; i < 2; ++i) {
+      glBindTexture(GL_TEXTURE_2D, o.tex[i]);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
+  }
+  GLint buffer = 0, align = 4, row = 0, skip_rows = 0, skip_px = 0;
+  glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &buffer);
+  glGetIntegerv(GL_UNPACK_ALIGNMENT, &align);
+  glGetIntegerv(GL_UNPACK_ROW_LENGTH, &row);
+  glGetIntegerv(GL_UNPACK_SKIP_ROWS, &skip_rows);
+  glGetIntegerv(GL_UNPACK_SKIP_PIXELS, &skip_px);
+  glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+  glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+  glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+  glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+  glActiveTexture(GL_TEXTURE0);
+  glBindTexture(GL_TEXTURE_2D, o.tex[index]);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, o.w[index], o.h[index], 0, GL_RGBA, GL_UNSIGNED_BYTE,
+               o.px[index]);
+  glBindBuffer(GL_PIXEL_UNPACK_BUFFER, GLuint(buffer));
+  glPixelStorei(GL_UNPACK_ALIGNMENT, align);
+  glPixelStorei(GL_UNPACK_ROW_LENGTH, row);
+  glPixelStorei(GL_UNPACK_SKIP_ROWS, skip_rows);
+  glPixelStorei(GL_UNPACK_SKIP_PIXELS, skip_px);
+}
+
+// In present(), after the screen's image: the menu's picture, or on the top screen a toast while
+// it is due. The blend function is the replay's to keep, so it is put back; blending is off at
+// every present's start (present()).
+void overlay_draw(int index, int width, int height, EGLContext context, GLuint vao) {
+  Overlay& o = g_overlay;
+  bool show = o.menu;
+  if (!show && index == 0 && g_toast_until != 0) {
+    if (now_ns() >= g_toast_until) {
+      g_toast_until = 0;
+    } else {
+      if (!o.top_is_toast || o.toast_seq != g_toast_seq || o.in != context) {
+        const menu::Canvas c = overlay_canvas(0, width, height);
+        if (c.w == 0) return;
+        menu::paint_toast(g_toast, c);
+        overlay_upload(0, context);
+        o.top_is_toast = true, o.toast_seq = g_toast_seq;
+      }
+      show = true;
+    }
+  }
+  if (!show || o.in != context || o.tex[index] == 0) return;
+  GLint src_rgb = GL_ONE, dst_rgb = GL_ZERO, src_a = GL_ONE, dst_a = GL_ZERO;
+  glGetIntegerv(GL_BLEND_SRC_RGB, &src_rgb);
+  glGetIntegerv(GL_BLEND_DST_RGB, &dst_rgb);
+  glGetIntegerv(GL_BLEND_SRC_ALPHA, &src_a);
+  glGetIntegerv(GL_BLEND_DST_ALPHA, &dst_a);
+  GLint eq_rgb = GL_FUNC_ADD, eq_a = GL_FUNC_ADD;
+  glGetIntegerv(GL_BLEND_EQUATION_RGB, &eq_rgb);
+  glGetIntegerv(GL_BLEND_EQUATION_ALPHA, &eq_a);
+  glEnable(GL_BLEND);
+  glBlendEquation(GL_FUNC_ADD);
+  glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+  glViewport(0, 0, width, height);
+  glBindSampler(0, 0);
+  glActiveTexture(GL_TEXTURE0);
+  glBindTexture(GL_TEXTURE_2D, o.tex[index]);
+  glUseProgram(o.program);
+  glBindVertexArray(vao);
+  glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+  glDisable(GL_BLEND);
+  glBlendEquationSeparate(GLenum(eq_rgb), GLenum(eq_a));
+  glBlendFuncSeparate(GLenum(src_rgb), GLenum(dst_rgb), GLenum(src_a), GLenum(dst_a));
+}
+
+// The menu's screenshot: with g_grab[index] set, present() keeps the surface's pixels as it
+// drew them (RGBA, GL's rows: the bottom one first) before any overlay.
+struct Grab {
+  bool due = false;
+  uint8_t* px = nullptr;
+  int w = 0, h = 0;
+};
+Grab g_grab[2];
+void grab_surface(int index, int width, int height) {
+  Grab& g = g_grab[index];
+  g.due = false;
+  free(g.px);
+  g.px = static_cast<uint8_t*>(malloc(size_t(width) * size_t(height) * 4));
+  g.w = width, g.h = height;
+  if (g.px == nullptr) return;
+  glPixelStorei(GL_PACK_ALIGNMENT, 1);
+  glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, g.px);
 }
 
 bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, uint32_t width,
@@ -1171,6 +1352,8 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, ui
       glDisable(GL_SCISSOR_TEST);
     }
   }
+  if (g_grab[index].due) grab_surface(index, s.width, s.height);
+  overlay_draw(index, s.width, s.height, context, vao);
   if (g_shot_due[index]) g_shot_due[index] = false, write_shot(index, s.width, s.height);
   if (g_opt.profile == 2) glFinish();
   const uint64_t blit_end_w = now_ns(), blit_end_c = count != nullptr ? cpu_ns() : 0;
@@ -1593,8 +1776,20 @@ struct Run {
 // The render thread's mask before run_cores pinned it, and whether it is.
   cpu_set_t run_cores_before;
   bool run_cores_set = false;
-// The guest's log, read for its title and STOP lines.
+// The state this run starts from ("" none) and its frame (the first the guest publishes);
+// <files>/states ("" when private_dir refused it); the guest's log; the player's request still
+// open (count << 8 | kind as app_state holds it, 0 none) and its directory; the last renderer
+// ask's frame and, when the app did not write its part, why; the state a load the guest took
+// starts the next run from (run()).
+  char from[1300] = "";
+  uint32_t first = 0;
+  char states[1200] = "";
   char guest_log[1400] = "";
+  uint32_t state_req = 0;
+  char state_dir[1300] = "";
+  uint32_t ask_frame = 0;
+  char ask_why[300] = "";
+  char load_next[1300] = "";
 // The guest's "guest: title <name>" line goes to logcat once (title_step).
   bool title_logged = false;
   uint32_t title_tries = 0;
@@ -1628,12 +1823,8 @@ bool skip_present(int rule, uint32_t newer, uint32_t in_row, bool changed) {
   return newer >= 1 && in_row < kMaxSkipped;
 }
 
-// input.h: the player's savestate chord (the UI thread). Savestates are not implemented here yet.
-void state_want(uint32_t kind) {
-  const char* what = kind == boundary::kStateSave ? "save"
-                     : kind == boundary::kStateLoad ? "load" : "request";
-  LOG("state: %s is not implemented in this build", what);
-}
+// input.h: the player's savestate chord (the UI thread); the render thread takes it (state_step).
+void state_want(uint32_t kind) { g_state_want.store(kind); }
 
 // The sound after a pause (wake_audio). Two answers from the moment the run is back (park()):
 //   fill   the stream stays paused and the guest may fill the whole ring (audio_high_water =
@@ -1722,17 +1913,29 @@ void end(Run& r, const char* why) {
   snprintf(r.ended, sizeof r.ended, "%s", why);
 }
 
-#ifdef MSR_PLAYER_MODE
-// A short line over the running game: the render thread's.
-__attribute__((format(printf, 1, 2))) void toast(const char* fmt, ...) {
+// A line for the player about a state: logged ("state: ...") and kept for the platform (g_note).
+__attribute__((format(printf, 1, 2))) void note(const char* fmt, ...) {
   char line[sizeof g_note];
   va_list ap;
   va_start(ap, fmt);
   vsnprintf(line, sizeof line, fmt, ap);
   va_end(ap);
-  LOG("toast: %s", line);
+  LOG("state: %s", line);
+  std::lock_guard<std::mutex> l(g_note_mu);
+  snprintf(g_note, sizeof g_note, "%s", line);
+  ++g_note_seq;
 }
-#endif
+
+// A short line over the running game (menu.h paint_toast; present() draws it): the render thread's.
+__attribute__((format(printf, 1, 2))) void toast(const char* fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(g_toast, sizeof g_toast, fmt, ap);
+  va_end(ap);
+  LOG("toast: %s", g_toast);
+  g_toast_until = now_ns() + kToastNs;
+  ++g_toast_seq;
+}
 
 // A log of run `r` in g_opt.logs - the end of its guest's log and `line` under the heading
 // `label` - with its path in `path`; false when the folder is refused or the write fails, logged
@@ -1818,6 +2021,48 @@ void title_step(Run& r) {
   if (line[0] == '\0') return;
   r.title_logged = true;
   LOG("guest: title %s", line);
+  g_menu.region = menu::region_of_title(line); // the languages the menu offers (menu.h)
+}
+
+// At each turn of the frame loop: the guest's answer to the open request, then the player's new
+// one. One request at a time (boundary.h, "Savestates"): a new one while one is open is refused
+// here. A refusal never ends the run; a load the guest took ends this guest (exit 7), and the
+// frame loop's end takes it (play, kStopped).
+void state_step(Run& r, boundary::Control& c) {
+  if (r.state_req != 0) {
+    const uint32_t a = boundary::load(c.guest_state);
+    if ((a >> 8) == (r.state_req >> 8) && (a & 0xFF) != boundary::kStateLoading) {
+      const bool save = (r.state_req & 0xFF) == boundary::kStateSave;
+      if ((a & 0xFF) == boundary::kStateSaved) {
+        note("saved: %s at frame %u", r.state_dir, r.ask_frame);
+        toast("Saved: %s", strrchr(r.state_dir, '/') + 1);
+      } else {
+        char why[300];
+        if (save && r.ask_why[0] != '\0') snprintf(why, sizeof why, "%s", r.ask_why);
+        else last_guest_line(r.guest_log, "guest: STATE ", why, sizeof why);
+        note("%s refused: %s", save ? "save" : "load",
+             why[0] != '\0' ? why : "(guest.log has no STATE line)");
+        toast("%s refused. The game goes on.", save ? "Save" : "Load");
+      }
+      r.state_req = 0;
+    }
+  }
+  const uint32_t word = g_state_want.exchange(0);
+  const uint32_t want = word & 0xFF, slot = word >> 8; // slot 0: the chords' kQuickState
+  // Only a save or a load is ever written: a kind-0 request would be taken and never answered.
+  if (want != boundary::kStateSave && want != boundary::kStateLoad) return;
+  const char* what = want == boundary::kStateSave ? "save" : "load";
+  if (r.state_req != 0) return note("%s refused: the last request is not answered yet", what);
+  if (r.states[0] == '\0')
+    return note("%s refused: the states directory was refused at the start", what);
+  if (slot == 0) snprintf(r.state_dir, sizeof r.state_dir, "%s/%s", r.states, kQuickState);
+  else snprintf(r.state_dir, sizeof r.state_dir, "%s/slot%u", r.states, unsigned(slot));
+  r.ask_why[0] = '\0';
+  if (!boundary::request_state(c, want, r.state_dir))
+    return note("%s refused: %s is longer than the boundary's %u bytes", what, r.state_dir,
+                boundary::kStatePathBytes - 1);
+  r.state_req = __atomic_load_n(&c.app_state, __ATOMIC_RELAXED); // the app's own word
+  LOG("state: %s of %s asked after frame %u", what, r.state_dir, r.k);
 }
 
 // The threads the sound after a wake depends on - this render thread, which replays every frame
@@ -1993,6 +2238,295 @@ bool park(Run& r, bool sound, const boundary::Control& c) {
   LOG("RESUME after %llu ms paused, at frame %u; the guest's waits that timed out in the pause: "
       "frame queue %u, audio %u", (unsigned long long)(ns / 1000000ull), r.k,
       boundary::load(c.guest_timeouts) - gt, boundary::load(c.audio_timeouts) - at);
+  return true;
+}
+
+// --- The in-game menu (menu.h) ---------------------------------------------------------------
+bool menu_pop(int* key) {
+  std::lock_guard<std::mutex> l(g_menu_mu);
+  if (g_menu_nkeys == 0) return false;
+  *key = g_menu_keys[0];
+  --g_menu_nkeys;
+  memmove(g_menu_keys, g_menu_keys + 1, size_t(g_menu_nkeys) * sizeof g_menu_keys[0]);
+  return true;
+}
+
+void menu_settings_path(char* path, size_t size) {
+  snprintf(path, size, "%s/settings.txt", g_opt.files);
+}
+
+// The menu's settings as they now are, into the run. The top screen's size is only kept: the
+// render targets are made at a run's start.
+void menu_apply(const menu::State& s, int brightness_before) {
+  g_counter.store(s.set.counter != 0);
+  input_dead_zone(s.set.dead_zone);
+  if (s.brightness >= 0 && s.brightness != brightness_before)
+    platform::set_brightness(s.brightness);
+}
+
+// What the menu shows of the run: the clock, the battery, the slots and the info page.
+void menu_view(const Run& r, const Screen* screen, menu::View* v) {
+  *v = menu::View();
+  const time_t now = time(nullptr);
+  struct tm tm;
+  if (now > 0 && localtime_r(&now, &tm) != nullptr)
+    strftime(v->clock, sizeof v->clock, "%H:%M", &tm);
+  v->battery = platform::battery();
+  v->render_now = g_menu_render_now;
+  v->language_now = g_menu_language_now;
+  v->language_auto = menu::language_of(g_menu.region, g_opt.language);
+  for (int i = 0; i < menu::kSlots && r.states[0] != '\0'; ++i) {
+    char dir[1300];
+    struct stat st;
+    snprintf(dir, sizeof dir, "%s/slot%d", r.states, i + 1);
+    if (stat(dir, &st) == 0 && S_ISDIR(st.st_mode) && localtime_r(&st.st_mtime, &tm) != nullptr)
+      strftime(v->slot[i], sizeof v->slot[i], "%m-%d %H:%M", &tm);
+  }
+  int n = 0;
+  char version[40] = "";
+  char path[1300];
+  snprintf(path, sizeof path, "%s/VERSION", g_opt.libs);
+  if (FILE* f = fopen(path, "r")) {
+    if (fgets(version, sizeof version, f) != nullptr) version[strcspn(version, "\n")] = '\0';
+    fclose(f);
+  }
+  version[strcspn(version, " ")] = '\0'; // "<git describe> <hash of the files>": the first
+  snprintf(v->info[n++], menu::kInfoCols, "MSR %.30s",
+           version[0] != '\0' ? version : "(no version file)");
+  snprintf(v->info[n++], menu::kInfoCols, "Top screen %ux%u, bottom %ux%u", screen[0].tex_h,
+           screen[0].tex_w, screen[1].tex_h, screen[1].tex_w);
+  snprintf(v->info[n++], menu::kInfoCols, "Frame %u", r.k);
+  n++;
+  snprintf(v->info[n++], menu::kInfoCols, "Screenshots and settings are in:");
+  // The run's folder, as many lines as it needs.
+  snprintf(path, sizeof path, "%s", g_opt.files);
+  for (size_t at = 0, len = strlen(path); at < len && n < menu::kInfoLines; at += 40)
+    snprintf(v->info[n++], menu::kInfoCols, "%.40s", path + at);
+}
+
+// Both screens as they are without the menu, top above bottom, into <files>/screenshots/
+// msr-<date>-<time>.png (png_store.h). `name` gets the file's name; false with `why`.
+bool menu_screenshot(char* name, size_t name_size, const char** why) {
+  const Grab& a = g_grab[0];
+  const Grab& b = g_grab[1];
+  *why = "no picture";
+  if (a.px == nullptr || b.px == nullptr) return false;
+  const int w = a.w > b.w ? a.w : b.w, h = a.h + b.h;
+  uint8_t* rgb = static_cast<uint8_t*>(calloc(size_t(w) * size_t(h), 3));
+  *why = "no memory";
+  if (rgb == nullptr) return false;
+  for (int s = 0; s < 2; ++s) {
+    const Grab& g = g_grab[s];
+    const int left = (w - g.w) / 2, top = s == 0 ? 0 : a.h;
+    for (int y = 0; y < g.h; ++y) { // GL's rows count from the bottom
+      const uint8_t* from = g.px + size_t(g.h - 1 - y) * size_t(g.w) * 4;
+      uint8_t* to = rgb + (size_t(top + y) * size_t(w) + size_t(left)) * 3;
+      for (int x = 0; x < g.w; ++x) memcpy(to + x * 3, from + x * 4, 3);
+    }
+  }
+  char dir[1200], path[1300];
+  snprintf(dir, sizeof dir, "%s/screenshots", g_opt.files);
+  mkdir(dir, 0755);
+  const time_t now = time(nullptr);
+  struct tm tm = {};
+  localtime_r(&now, &tm);
+  char stamp[32];
+  strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &tm);
+  snprintf(name, name_size, "msr-%s.png", stamp);
+  snprintf(path, sizeof path, "%s/%s", dir, name);
+  const bool ok = png_store::write(path, rgb, uint32_t(w), uint32_t(h));
+  free(rgb);
+  *why = "the file cannot be written";
+  LOG("MENU screenshot %s: %s, %dx%d", path, ok ? "written" : "FAIL not written", w, h);
+  return ok;
+}
+
+// At the top of the frame loop, while the menu is open: no frame is read (the guest waits on the
+// full frame queue, as in a pause, and the sink is paused), the screens keep their last pictures
+// and the menu is drawn over them, again after each key and when the clock's minute changes.
+// True when it held the run. *state gets a savestate's request the player chose (the menu closes
+// first: the guest must run to answer it), 0 none.
+bool menu_hold(Run& r, bool sound, const boundary::Control& c, EGLDisplay display,
+               EGLContext context, Screen* screen, GLuint program, GLuint vao, DisplayClock& clock,
+               uint32_t* state) {
+  *state = 0;
+  if (!g_menu_open.load()) return false;
+  menu::State& s = g_menu;
+  const menu::Settings before = s.set;
+  s.open = true, s.page = 0, s.sel = menu::kResume, s.confirm = false, s.message[0] = '\0';
+  s.set.counter = g_counter.load() ? 1 : 0; // R3 may have changed it
+  s.brightness = platform::brightness();
+  s.sizes = platform::chooses_size();
+  const uint64_t t0 = now_ns();
+  const uint32_t gt = boundary::load(c.guest_timeouts), at = boundary::load(c.audio_timeouts);
+  LOG("MENU opened after frame %u: no frame is read until it closes; the guest waits on the full "
+      "frame queue", r.k);
+  if (sound) audio::pause();
+  // Both screens' last pictures presented again, with what g_overlay and g_grab ask for. Under
+  // g_present_mu.
+  auto show = [&] {
+    for (int i = 0; i < 2; ++i) {
+      uint32_t rows = 0, tex_w = 0, tex_h = 0;
+      const GLuint image = session_screen_texture(r.session, i, &rows, &tex_w, &tex_h);
+      if (image == 0) continue;
+      uint64_t swap = 0, buffer = 0;
+      if (!present(display, context, screen[i], image, rows, tex_w, tex_h, program, vao, i, &swap,
+                   clock, false, &buffer, nullptr))
+        LOG("FAIL present display %d under the menu: EGL error 0x%x", g_opt.display[i],
+            eglGetError());
+    }
+    eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, context);
+  };
+  bool dirty = true, shot = false;
+  char clock_shown[sizeof(menu::View::clock)] = "";
+  while (!g_quit && s.open) {
+    int k;
+    while (s.open && menu_pop(&k)) {
+      if (k < 0 || k >= menu::kKeys) continue;
+      const int brightness = s.brightness;
+      dirty = true;
+      switch (menu::key(s, menu::Key(k))) {
+        case menu::kClose:
+          s.open = false;
+          break;
+        case menu::kSave:
+          *state = boundary::kStateSave | uint32_t(s.slot) << 8;
+          s.open = false;
+          break;
+        case menu::kLoad: {
+          char dir[1300];
+          struct stat st;
+          snprintf(dir, sizeof dir, "%s/slot%d", r.states, s.slot);
+          if (r.states[0] != '\0' && stat(dir, &st) == 0 && S_ISDIR(st.st_mode)) {
+            *state = boundary::kStateLoad | uint32_t(s.slot) << 8;
+            s.open = false;
+          } else {
+            char line[48];
+            snprintf(line, sizeof line, "Slot %d is empty.", s.slot);
+            menu::say(s, line);
+          }
+          break;
+        }
+        case menu::kShot:
+          shot = true;
+          break;
+        case menu::kQuit:
+          LOG("MENU: the player ends the game");
+          g_quit_why.store(kMenuQuit);
+          g_quit.store(true);
+          s.open = false;
+          break;
+        case menu::kSetting:
+          menu_apply(s, brightness);
+          break;
+        default:
+          break;
+      }
+    }
+    if (!s.open) break;
+    menu::View v;
+    menu_view(r, screen, &v);
+    if (strcmp(v.clock, clock_shown) != 0) dirty = true;
+    {
+      std::unique_lock<std::mutex> l(g_present_mu);
+      if (g_paused) { // the lid: the surfaces are gone; the menu is drawn again on the new ones
+        g_resume_cv.wait(l, [] { return !g_paused || g_quit.load(); });
+        dirty = true;
+        continue;
+      }
+      if (shot) {
+        shot = false;
+        g_overlay.menu = false;
+        g_grab[0].due = g_grab[1].due = true;
+        show();
+        char name[64];
+        const char* why = "";
+        char line[sizeof s.message];
+        if (menu_screenshot(name, sizeof name, &why)) snprintf(line, sizeof line, "Saved %.48s", name);
+        else snprintf(line, sizeof line, "No screenshot: %s.", why);
+        menu::say(s, line);
+        dirty = true;
+      }
+      if (dirty) {
+        const menu::Canvas top = overlay_canvas(0, screen[0].width, screen[0].height);
+        const menu::Canvas bottom = overlay_canvas(1, screen[1].width, screen[1].height);
+        if (top.w != 0 && bottom.w != 0) {
+          menu::paint_top(s, v, top);
+          menu::paint_bottom(s, v, bottom);
+          overlay_upload(0, context);
+          overlay_upload(1, context);
+          g_overlay.menu = true, g_overlay.top_is_toast = false;
+        }
+        if (g_opt.shot > 0) g_shot_menu = g_shot_due[0] = g_shot_due[1] = true;
+        show();
+        g_shot_menu = false;
+        snprintf(clock_shown, sizeof clock_shown, "%s", v.clock);
+        dirty = false;
+      }
+    }
+    std::unique_lock<std::mutex> l(g_menu_mu);
+    g_menu_cv.wait_for(l, std::chrono::milliseconds(500),
+                       [] { return g_menu_nkeys != 0 || g_quit.load(); });
+  }
+  s.open = false;
+  g_overlay.menu = false;
+  {
+    std::lock_guard<std::mutex> l(g_menu_mu);
+    g_menu_nkeys = 0;
+    g_menu_open.store(false);
+  }
+  if (memcmp(&before, &s.set, sizeof before) != 0) {
+    char path[1300];
+    menu_settings_path(path, sizeof path);
+    LOG("MENU settings %s: %s", path, menu::save(path, s.set) ? "written" : "FAIL not written");
+  }
+  const uint64_t ns = now_ns() - t0;
+  ++r.pauses;
+  r.paused_ns += ns;
+  r.pause_guest_timeouts += boundary::load(c.guest_timeouts) - gt;
+  r.pause_audio_timeouts += boundary::load(c.audio_timeouts) - at;
+  LOG("MENU closed after %llu ms, at frame %u%s", (unsigned long long)(ns / 1000000ull), r.k,
+      g_quit ? "; the run ends" : "");
+  return true;
+}
+
+// A run without an input script (the owner's play) is recorded. Makes <files>/recordings (0700),
+// deletes the oldest recordings but kRecordKeep - 1, makes the new one named by the start time and
+// copies the save directory `save` into it as it is before the guest starts. *dir is the new
+// recording's directory; false (and a FAIL line) when there is none: the run then goes on
+// unrecorded, the play is not stopped for its record.
+bool record_begin(const char* save, char* dir, size_t dir_size) {
+  char top[1200], why[128], name[32], base[24];
+  snprintf(top, sizeof top, "%s/recordings", g_opt.files);
+  if (private_dir(top, why, sizeof why) == PrivateDir::kRefused) {
+    LOG("FAIL record: %s refused: %s; the run is not recorded", top, why);
+    return false;
+  }
+  int deleted = 0;
+  if (!record_prune(top, kRecordKeep - 1, &deleted))
+    LOG("FAIL record: the old recordings in %s could not all be deleted (%d were)", top, deleted);
+  record_name(time(nullptr), base, sizeof base);
+  for (int i = 1;; ++i) {
+    if (i == 1) snprintf(name, sizeof name, "%s", base);
+    else snprintf(name, sizeof name, "%s-%d", base, i);
+    snprintf(dir, dir_size, "%s/%s", top, name);
+    if (mkdir(dir, 0700) == 0) break;
+    if (errno != EEXIST || i == 9) {
+      LOG("FAIL record: cannot make %s: %s; the run is not recorded", dir, strerror(errno));
+      return false;
+    }
+  }
+  char copy[1400];
+  snprintf(copy, sizeof copy, "%s/save", dir);
+  uint32_t files = 0;
+  uint64_t bytes = 0;
+  if (!record_copy_tree(save, copy, &files, &bytes)) {
+    LOG("FAIL record: the save %s was not copied whole (%u files); the run is not recorded", save,
+        files);
+    return false;
+  }
+  LOG("record: %s, the save before the run copied (%u files, %llu bytes), %d older deleted", dir,
+      files, (unsigned long long)bytes, deleted);
   return true;
 }
 
@@ -2180,7 +2714,29 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       LOG("shader preload: off (%u pairs listed)", preload_list.nold);
     }
   }
+  // The savestates live in <states>/<name>/ (boundary.h, "Savestates"); a directory that is
+  // refused leaves every save and load refused by name, the run goes on.
+  snprintf(r.states, sizeof r.states, "%s", g_opt.states);
+  const PrivateDir sts = private_dir(r.states, why_dir, sizeof why_dir);
+  if (sts == PrivateDir::kRepaired) LOG("repaired %s: %s, now 700", r.states, why_dir);
+  if (sts == PrivateDir::kRefused) {
+    LOG("FAIL states directory %s refused: %s; every save and load is refused", r.states, why_dir);
+    r.states[0] = '\0';
+  }
+  // A run from a state (--es state, or a load the guest took: run) has its session from the
+  // state's renderer.bin first: its frame is the boundary's first (create's first_frame).
   Session*& session = r.session;
+  if (r.from[0] != '\0') {
+    char bin[1400];
+    snprintf(bin, sizeof bin, "%s/renderer.bin", r.from);
+    session = session_open_state(bin, &r.first);
+    if (session == nullptr) {
+      note("load refused: %s: %s", r.from, session_line(nullptr));
+      return end(r, "start-up: the state's renderer part could not be loaded");
+    }
+    r.k = r.first;
+    LOG("state: the session starts from %s at frame %u", bin, r.first);
+  }
   if (g_opt.audio_hw < 1 || g_opt.audio_hw > int(boundary::kAudioRingFrames)) {
     LOG("FAIL audiohw %d: the high-water mark is 1-%u audio frames", g_opt.audio_hw,
         boundary::kAudioRingFrames);
@@ -2198,7 +2754,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   boundary::Map& m = r.m;
   const char* why;
   if (!boundary::create(path, uint32_t(g_opt.wait_ms), &m, &why, sound, uint32_t(g_opt.audio_hw),
-                        0)) {
+                        r.first)) {
     LOG("FAIL boundary: %s", why);
     m.control = nullptr; // create may fail after the mapping: the run has no control page
     return end(r, "start-up: the boundary file could not be made");
@@ -2210,8 +2766,10 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   LOG("audio %s, high-water %d frames", sound ? "on" : "off", g_opt.audio_hw);
   LOG("present: skip rule %d (%s)", g_opt.skip, kSkipName[g_opt.skip]);
   input_attach(m.control); // the UI thread's input goes into the block from now on
-  if (strcmp(g_opt.fault, "session") == 0) LOG("FAULT session: session_open() is not called");
-  else session = session_open();
+  if (r.from[0] == '\0') { // (a run from a state has its session already)
+    if (strcmp(g_opt.fault, "session") == 0) LOG("FAULT session: session_open() is not called");
+    else session = session_open();
+  }
   if (session == nullptr) {
     LOG("FAIL out of memory");
     return end(r, "start-up: no replay session");
@@ -2230,13 +2788,34 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     LOG("pica: the first draw at or after frame %d stops (the intent's pica_stop_frame)",
         g_opt.pica_stop_frame);
   }
-  // Every run writes <files>/guest.log itself, made anew (a symlink of an earlier run is
-  // removed, never followed).
+  // An owner's play (no input script) is recorded (record_begin). Its log is the recording's
+  // guest.log, and <files>/guest.log a symlink to it; any other run writes <files>/guest.log
+  // itself, made anew (a symlink of an earlier run is removed, never followed). The core reads
+  // the guest's log by its own path (r.guest_log), never through the symlink: on a file system
+  // without symlinks (exFAT, BananaOS's /data: symlink() fails with EPERM) the link is missing
+  // and only the line below says so; the run, its title line and its end log hold.
+  char rec[1300], rec_input[1400], rec_log[1400];
+  // A run from a state is not recorded (the guest refuses it: a recording replays from the start).
+  if (g_opt.input[0] == '\0' && r.from[0] != '\0')
+    LOG("record: none, a run from a state is not recorded");
+  const bool recorded =
+      g_opt.input[0] == '\0' && r.from[0] == '\0' && record_begin(save, rec, sizeof rec);
   unlink(log);
   snprintf(r.guest_log, sizeof r.guest_log, "%s", log);
+  if (recorded) {
+    snprintf(rec_input, sizeof rec_input, "%s/play.input", rec);
+    snprintf(rec_log, sizeof rec_log, "%s/guest.log", rec);
+    snprintf(r.guest_log, sizeof r.guest_log, "%s", rec_log);
+    char target[1400];
+    snprintf(target, sizeof target, "%s", rec + strlen(g_opt.files) + 1); // recordings/<name>
+    strncat(target, "/guest.log", sizeof target - strlen(target) - 1);
+    if (symlink(target, log) != 0)
+      LOG("record: no link %s -> %s (%s); the guest's log is %s", log, target, strerror(errno),
+          rec_log);
+  }
   posix_spawn_file_actions_t actions;
   posix_spawn_file_actions_init(&actions);
-  posix_spawn_file_actions_addopen(&actions, 1, log,
+  posix_spawn_file_actions_addopen(&actions, 1, recorded ? rec_log : log,
                                    O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
   posix_spawn_file_actions_adddup2(&actions, 1, 2);
   char* argv[] = {guest, image, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
@@ -2277,9 +2856,12 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     argv[argc++] = const_cast<char*>("100");
   }
   // The player's language, which the guest's cfg:u answers when the game has it
-  // (runtime/guest/title.cpp). Passed only as the guest accepts it (2 to 8 letters a-z); anything
+  // (runtime/guest/title.cpp). The in-game menu's choice (menu.h, settings.txt) wins; with Auto
+  // it is the platform's. Passed only as the guest accepts it (2 to 8 letters a-z); anything
   // else is named here and left out: the game's default.
-  const char* language = g_opt.language;
+  const char* language = menu::language_code(g_menu.set.language);
+  if (language[0] != '\0') LOG("guest: language %s, the menu's choice", language);
+  else language = g_opt.language;
   bool language_ok = strlen(language) >= 2 && strlen(language) <= 8;
   for (const char* p = language; *p != '\0'; ++p) language_ok = language_ok && *p >= 'a' && *p <= 'z';
   if (language_ok) {
@@ -2298,6 +2880,18 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   if (g_opt.input[0] != '\0') {
     argv[argc++] = const_cast<char*>("--input-script");
     argv[argc++] = input;
+  }
+  if (recorded) { // what HID takes from this app, as a script
+    argv[argc++] = const_cast<char*>("--record-input");
+    argv[argc++] = rec_input;
+  }
+  // A load on the device leaves the player's own saves alone - the guest loads with this run's
+  // --save-dir as it is (--state-saves live), never the state's copy of them.
+  if (r.from[0] != '\0') {
+    argv[argc++] = const_cast<char*>("--state-load");
+    argv[argc++] = r.from;
+    argv[argc++] = const_cast<char*>("--state-saves");
+    argv[argc++] = const_cast<char*>("live");
   }
 // a run ended during its start (stop or a takeover during the depth check)
 // starts no guest only to ask it to stop and kill it.
@@ -2322,10 +2916,11 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
         r.run_nice_before, g != 0 ? ", failed for the guest: " : "", g != 0 ? strerror(g) : "");
   }
   LOG("guest started: %s pid %d (spawn %d), image %s, romfs %s, save %s, frames %s, wait %d ms, "
-      "swap interval %d, input %s, lever %d, render tid %d", guest, int(child),
-      sp, image, has_romfs ? romfs : "none", save, g_opt.frames > 0 ? frames : "no limit",
-      g_opt.wait_ms, g_opt.interval, g_opt.input[0] ? input : "none", g_opt.lever,
-      int(gettid()));
+      "swap interval %d, input %s, record %s, lever %d, render tid %d, state %s", guest,
+      int(child), sp, image, has_romfs ? romfs : "none", save,
+      g_opt.frames > 0 ? frames : "no limit", g_opt.wait_ms, g_opt.interval,
+      g_opt.input[0] ? input : "none", recorded ? rec_input : "none", g_opt.lever, int(gettid()),
+      r.from[0] ? r.from : "none");
   if (sp != 0) {
     child = -1;
     LOG("FAIL the guest could not be started: posix_spawn %d (%s)", sp, strerror(sp));
@@ -2476,7 +3071,11 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     // CLOCK_MONOTONIC, which also runs while the app is paused or frozen, so a wait for a frame
     // that began before the pause starts again after it.
 // Rule 4: back from a pause the surfaces are new, so the next frame is shown whatever it holds.
-    if (park(r, sound, c)) {
+// The in-game menu holds the run the same way, on the surfaces it has (menu_hold).
+    uint32_t menu_state = 0;
+    if (park(r, sound, c) ||
+        menu_hold(r, sound, c, display, context, screen, program, vao, clock, &menu_state)) {
+      if (menu_state != 0) g_state_want.store(menu_state);
       waiting_since = 0, r.must_show = true;
       if (sound && !g_quit) { // the ring is filled before the stream starts
         r.wake = kWakeFill, r.resumed_ns = now_ns(), r.wake_streak = 0;
@@ -2489,6 +3088,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     if (g_quit) break;
     wake_step(r, c);
     title_step(r);
+    state_step(r, c); // the player's savestate requests and their answers
     if (!r.wake_counted && now_ns() - r.resumed_ns >= 3000000000ull) {
       r.wake_counted = true;
       wake_nice(r, false);
@@ -2538,16 +3138,44 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       continue;
     }
     if (got == boundary::Next::kAsk) {
-      LOG("FAIL savestate renderer request: savestates are not implemented in this build");
-      end(r, "a savestate renderer request is not implemented");
-      boundary::request_stop(m);
-      break;
+      // The guest asks for the renderer's part of a savestate (boundary.h, "Savestates"): it has
+      // published every frame before the state's and waits; the session has replayed them all
+      // (next() asks only when no frame waits), so it is exactly at the state's frame - unless a
+      // frame was lost, which the frame check refuses. renderer.bin goes into the guest's
+      // <dir>.tmp, which the guest then puts in place (replay.h, session_save).
+      uint32_t frame = 0;
+      char dir[boundary::kStatePathBytes], bin[boundary::kStatePathBytes + 16];
+      const uint32_t count = boundary::renderer_asked(c, &frame, dir);
+      // next() reads renderer_ask after frame_seq, so an ask may show before the last frame
+      // published ahead of it: a state ahead of the session is not answered yet - the next turn
+      // reads the frames before it, then sees the ask again.
+      if (frame > k) continue;
+      snprintf(bin, sizeof bin, "%s/renderer.bin", dir);
+      r.ask_frame = frame;
+      r.ask_why[0] = '\0';
+      if (frame != k)
+        snprintf(r.ask_why, sizeof r.ask_why, "the renderer is at frame %u, not the state's %u", k,
+                 frame);
+      else if (!session_save(session, bin))
+        snprintf(r.ask_why, sizeof r.ask_why, "the renderer's part: %s", session_line(session));
+      LOG("state: the renderer's part for frame %u %s%s", frame,
+          r.ask_why[0] ? "not written: " : "written", r.ask_why);
+      boundary::renderer_answer(m, count, r.ask_why[0] == '\0');
+      continue;
     }
     if (got == boundary::Next::kStopped) {
       if (bad) {
         LOG("FAIL frame %u: %s", k, why);
         boundary::request_stop(m); // the guest must not wait for ever on a ring nobody reads
         end(r, "a frame broke the frame queue's protocol");
+      } else if (r.state_req != 0 && (r.state_req & 0xFF) == boundary::kStateLoad &&
+                 boundary::load(c.guest_state) ==
+                     ((r.state_req & ~0xFFu) | boundary::kStateLoading)) {
+        // The guest took the player's load and ended (exit 7, "guest: END the app asked for a
+        // load"): run() starts the next run from the state, a new guest, boundary and session.
+        snprintf(r.load_next, sizeof r.load_next, "%s", r.state_dir);
+        snprintf(r.ended, sizeof r.ended, "the player loaded the state %.64s",
+                 strrchr(r.state_dir, '/') + 1);
       } else if (r.ended[0] == '\0') {
         snprintf(r.ended, sizeof r.ended, "the guest ended");
       }
@@ -2555,7 +3183,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     }
     const uint64_t w0 = now_ns();
     window.got(k, boundary::published_ns(m, k));
-    if (k == 0) r.first_wait_ns = w0 - waiting_since;
+    if (k == r.first) r.first_wait_ns = w0 - waiting_since;
     else if (w0 - waiting_since > r.longest_wait_ns) r.longest_wait_ns = w0 - waiting_since;
     waiting_since = 0;
     if (!stopping && measure_from != 0 && w0 >= measure_from && !counting) {
@@ -2715,6 +3343,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
           ok = false;
         }
         r.shown_of[i] = of, presented = true;
+        if (i == 1 && ok) g_menu_ready.store(true); // both screens hold a picture
         if (counted) app_shown += p1 - p0, app_present += now_ns() - p1;
       }
       const uint64_t rw = now_ns(), rc0 = late_on ? cpu_ns() : 0;
@@ -2771,7 +3400,9 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
 // (Run::stopped_by_app), not judged as a mismatch.
     const char* why = g_quit_why.load();
     end(r, why);
-    if (strcmp(why, kActivityEnded) == 0) r.ok = true, r.stopped_by_app = true;
+    // The menu's "Quit game" is the player's own end as well.
+    if (strcmp(why, kActivityEnded) == 0 || strcmp(why, kMenuQuit) == 0)
+      r.ok = true, r.stopped_by_app = true;
   }
   sched.stop();
   clock.late_on = false;
@@ -2797,6 +3428,8 @@ void leave_end_log(const Run& r, const char* end_line) {
 }
 
 void finish(Run& r) {
+  g_menu_ready.store(false); // no picture of a game is left to stand behind the menu
+  g_menu_open.store(false);
   wake_nice(r, false); // the render thread outlives the run
   run_nice(r, false); // the same
   run_cores(r, false); // lever (ii): the same
@@ -2922,6 +3555,35 @@ void finish(Run& r) {
     snprintf(g_end_text, sizeof g_end_text, "The run ended%s: %s", ok ? "" : " (FAIL)",
              r.ended[0] ? r.ended : "?");
   if (!ok) leave_end_log(r, end_line);
+}
+
+// A player's run has ended (a renderer's stop, a fault, its frames): the end line stays shown
+// with a hint, and the render thread waits here - its context, the last frame and the run's
+// boundary file kept - for a load chord: true when one asks for <states>/quick and that directory
+// is there (the new run's start checks its parts, and a start that fails ends back here); false
+// when the activity ends (g_quit). A save chord is refused with a note: no guest is left to save.
+bool wait_for_load() {
+  char dir[1300];
+  snprintf(dir, sizeof dir, "%s/%s", g_opt.states, kQuickState);
+  {
+    std::lock_guard<std::mutex> l(g_note_mu);
+    const size_t n = strlen(g_end_text);
+    snprintf(g_end_text + n, sizeof g_end_text - n, " (SELECT+L3+R3 loads the last state)");
+    g_ended.store(true);
+  }
+  LOG("state: the run has ended; SELECT+L3+R3 loads %s", dir);
+  while (!g_quit) {
+    const uint32_t want = g_state_want.exchange(0);
+    if (want == boundary::kStateSave) note("save refused: the run has ended, no game to save");
+    if (want == boundary::kStateLoad) {
+      struct stat st;
+      if (stat(dir, &st) == 0 && S_ISDIR(st.st_mode)) return true;
+      note("load refused: no state saved in %s", dir);
+    }
+    struct timespec t = {0, 20000000};
+    nanosleep(&t, nullptr);
+  }
+  return false;
 }
 
 void* run(void*) {
@@ -3057,6 +3719,11 @@ void* run(void*) {
 // The names the extras give: files of the app's private storage only. The romfs name is what
 // comes before its first ':'; the guest checks <offset>:<size> itself. The input script is
 // optional like the image; the guest checks its lines itself.
+  if (size_t(snprintf(g_opt.states, sizeof g_opt.states, "%s/states", g_opt.files)) >=
+      sizeof g_opt.states) {
+    LOG("END FAIL: start-up: the states directory's path is too long");
+    return nullptr;
+  }
   if (size_t(snprintf(g_opt.logs, sizeof g_opt.logs, "%s/logs", g_opt.files)) >= sizeof g_opt.logs) {
     LOG("end log: the logs directory's path is too long; no run leaves a log");
     g_opt.logs[0] = '\0';
@@ -3065,9 +3732,11 @@ void* run(void*) {
   if ((g_opt.image[0] != '\0' && !plain_name(g_opt.image, strlen(g_opt.image))) ||
       (g_opt.romfs[0] != '\0' && (colon == nullptr || !plain_name(g_opt.romfs, size_t(colon - g_opt.romfs)))) ||
       !plain_name(g_opt.save, strlen(g_opt.save)) ||
-      (g_opt.input[0] != '\0' && !plain_name(g_opt.input, strlen(g_opt.input)))) {
-    LOG("FAIL image \"%s\", romfs \"%s\", save \"%s\", input \"%s\": each must name a "
-        "file in %s", g_opt.image, g_opt.romfs, g_opt.save, g_opt.input, g_opt.files);
+      (g_opt.input[0] != '\0' && !plain_name(g_opt.input, strlen(g_opt.input))) ||
+      (g_opt.state[0] != '\0' && !plain_name(g_opt.state, strlen(g_opt.state)))) {
+    LOG("FAIL image \"%s\", romfs \"%s\", save \"%s\", input \"%s\", state \"%s\": each "
+        "must name a file in %s", g_opt.image, g_opt.romfs, g_opt.save, g_opt.input, g_opt.state,
+        g_opt.files);
     LOG("END FAIL: start-up: an extra names no plain file");
     return nullptr;
   }
@@ -3079,11 +3748,41 @@ void* run(void*) {
     LOG("END FAIL: start-up: an unknown fault");
     return nullptr;
   }
-  Run r;
-  play(r, display, context, screen, program, vao, gpu_timer, clock);
-  finish(r);
-  if (r.session != nullptr) session_close(r.session); // its GL objects: the context is current
-  g_boundary = r.m; // stop unmaps it (also one create left half made)
+  // A run the player plays (not measured, not profiled, no input script): after its end, a load
+  // chord starts a run from the last state (wait_for_load); a guest's own STOP does not wait.
+  const bool player = g_opt.measure_s <= 0 && g_opt.profile == 0 && g_opt.input[0] == '\0';
+  // --es state <name> starts the run from <states>/<name>; a load the guest took (play, the
+  // player's SELECT+L3+R3) ends this run and starts the next from that state - a new guest (it
+  // cannot replace its threads in place, boundary.h "Savestates"), boundary file and session.
+  // Each run has its own END line.
+  char from[1300] = "";
+  if (g_opt.state[0] != '\0') snprintf(from, sizeof from, "%s/%s", g_opt.states, g_opt.state);
+  for (;;) {
+    Run r;
+    snprintf(r.from, sizeof r.from, "%s", from);
+    play(r, display, context, screen, program, vao, gpu_timer, clock);
+    finish(r);
+    if (r.session != nullptr) session_close(r.session); // its GL objects: the context is current
+    const bool taken = r.load_next[0] != '\0' && r.ok && r.code == 7 && !g_quit;
+    const bool guest_stopped = r.exited && r.code == 3 && r.stop[0] == '\0';
+    if (!taken && (!player || guest_stopped || g_quit || !wait_for_load())) {
+      g_boundary = r.m; // stop unmaps it (also one create left half made)
+      break;
+    }
+    // The next run's boundary file is made at the same path: this one is unmapped first, once
+    // no UI-thread write into it is in flight (input_attach).
+    input_attach(nullptr);
+    if (r.m.base != nullptr) munmap(r.m.base, boundary::kFileBytes);
+    if (r.m.fd >= 0) close(r.m.fd);
+    if (taken) snprintf(from, sizeof from, "%s", r.load_next);
+    else snprintf(from, sizeof from, "%s/%s", g_opt.states, kQuickState);
+    {
+      std::lock_guard<std::mutex> l(g_note_mu);
+      g_end_text[0] = '\0';
+      g_ended.store(false);
+    }
+    note("loading %s: a new guest and renderer start from it", from);
+  }
 // The last frame stays on both screens until the activity ends.
   return nullptr;
 }
@@ -3156,18 +3855,16 @@ uint64_t start(const Start& a) {
     return refuse("the imported RomFS extra (game_romfs)");
   if (a.shared_save != nullptr && a.shared_save[0] != '\0')
     return refuse("the shared save folder extra (shared_save)");
-  if (a.state != nullptr && a.state[0] != '\0')
-    return refuse("the savestate extra (state)");
   if (a.gyro != 0) return refuse("the gyroscope request (gyro)");
 // A string longer than its buffer is refused, not cut (a cut name could name another file).
   const char* const from[] = {a.files, a.libs, a.image, a.romfs, a.save, a.input, a.fault,
-                              a.language};
+                              a.state, a.language};
   char* const to[] = {g_opt.files, g_opt.libs, g_opt.image, g_opt.romfs, g_opt.save, g_opt.input,
-                      g_opt.fault, g_opt.language};
+                      g_opt.fault, g_opt.state, g_opt.language};
   const size_t size[] = {sizeof g_opt.files, sizeof g_opt.libs, sizeof g_opt.image,
                          sizeof g_opt.romfs, sizeof g_opt.save, sizeof g_opt.input,
-                         sizeof g_opt.fault, sizeof g_opt.language};
-  for (int i = 0; i < 8; ++i) {
+                         sizeof g_opt.fault, sizeof g_opt.state, sizeof g_opt.language};
+  for (int i = 0; i < 9; ++i) {
     const char* const text = from[i] != nullptr ? from[i] : "";
     if (size_t(snprintf(to[i], size[i], "%s", text)) >= size[i]) {
       LOG("FAIL an extra or a directory name is longer than %zu bytes: %s", size[i] - 1, text);
@@ -3206,6 +3903,29 @@ uint64_t start(const Start& a) {
   g_quit_why.store("the activity ended");
   g_end_text[0] = '\0';
   g_ended.store(false);
+  g_state_want.store(0); // a chord of an earlier run is not this run's
+  // The in-game menu: its settings file gives the stick's dead zone and the top screen's size the
+  // player chose for the next start; the counter is this run's as the platform started it.
+  {
+    std::lock_guard<std::mutex> l(g_menu_mu);
+    g_menu_open.store(false);
+    g_menu_ready.store(false);
+    g_menu_nkeys = 0;
+  }
+  char settings[1300];
+  menu_settings_path(settings, sizeof settings);
+  g_menu = menu::State();
+  menu::load(settings, &g_menu.set);
+  g_menu.set.counter = a.counter_on == 1 ? 1 : 0;
+  input_dead_zone(g_menu.set.dead_zone);
+  g_menu_language_now = g_menu.set.language;
+  g_menu_render_now = g_opt.native != 1 ? 0 : -1;
+  for (int i = 0; i < menu::kRenders && g_opt.native == 1; ++i) {
+    const menu::Render& m = menu::kRenderList[i];
+    const int w = m.render[0] != 0 ? m.render[0] : 1024, h = m.render[1] != 0 ? m.render[1] : 768;
+    if (m.native == 1 && g_opt.screen_w[0] == w && g_opt.screen_h[0] == h)
+      g_menu_render_now = i;
+  }
   {
     std::lock_guard<std::mutex> l(g_note_mu);
     g_note[0] = '\0';
@@ -3224,15 +3944,30 @@ uint64_t start(const Start& a) {
 }
 
 bool menu_toggle() {
-  LOG("menu: not implemented in this build");
-  return false;
+  std::lock_guard<std::mutex> l(g_menu_mu);
+  if (g_menu_open.load()) {
+    if (g_menu_nkeys < int(sizeof g_menu_keys / sizeof g_menu_keys[0]))
+      g_menu_keys[g_menu_nkeys++] = menu::kKeyToggle;
+    g_menu_cv.notify_all();
+    return false;
+  }
+  if (!g_menu_ready.load() || !g_running.load() || g_ended.load() || g_quit.load()) {
+    LOG("menu: not opened: the run shows no picture yet, or has ended");
+    return false;
+  }
+  g_menu_nkeys = 0;
+  g_menu_open.store(true);
+  return true;
 }
 
-bool menu_showing() { return false; }
+bool menu_showing() { return g_menu_open.load(); }
 
 void menu_key(int key) {
-  (void)key;
-  LOG("menu: not implemented in this build");
+  std::lock_guard<std::mutex> l(g_menu_mu);
+  if (!g_menu_open.load()) return;
+  if (g_menu_nkeys < int(sizeof g_menu_keys / sizeof g_menu_keys[0]))
+    g_menu_keys[g_menu_nkeys++] = key;
+  g_menu_cv.notify_all();
 }
 
 void counter() {
