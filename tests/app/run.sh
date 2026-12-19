@@ -1,7 +1,7 @@
 #!/bin/sh
 # tests/app: the app's host tests of app/jni/resample.h, audio.cpp (audio.h, cbtime.h), chord.h,
 # counter.h, ontime.h, record.h, private_dir.h (with end_log.h), menu.h (with png_store.h),
-# shader_prep.h and motion_core.h, and app/linux/text.h.
+# shader_prep.h, shader_link.h (with preload_keys.h), motion_core.h and app/linux/text.h.
 # Run by tests/run.sh, or alone: sh tests/app/run.sh.
 . "$(dirname "$0")/../lib.sh"
 
@@ -146,6 +146,27 @@ if [ "$tsp" -eq 0 ] && [ "$(tail -n 1 "$FIX/app/t_shader_prep.txt")" = "PASS sha
   echo "ok:   the links before play: the stamp names versionCode, GL_RENDERER and GL_VERSION (any change relinks, a match makes no list and shows no screen), written only for a whole list whose every program linked (undecoded materials, a failed link, a stop, no driver or no list: none); four threads take each job once, job 0 first, a late stop for an older prepare does not stop the next one (t_shader_prep)"
 else
   echo "FAIL: t_shader_prep (exit $tsp):"; sed 's/^/      /' "$FIX/app/t_shader_prep.txt"; fail=1
+fi
+
+# The links before play without Android (app/jni/shader_link.cpp): compiled on the host with
+# only the core's include paths, no Android header.
+if sh tests/app/check-core-portable.sh "$FIX/app-shader-link-portable" app/jni/shader_link.cpp >"$FIX/app-shader-link-portable.txt" 2>&1 &&
+   grep -q '^CORE PORTABLE CHECK: PASS' "$FIX/app-shader-link-portable.txt"; then
+  echo "ok:   the links before play without Android: shader_link.cpp compiles on the host with only the core's include paths, no Android header"
+else
+  echo "FAIL: the links before play without Android:"; sed 's/^/      /' "$FIX/app-shader-link-portable.txt"; fail=1
+fi
+
+# The links before play on a stand-in EGL (tests/app/t_shader_link.cpp over app/jni/shader_link.cpp,
+# preload_keys.h and the real program list over a synthetic RomFS).
+SHL=$FIX/app/shader-link; rm -rf "$SHL"; mkdir -p "$SHL"
+set +e
+timeout -s KILL 60 "$BUILD/app/t_shader_link" "$SHL" >"$FIX/app/t_shader_link.txt" 2>&1; tshl=$?
+set -e
+if [ "$tshl" -eq 0 ] && [ "$(tail -n 1 "$FIX/app/t_shader_link.txt")" = "PASS shader_link" ]; then
+  echo "ok:   the links before play on a stand-in EGL: pbuffer and surfaceless contexts, every context and surface destroyed; stamp only for a whole list that all linked; key-file contents; an absent or stale seen table makes every instanced pair; refused RomFS specs; preload_keys read, write and room (t_shader_link)"
+else
+  echo "FAIL: t_shader_link (exit $tshl):"; sed 's/^/      /' "$FIX/app/t_shader_link.txt"; fail=1
 fi
 
 # The app's blit on the host's GLES 3.2 (tests/app/g_blit.cpp over app/jni/blit.h).

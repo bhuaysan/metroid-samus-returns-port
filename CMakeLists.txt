@@ -144,6 +144,17 @@ target_include_directories(pica_list PUBLIC runtime/pica/replay)
 target_link_libraries(pica_list PUBLIC pica)
 target_compile_options(pica_list PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
 
+# The links before play (app/jni/shader_link.cpp) on a stand-in EGL, GL, fshader and vshader,
+# with the real program list over a synthetic RomFS (tests/app/t_shader_link.cpp).
+add_executable(app_t_shader_link tests/app/t_shader_link.cpp app/jni/shader_link.cpp)
+target_include_directories(app_t_shader_link PRIVATE app/jni runtime/pica/replay tests/pica)
+# shader_link.cpp: o.why (256) takes the 1200-byte cache path; host GCC at -O2 warns of the cut.
+target_compile_options(app_t_shader_link PRIVATE -Wall -Wextra -Werror -Wno-format-truncation
+                       -fno-exceptions -fno-rtti)
+target_link_libraries(app_t_shader_link PRIVATE pica_list pthread)
+set_target_properties(app_t_shader_link PROPERTIES OUTPUT_NAME t_shader_link
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+
 # Its tests: one host program per tests/pica/t_<name>.cpp, built as build/pica/t_<name> and run
 # by tests/run.sh.
 file(GLOB PICA_TESTS CONFIGURE_DEPENDS tests/pica/t_*.cpp)
