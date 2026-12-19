@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The app. extractNativeLibs puts the 32-bit guest and its synthetic program on disk in the
+     native-library directory, where exec can reach them.
+     singleTop: an am start while the activity is on top reaches Main.onNewIntent.
+     enableOnBackInvokedCallback: BACK reaches Main's OnBackInvokedCallback (task to the back).
+     Storage: API 30+ through "all files access", 26-29 through WRITE_EXTERNAL_STORAGE with the
+     legacy paths (requestLegacyExternalStorage, read on 29).
+     SettingsScreen: the shell's settings, opened in its own task (taskAffinity) by class name. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="dev.msr.app" android:versionCode="1" android:versionName="0.1">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29" />
+    <application android:label="MSR" android:hasCode="true"
+        android:requestLegacyExternalStorage="true"
+        android:extractNativeLibs="true" android:debuggable="true">
+        <activity android:name=".Main" android:exported="true" android:launchMode="singleTop"
+            android:enableOnBackInvokedCallback="true"
+            android:theme="@android:style/Theme.NoTitleBar.Fullscreen" />
+        <activity android:name=".SettingsScreen" android:exported="true"
+            android:label="MSR Settings" android:taskAffinity=":settings"
+            android:theme="@android:style/Theme.NoTitleBar.Fullscreen" />
+    </application>
+</manifest>

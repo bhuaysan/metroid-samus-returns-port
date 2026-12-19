@@ -2,7 +2,8 @@
 # tests/app: the app's host tests of app/jni/resample.h, audio.cpp (audio.h, cbtime.h), chord.h,
 # counter.h, ontime.h, record.h, private_dir.h (with end_log.h), menu.h (with png_store.h),
 # shader_prep.h, shader_link.h (with preload_keys.h), motion_core.h, app.cpp (app_core.h,
-# ledger.h, queue_phase.h, input_core.cpp) and app/linux/text.h.
+# ledger.h, queue_phase.h, input_core.cpp, app_android.cpp, input.cpp, motion.cpp), the Android
+# shell's Java parts, its source checks and scripts, and app/linux/text.h.
 # Run by tests/run.sh, or alone: sh tests/app/run.sh.
 . "$(dirname "$0")/../lib.sh"
 
@@ -182,7 +183,7 @@ fi
 # The app's run seam on the host (tests/app/t_app.cpp over app/jni/app.cpp and the other app files
 # with the stand-ins in tests/app/fake_*, tests/app/fake_guest.cpp): one process per case.
 TA=$FIX/app/t-app; rm -rf "$TA"; mkdir -p "$TA"
-TA_CASES="normal lever exit session-fails session-fault spawn-fails spawn-fault boundary-fails quiet quiet-stubborn slow restart activity-end pause pause-changed pause-quiet pause-stop pause-early takeover takeover-paused stop-in-startup no-surfaceless gles-lacking window-config-pick window-config-run window-config-rgba window-config-none window-config-first timer-fails present-newest present-cap present-all skip-rules skip-low skip-high skip-1 skip-2 skip-3 present-changed present-changed-behind wake-audio wake-ring wake-held wake-held-late wake-held-screen wake-nice wake-nice-values place-nice place-cores place-both place-order place-mask ship-layout defaults panel-layout native-layout native-twice native-first-small native-small native-off touch-lift touch-placed touch-placed-panel touch-scaled end-text guest-stop end-log-text stop-frame language left-out pica-stop-frame end-log-refused end-log-file record record-prune record-scripted record-nolink save-repair save-symlink shader-repair shader-symlink state-save state-load state-refused state-renderer state-start state-start-bad state-load-busy state-load-input state-stale-chord state-load-exit3 state-load-bad-renderer state-load-after-stop state-load-after-end-none mark focus-lost counter counter-measure counter-scripted counter-restart counter-forced measure-present measure-pictures measure-display present-queue present-queue-run present-queue-early present-queue-late present-queue-no-timing present-queue-interval0 measure-gpu-margin measure-gpu-margin-1x measure-gpu-done late-cause measure-compositor measure-compositor-gpu measure-compositor-display measure-compositor-off queue-phase measure-phase measure-phase-off egl-ext-order refused-extra resume-unpaused measure-ontime measure-late measure-refresh late-unmeasured measure-partial"
+TA_CASES="normal lever exit session-fails session-fault spawn-fails spawn-fault boundary-fails quiet quiet-stubborn slow restart activity-end pause pause-changed pause-quiet pause-stop pause-early takeover takeover-paused stop-in-startup no-surfaceless gles-lacking window-config-pick window-config-run window-config-rgba window-config-none window-config-first timer-fails present-newest present-cap present-all skip-rules skip-low skip-high skip-1 skip-2 skip-3 present-changed present-changed-behind wake-audio wake-ring wake-held wake-held-late wake-held-screen wake-nice wake-nice-values place-nice place-cores place-both place-order place-mask ship-layout defaults panel-layout native-layout native-twice native-first-small native-small native-off gyro gyro-none gyro-options gyro-bounds gyro-stop-busy gyro-race touch-lift touch-placed touch-placed-panel touch-scaled end-text guest-stop end-log-text stop-frame language left-out pica-stop-frame end-log-refused end-log-file record record-prune record-scripted record-nolink save-repair save-symlink shader-repair shader-symlink state-save state-load state-refused state-renderer state-start state-start-bad state-load-busy state-load-input state-stale-chord state-load-exit3 state-load-bad-renderer state-load-after-stop state-load-after-end-none mark focus-lost counter counter-measure counter-scripted counter-restart counter-forced measure-present measure-pictures measure-display present-queue present-queue-run present-queue-early present-queue-late present-queue-no-timing present-queue-interval0 measure-gpu-margin measure-gpu-margin-1x measure-gpu-done late-cause measure-compositor measure-compositor-gpu measure-compositor-display measure-compositor-off queue-phase measure-phase measure-phase-off egl-ext-order refused-extra resume-unpaused measure-ontime measure-late measure-refresh late-unmeasured measure-partial"
 TA_CASES=$(printf '%s\n' $TA_CASES | awk '!seen[$0]++' | tr '\n' ' ')
 nat=0; bat=""
 for c in $TA_CASES; do
@@ -221,5 +222,6 @@ if [ "$tgb" -eq 0 ] && [ "$(tail -n 1 "$FIX/app/g_blit.txt")" = "PASS blit" ]; t
 else
   echo "FAIL: g_blit (exit $tgb):"; sed 's/^/      /' "$FIX/app/g_blit.txt"; fail=1
 fi
+
 
 area_done app
