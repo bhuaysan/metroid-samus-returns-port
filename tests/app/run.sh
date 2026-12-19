@@ -401,6 +401,17 @@ else
   echo "FAIL: LookTest (exit $tlook):"; sed 's/^/      /' "$JD/out.txt"; fail=1
 fi
 
+# The shared folder Samus-Returns/ is settled before sharedSaveDir/importedRomfs/showImport and a
+# refusal stops the start (source check; SharedFolderTest checks the rule itself).
+set +e
+python3 tests/app/check-shared-folder-order.py >"$FIX/app-shared-order.txt" 2>&1; tso=$?
+set -e
+if [ "$tso" -eq 0 ] && [ "$(tail -n 1 "$FIX/app-shared-order.txt")" = "SHARED FOLDER ORDER: PASS" ]; then
+  echo "ok:   the shared folder settled first: Main.startRun settles (and returns on a refusal) before sharedSaveDir/importedRomfs/showImport, settleFolder refuses with the words (check-shared-folder-order.py)"
+else
+  echo "FAIL: check-shared-folder-order.py:"; sed 's/^/      /' "$FIX/app-shared-order.txt"; fail=1
+fi
+
 # Source and script checks of the Android shell:
 # BACK moves the task to the back during a run and finishes only with no run (check-back.sh).
 set +e
