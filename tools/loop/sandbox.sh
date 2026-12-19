@@ -15,7 +15,13 @@
 # The allow-list is the one of the checkout this script lies in, never the one in <tree>: a
 # session that edits its own copy gains nothing.
 #
-# Settings: PI_HOME (default ~/.pi/agent), MODEL_UPSTREAM (default the DeepSeek API; tests).
+# Settings: PI_HOME (default ~/.pi/agent);
+#   PROVIDER   ds (the default): DeepSeek's own API, Pi's provider deepseek, model deepseek-flash;
+#              oc: OpenCode Go, Pi's provider opencode-go, model deepseek-v4.1-flash. The key is
+#              the provider's entry in Pi's auth.json. Only models of the chat-completions API
+#              pass the proxy; another one stops with "netproxy: STOP path not allowed".
+#   MODEL      another model of that provider
+#   MODEL_UPSTREAM   another address of the model API (tests)
 # Exit: the command's own; 2 for a wrong call or a missing part.
 set -eu
 
@@ -54,6 +60,13 @@ done
 tree=$(CDPATH= cd -- "$tree" && pwd -P)
 [ -z "$out" ] || [ -d "$out" ] || die "no such directory: $out"
 
+case "${PROVIDER:-ds}" in
+  ds) provider=deepseek upstream=https://api.deepseek.com model=deepseek-flash ;;
+  oc) provider=opencode-go upstream=https://opencode.ai/inference/go/openai/v1 model=deepseek-v4.1-flash ;;
+  *) die "unknown provider: $PROVIDER (ds or oc)" ;;
+esac
+model=${MODEL:-$model}
+
 NDK="$HOME/Tools/android-sdk/ndk"
 start='exec "$@"'
 path=/usr/bin:/usr/sbin
@@ -72,14 +85,16 @@ path=/usr/bin:/usr/sbin
 
 if [ "$net" -eq 1 ]; then
   [ -f "$PI_HOME/auth.json" ] || die "no Pi login: $PI_HOME/auth.json"
-  # Pi's own files: the program read-only, and a fresh configuration that keeps the maintainer's
-  # model choice and drops packages, MCP servers and the key.
+  # Pi's own files: the program read-only, and a fresh configuration with the provider and model
+  # named above, the maintainer's thinking level, and no packages, MCP servers or key.
   mkdir "$tmp/agent"
-  jq '{defaultProvider, defaultModel, defaultThinkingLevel}' "$PI_HOME/settings.json" >"$tmp/agent/settings.json"
+  jq --arg p "$provider" --arg m "$model" '{defaultProvider: $p, defaultModel: $m, defaultThinkingLevel}' \
+    "$PI_HOME/settings.json" >"$tmp/agent/settings.json"
   base='{}'
   [ ! -f "$PI_HOME/models.json" ] || base=$(cat "$PI_HOME/models.json")
-  printf '%s' "$base" | jq --arg url "http://127.0.0.1:$PORT/model" \
-    '{providers: {deepseek: ((.providers.deepseek // {}) + {baseUrl: $url, apiKey: "added-by-the-proxy"})}}' \
+  # The provider's base address applies to all of its models, so every request goes to the proxy.
+  printf '%s' "$base" | jq --arg p "$provider" --arg url "http://127.0.0.1:$PORT/model" \
+    '{providers: {($p): ((.providers[$p] // {}) + {baseUrl: $url, apiKey: "added-by-the-proxy"})}}' \
     >"$tmp/agent/models.json"
   [ ! -f "$PI_HOME/models-store.json" ] || cp "$PI_HOME/models-store.json" "$tmp/agent/"
   printf '%s\0' --bind "$tmp/agent" "$HOME/.pi/agent" >>"$tmp/args"
@@ -90,7 +105,7 @@ if [ "$net" -eq 1 ]; then
 
   python3 -I "$HERE/netproxy.py" --socket "$tmp/proxy.sock" \
     --allow "$HERE/../../docs/reference/ALLOWED-HOSTS" --auth "$PI_HOME/auth.json" \
-    --upstream "${MODEL_UPSTREAM:-https://api.deepseek.com}" &
+    --provider "$provider" --upstream "${MODEL_UPSTREAM:-$upstream}" &
   proxy=$!
   i=0
   while [ ! -S "$tmp/proxy.sock" ]; do
