@@ -1103,7 +1103,7 @@ void write_shot(int index, int width, int height) {
 // half the surface's size per screen, painted on the CPU, uploaded as an RGBA texture and drawn
 // over the screen's image with its alpha, each canvas pixel on 2x2 surface pixels (nearest). All
 // on the render thread; the GL objects belong to the context they were made in (a savestate's
-// load starts a run with a new one).
+// load restart keeps the same context).
 struct Overlay {
   EGLContext in = EGL_NO_CONTEXT;
   GLuint program = 0, tex[2] = {0, 0};
