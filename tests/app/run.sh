@@ -128,6 +128,87 @@ else
   echo "FAIL: t_linux_text (exit $tlt):"; sed 's/^/      /' "$FIX/app/t_linux_text.txt"; fail=1
 fi
 
+# The Linux shell's panels, clock, sound, input, command line, links and core on the host.
+if sh tests/app/check-banana.sh "$BUILD/app/msr-import" "$FIX/banana" >"$FIX/banana.txt" 2>&1; then
+  grep '^ok:' "$FIX/banana.txt"
+else
+  echo "FAIL: tests/app/check-banana.sh:"; grep -v '^ok:' "$FIX/banana.txt" | sed 's/^/      /' | tail -n 12; fail=1
+fi
+set +e
+timeout -s KILL 60 "$BUILD/app/t_linux_kms" >"$FIX/t_linux_kms.txt" 2>&1; tlk=$?
+timeout -s KILL 60 "$BUILD/app/t_linux_cli" >"$FIX/t_linux_cli.txt" 2>&1; tlc=$?
+mkdir -p "$FIX/linux-prelink"
+timeout -s KILL 60 "$BUILD/app/t_linux_prelink" "$FIX/linux-prelink" >"$FIX/t_linux_prelink.txt" 2>&1; tlpl=$?
+timeout -s KILL 60 "$BUILD/app/t_linux_evdev" >"$FIX/t_linux_evdev.txt" 2>&1; tle=$?
+timeout -s KILL 60 "$BUILD/app/t_linux_evdev_edges" >"$FIX/t_linux_evdev_edges.txt" 2>&1; tlee=$?
+timeout -s KILL 60 "$BUILD/app/t_linux_clock" >"$FIX/t_linux_clock.txt" 2>&1; tlx=$?
+mkdir -p "$FIX/linux-audio"
+timeout -s KILL 60 "$BUILD/app/t_linux_audio" "$FIX/linux-audio" >"$FIX/t_linux_audio.txt" 2>&1; tla=$?
+mkdir -p "$FIX/linux-core"
+timeout -s KILL 60 "$BUILD/app/t_linux_core" "$FIX/linux-core" "$BUILD/app/fake_guest" >"$FIX/t_linux_core.txt" 2>&1; tlr=$?
+mkdir -p "$FIX/linux-core-pair"
+timeout -s KILL 60 "$BUILD/app/t_linux_core" "$FIX/linux-core-pair" "$BUILD/app/fake_guest" 2 1 3900000 6 >"$FIX/t_linux_core_pair.txt" 2>&1; tlp=$?
+mkdir -p "$FIX/linux-core-pace3"
+timeout -s KILL 60 "$BUILD/app/t_linux_core" "$FIX/linux-core-pace3" "$BUILD/app/fake_guest" 2 1 3900000 6 3 >"$FIX/t_linux_core_pace3.txt" 2>&1; tl3=$?
+mkdir -p "$FIX/linux-core-unbounded"
+timeout -s KILL 60 "$BUILD/app/t_linux_core" "$FIX/linux-core-unbounded" "$BUILD/app/fake_guest" unbounded >"$FIX/t_linux_core_unbounded.txt" 2>&1; tlu=$?
+set -e
+if [ "$tlk" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_kms.txt")" = "PASS linux_kms" ]; then
+  echo "ok:   the Linux shell's panels: connector, mode and CRTC choice, refusals by name, mode set and page flips, held buffers returned, a stalled flip, a refused mode set, release and the flip thread (t_linux_kms)"
+else
+  echo "FAIL: t_linux_kms (exit $tlk):"; sed 's/^/      /' "$FIX/t_linux_kms.txt" | tail -n 12; fail=1
+fi
+if [ "$tle" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_evdev.txt")" = "PASS linux_evdev" ]; then
+  echo "ok:   the Linux shell's input over fake evdev devices: device roles, buttons and hat, SYN_REPORT packets, split records, stick and L3/R3, touch and off-image, lid as SLEEP, home hold, SYN_DROPPED and devices gone (t_linux_evdev)"
+else
+  echo "FAIL: t_linux_evdev (exit $tle):"; sed 's/^/      /' "$FIX/t_linux_evdev.txt" | grep -v '^      log: ' | tail -n 12; fail=1
+fi
+if [ "$tlee" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_evdev_edges.txt")" = "PASS linux_evdev_edges" ]; then
+  echo "ok:   the Linux shell's input edges: one-packet load chord, touchscreen last pixel, lid open, hat release, re-touch (t_linux_evdev_edges)"
+else
+  echo "FAIL: t_linux_evdev_edges (exit $tlee):"; sed 's/^/      /' "$FIX/t_linux_evdev_edges.txt" | grep -v '^      log: ' | tail -n 12; fail=1
+fi
+if [ "$tlx" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_clock.txt")" = "PASS linux_clock" ]; then
+  echo "ok:   the Linux shell's display clock on a fake DRM device: present times from flip events, frame and blanking timing, held flips, late/2+/early counting and pause, non-CLOCK_MONOTONIC refused (t_linux_clock)"
+else
+  echo "FAIL: t_linux_clock (exit $tlx):"; sed 's/^/      /' "$FIX/t_linux_clock.txt" | tail -n 12; fail=1
+fi
+if [ "$tla" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_audio.txt")" = "PASS linux_audio" ]; then
+  echo "ok:   the Linux shell's sound over a fake ALSA PCM: DSP-rate pacing, fade-in/out, underruns and xruns, dead device, pause/resume, startup silence, buffer and period edges (t_linux_audio)"
+else
+  echo "FAIL: t_linux_audio (exit $tla):"; sed 's/^/      /' "$FIX/t_linux_audio.txt" | tail -n 12; fail=1
+fi
+if [ "$tlr" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_core.txt")" = "PASS linux_core" ]; then
+  echo "ok:   the app core on the Linux platform over a fake DRM device: MEASURE pictures on the flip grid, queue timing, pacing, preload, the native and flip cases (t_linux_core)"
+else
+  echo "FAIL: t_linux_core (exit $tlr):"; sed 's/^/      /' "$FIX/t_linux_core.txt" | grep -v '^      log: ' | tail -n 12; fail=1
+fi
+if [ "$tlp" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_core_pair.txt")" = "PASS linux_core" ]; then
+  echo "ok:   the app core on the Linux platform at native 2 with the panels out of step and held flips together (t_linux_core 2 1 3900000 6)"
+else
+  echo "FAIL: t_linux_core 2 1 3900000 6 (exit $tlp):"; sed 's/^/      /' "$FIX/t_linux_core_pair.txt" | grep -v '^      log: ' | tail -n 12; fail=1
+fi
+if [ "$tl3" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_core_pace3.txt")" = "PASS linux_core" ]; then
+  echo "ok:   the app core's queueing by guest VBlanks with held flips: pictures three VBlanks apart go three refreshes apart on time, a load pause counted apart (t_linux_core 2 1 3900000 6 3)"
+else
+  echo "FAIL: t_linux_core 2 1 3900000 6 3 (exit $tl3):"; sed 's/^/      /' "$FIX/t_linux_core_pace3.txt" | grep -v '^      log: ' | tail -n 12; fail=1
+fi
+if [ "$tlu" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_core_unbounded.txt")" = "PASS linux_core" ]; then
+  echo "ok:   a preload with a reserve of 0 asks no room, logs no reserve and loads every listed pair (t_linux_core unbounded)"
+else
+  echo "FAIL: t_linux_core unbounded (exit $tlu):"; sed 's/^/      /' "$FIX/t_linux_core_unbounded.txt" | grep -v '^      log: ' | tail -n 12; fail=1
+fi
+if [ "$tlc" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_cli.txt")" = "PASS linux_cli" ]; then
+  echo "ok:   the Linux shell's command line: every option, default and refusal; a player's run start with sound, no gyro, the absolute RomFS seam and an in-files RomFS name (t_linux_cli)"
+else
+  echo "FAIL: t_linux_cli (exit $tlc):"; sed 's/^/      /' "$FIX/t_linux_cli.txt" | tail -n 12; fail=1
+fi
+if [ "$tlpl" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_prelink.txt")" = "PASS linux_prelink" ]; then
+  echo "ok:   the Linux shell's first-start links without a device: RomFS spec, build identity hash, panel progress and outcome text (t_linux_prelink)"
+else
+  echo "FAIL: t_linux_prelink (exit $tlpl):"; sed 's/^/      /' "$FIX/t_linux_prelink.txt" | tail -n 12; fail=1
+fi
+
 # The touch mapping and circle pad (tests/app/t_touch.cpp over app/jni/input.h and app/jni/blit.h).
 set +e
 timeout -s KILL 60 "$BUILD/app/t_touch" >"$FIX/app/t_touch.txt" 2>&1; ttu=$?
