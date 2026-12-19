@@ -188,7 +188,7 @@ int main(int argc, char** argv) {
   // --- pool ---
   {
     Fake f;
-    f.sleep_us = 500;  // 1036 jobs take 0.5 s on one thread: every thread starts long before
+    f.sleep_us = 500;  // every thread starts before the 1036 jobs run out
     Progress p;
     const uint32_t ran = run_pool(kThreads, f.jobs, Worker{&f, begin, job, end}, &p, nullptr);
     CHECK(ran == f.jobs && p.total.load() == f.jobs && p.done.load() == f.jobs);
