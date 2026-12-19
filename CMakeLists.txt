@@ -156,6 +156,31 @@ target_link_libraries(app_t_shader_link PRIVATE pica_list pthread)
 set_target_properties(app_t_shader_link PROPERTIES OUTPUT_NAME t_shader_link
                       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
 
+# The app's portable run core on the host (tests/app/t_app.cpp over app/jni/app.cpp, audio.cpp,
+# input_core.cpp, the host platform/audio/sensor stand-ins and the fake guest). The player-mode
+# build leaves out renderer stops (MSR_PLAYER_MODE). build/app/t_app_player runs the same cases.
+function(add_app_t_app target out)
+  add_executable(${target} tests/app/t_app.cpp app/jni/app.cpp app/jni/audio.cpp
+                 app/jni/input_core.cpp tests/app/fake_audio.cpp tests/app/fake_platform.cpp
+                 tests/app/fake_sensor.cpp)
+  target_include_directories(${target} PRIVATE tests/app/fake tests/app app/jni
+                             runtime/pica/replay runtime/pica runtime/guest)
+  target_compile_options(${target} PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+  target_link_libraries(${target} PRIVATE m pthread ${CMAKE_DL_LIBS})
+  set_target_properties(${target} PROPERTIES OUTPUT_NAME ${out}
+                        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+endfunction()
+add_app_t_app(app_t_app t_app)
+add_app_t_app(app_t_app_player t_app_player)
+target_compile_definitions(app_t_app_player PRIVATE MSR_PLAYER_MODE=1)
+
+# The fake guest the run tests start as <libs>/libguest.so.
+add_executable(app_fake_guest tests/app/fake_guest.cpp)
+target_compile_options(app_fake_guest PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+target_link_libraries(app_fake_guest PRIVATE pthread)
+set_target_properties(app_fake_guest PROPERTIES OUTPUT_NAME fake_guest
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+
 # Its tests: one host program per tests/pica/t_<name>.cpp, built as build/pica/t_<name> and run
 # by tests/run.sh.
 file(GLOB PICA_TESTS CONFIGURE_DEPENDS tests/pica/t_*.cpp)
