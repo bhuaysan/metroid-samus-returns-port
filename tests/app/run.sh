@@ -1,6 +1,7 @@
 #!/bin/sh
-# tests/app: the app's host tests of app/jni/resample.h, chord.h, counter.h, ontime.h, record.h
-# and private_dir.h (with end_log.h). Run by tests/run.sh, or alone: sh tests/app/run.sh.
+# tests/app: the app's host tests of app/jni/resample.h, chord.h, counter.h, ontime.h, record.h,
+# private_dir.h (with end_log.h), menu.h (with png_store.h) and motion_core.h, and app/linux/text.h.
+# Run by tests/run.sh, or alone: sh tests/app/run.sh.
 . "$(dirname "$0")/../lib.sh"
 
 mkdir -p "$FIX/app"
@@ -66,6 +67,42 @@ if [ "$tpd" -eq 0 ] && [ "$(tail -n 1 "$FIX/app/t_private_dir.txt")" = "PASS pri
   echo "ok:   the app's private directories: made 0700, six wider modes repaired to 0700, a symlink / dangling link / file / foreign uid / missing parent refused (t_private_dir); the end log's name and ordering, the guest log's last 64 KiB and the END line, a second log in a second past a planted symlink, the ten newest kept (a clock set back too), a failed write removed, a cut guest log ended, a directory with a log's name not pruned, a symlinked or missing logs folder refused"
 else
   echo "FAIL: t_private_dir (exit $tpd):"; sed 's/^/      /' "$FIX/app/t_private_dir.txt"; fail=1
+fi
+
+# The in-game menu without the run (tests/app/t_menu.cpp over app/jni/menu.h and png_store.h,
+# with app/linux/text.cpp and runtime/guest/title.cpp).
+MNU=$FIX/app/menu
+rm -rf "$MNU"; mkdir -p "$MNU"
+set +e
+timeout -s KILL 60 "$BUILD/app/t_menu" "$MNU" >"$FIX/app/t_menu.txt" 2>&1; tmn=$?
+set -e
+if [ "$tmn" -eq 0 ] && [ "$(tail -n 1 "$FIX/app/t_menu.txt")" = "PASS menu" ]; then
+  echo "ok:   the in-game menu: the list wraps, A on Resume, B and the menu key close it, the slot chosen on either savestate entry, each setting told and kept in its range, the game language offered for this title's EUR row as title.cpp has it, Quit game only at the second A, the settings file read back with bad lines left out, every line within the RG DS Plus's 40 columns, the chosen row and the top's bars painted, the screenshot's PNG read back block by block (t_menu)"
+else
+  echo "FAIL: t_menu (exit $tmn):"; sed 's/^/      /' "$FIX/app/t_menu.txt"; fail=1
+fi
+
+# Aiming by motion's pure half (tests/app/t_motion.cpp over app/jni/motion_core.cpp):
+# trapezoid integration on event timestamps, bias and re-acquisition, gaps, wrapping, options and
+# gravity on synthetic streams.
+set +e
+timeout -s KILL 60 "$BUILD/app/t_motion" >"$FIX/app/t_motion.txt" 2>&1; tmo=$?
+set -e
+if [ "$tmo" -eq 0 ] && [ "$(tail -n 1 "$FIX/app/t_motion.txt")" = "PASS motion" ]; then
+  echo "ok:   aiming by motion: 90 degrees about each axis within 2^-16 degree on jittered timestamps (yaw +Z, pitch +X, roll +Y), a biased noisy device at rest drifting under 0.5 degree in 60 s, a slow turn in the first still window refused or replaced by the windows at rest (never locked), a gap over 50 ms not integrated, the fraction carried, the wrap, sensitivity, inversion, enable; a linear ramp of rate exact (the trapezoid), a slow yaw after the bias's estimate a turn, not bias; an offset step after 150 s at rest re-estimated within 60 s, a slow turn broken by short holds and disagreeing slow pans never made a bias; the gravity none before an event, 1 g as 512 in the sensor's own axes, low-passed with tau 50 ms on the events' times, a reanchor taking the next event as is, clamped, none with enable off (t_motion)"
+else
+  echo "FAIL: t_motion (exit $tmo):"; sed 's/^/      /' "$FIX/app/t_motion.txt"; fail=1
+fi
+
+# Plain text on a panel (tests/app/t_linux_text.cpp over app/linux/text.cpp): the 5x7 font,
+# normalisation, wrapping and drawing.
+set +e
+timeout -s KILL 60 "$BUILD/app/t_linux_text" >"$FIX/app/t_linux_text.txt" 2>&1; tlt=$?
+set -e
+if [ "$tlt" -eq 0 ] && [ "$(tail -n 1 "$FIX/app/t_linux_text.txt")" = "PASS linux_text" ]; then
+  echo "ok:   plain text on a panel: its own 5x7 font (95 printable glyphs, each its own, '?' for any other byte), a player's text normalised (UTF-8 as one '?'), wrapped at spaces with long words cut, drawn at its scale and margin, an overflow ending in ... (t_linux_text)"
+else
+  echo "FAIL: t_linux_text (exit $tlt):"; sed 's/^/      /' "$FIX/app/t_linux_text.txt"; fail=1
 fi
 
 area_done app

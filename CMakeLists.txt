@@ -73,6 +73,29 @@ target_compile_options(app_t_private_dir PRIVATE -Wall -Wextra -Werror -fno-exce
 set_target_properties(app_t_private_dir PROPERTIES OUTPUT_NAME t_private_dir
                       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
 
+# Aiming by motion's pure half (app/jni/motion_core.cpp): gyroscope integration, bias, gravity.
+add_executable(app_t_motion tests/app/t_motion.cpp app/jni/motion_core.cpp)
+target_include_directories(app_t_motion PRIVATE app/jni)
+target_compile_options(app_t_motion PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+target_link_libraries(app_t_motion PRIVATE m)
+set_target_properties(app_t_motion PROPERTIES OUTPUT_NAME t_motion
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+
+# The in-game menu without the run (app/jni/menu.h) and its screenshot's PNG (app/jni/png_store.h),
+# with the panel text and the guest's title table.
+add_executable(app_t_menu tests/app/t_menu.cpp app/linux/text.cpp runtime/guest/title.cpp)
+target_include_directories(app_t_menu PRIVATE app/jni runtime/guest)
+target_compile_options(app_t_menu PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+set_target_properties(app_t_menu PROPERTIES OUTPUT_NAME t_menu
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+
+# Plain text on a panel (app/linux/text.cpp): the 5x7 font, normalisation, wrapping and drawing.
+add_executable(app_t_linux_text tests/app/t_linux_text.cpp app/linux/text.cpp)
+target_include_directories(app_t_linux_text PRIVATE app/linux)
+target_compile_options(app_t_linux_text PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+set_target_properties(app_t_linux_text PROPERTIES OUTPUT_NAME t_linux_text
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+
 # runtime/pica: the PICA200 command processor, no GL. Host code, 64-bit here and later Android
 # arm64: no exceptions, no RTTI.
 add_library(pica STATIC runtime/pica/pica.cpp runtime/pica/draw.cpp runtime/pica/transfer.cpp
