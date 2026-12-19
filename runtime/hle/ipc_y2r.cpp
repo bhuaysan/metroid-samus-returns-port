@@ -53,7 +53,15 @@ bool transfer_ok(const StateY2rTransfer& t, bool out, const StateRange* ranges =
     return true;
   const uint64_t span = transfer_span(t);
   if (span == 0) return false;
-  if (ranges != nullptr) return state_range_ok(ranges, ranges_n, t.addr, uint32_t(span), out);
+  if (ranges != nullptr) {
+    const uint32_t len = uint32_t(span);
+    if (state_range_ok(ranges, ranges_n, t.addr, len, out)) return true;
+    // A stored read-only range still refuses the output; a range freed since the transfer was
+    // set is accepted while the span lies in the heap or linear reservation, and convert()
+    // checks the live buffers again at StartConversion.
+    if (out && state_range_ok(ranges, ranges_n, t.addr, len, false)) return false;
+    return state_reservation_ok(t.addr, len);
+  }
   return guest_range_ok(t.addr, uint32_t(span)) &&
          (!out || guest_range_writable(t.addr, uint32_t(span)));
 }

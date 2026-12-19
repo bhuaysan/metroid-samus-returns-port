@@ -8,7 +8,8 @@
 //   V     the VBlank reader (highest priority): woken by every pair, so ready at each save
 //   A     WaitSynchronizationN with a 10 s timeout, signalled by V at frame 3    (a wait)
 //   B     WaitSynchronizationN with a 40 ms timeout that runs out (frame 2-3)    (a timed wait)
-//   C     ArbitrateAddress, signalled by V at frame 4                           (the arbiter)
+//   C     ArbitrateAddress on a heap page freed while it waits; V maps that page again and
+//         signals it at frame 4                                        (the arbiter, freed range)
 //   D     SleepThread 25 ms (frame 1-2)                                          (a sleep)
 //   H     holds the APT lock twice, waits on an event V signals at frame 5
 //   F     WaitSynchronizationN on the APT lock that H holds                      (a mutex)
@@ -24,11 +25,19 @@ uint32_t checked_svc_0x22(struct Regs* io, uint32_t seed);
 uint32_t checked_svc_0x0A(struct Regs* io, uint32_t seed);
 
 #define TIMEOUT 0x09401BFEu
+#define ARB_WORD 0x08000000u
 static uint64_t stacks[7][128];   // 1 KiB each; the tops are 8-byte aligned
-static volatile uint32_t done, arb_word, f_ran;
+static volatile uint32_t done, f_ran;
 static uint32_t ea, eb, eh, edone, edummy, lock, arbiter;
 static uint32_t a_list[2], b_list[1], f_list[1], h_list[1], v_list[1];
 
+static uint32_t control_memory(uint32_t op, uint32_t addr, uint32_t size, uint32_t perm,
+                                uint32_t* where) {
+  struct Regs m = {{op, addr, 0, size, perm, 0}};
+  svc_call(0x01, &m);
+  *where = m.r[1];
+  return m.r[0];
+}
 static uint32_t release(uint32_t m) {                 // ReleaseMutex
   struct Regs r = {{m, 0, 0, 0, 0, 0}};
   svc_call(0x14, &r);
@@ -45,7 +54,9 @@ static void thread_v(uint32_t seed) {                 // the VBlank reader
     CHECK(bad == 0 && w.r[0] == 0 && w.r[1] == 0);
     if (frame == 3) st_signal(ea);
     if (frame == 4) {
-      struct Regs g = {{arbiter, (uint32_t)&arb_word, 0, 1, 0, 0}};
+      uint32_t at = 0;
+      CHECK(control_memory(3, ARB_WORD, 0x1000, 3, &at) == 0 && at == ARB_WORD);
+      struct Regs g = {{arbiter, ARB_WORD, 0, 1, 0, 0}};
       svc_call(0x22, &g);                             // SIGNAL one: C
       CHECK(g.r[0] == 0);
     }
@@ -70,7 +81,7 @@ static void thread_b(uint32_t seed) {
   st_exit_thread();
 }
 static void thread_c(uint32_t seed) {                 // WAIT_IF_LESS_THAN 0 < 1
-  struct Regs w = {{arbiter, (uint32_t)&arb_word, 1, 1, 0, 0}};
+  struct Regs w = {{arbiter, ARB_WORD, 1, 1, 0, 0}};
   const uint32_t bad = checked_svc_0x22(&w, seed);
   st_report("C arbiter woken", w.r[0], w.r[1], bad);
   CHECK(bad == 0 && w.r[0] == 0);
@@ -143,7 +154,11 @@ void test_main(void) {
   st_create(thread_v, 0x18, 0x01000000u, stacks[6] + 128);
   st_create(thread_a, 0x20, 0x10000000u, stacks[0] + 128);
   st_create(thread_b, 0x21, 0x20000001u, stacks[1] + 128);
+  uint32_t arb_at = 0, arb_freed = 0;
+  CHECK(control_memory(3, ARB_WORD, 0x1000, 3, &arb_at) == 0 && arb_at == ARB_WORD);
+  *(volatile uint32_t*)ARB_WORD = 0;
   st_create(thread_c, 0x22, 0x30000002u, stacks[2] + 128);
+  CHECK(control_memory(1, ARB_WORD, 0x1000, 0, &arb_freed) == 0);   // freed while C waits
   st_create(thread_d, 0x23, 0x40000003u, stacks[3] + 128);
   st_create(thread_h, 0x25, 0x50000000u, stacks[4] + 128);
   st_create(thread_f, 0x24, 0x60000001u, stacks[5] + 128);

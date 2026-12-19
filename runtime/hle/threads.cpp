@@ -1085,13 +1085,15 @@ const char* threads_state_check(const StateThread* threads, uint32_t n, const St
       field = "stack top";
       value = s.stack_top;
     } else if (s.arbiter != kStateNone
-                   ? !state_range_ok(ranges, ranges_n, s.address, 4, false)
+                   ? !(state_range_ok(ranges, ranges_n, s.address, 4, false) ||
+                       state_reservation_ok(s.address, 4))
                    : !(s.address == 0 ||
-                       (s.address >= kGuestBase && s.address <= kGuestEnd - 4))) {
+                       state_range_ok(ranges, ranges_n, s.address, 4, false) ||
+                       state_reservation_ok(s.address, 4))) {
       // ArbitrateAddress checked guest_range_ok(address, 4): a waiting thread's address must
-      // lie in a stored range. After SIGNAL a thread keeps the address, and its range may have
-      // been freed since: a non-waiter's stale address only stays inside the guest reservation
-      // (and is zero before its first arbiter wait).
+      // lie in a stored range or, when its heap or linear range was freed since, still in that
+      // reservation. After SIGNAL a thread keeps the address the same way (and it is zero
+      // before its first arbiter wait); a static range's address is still stored.
       field = "arbiter address";
       value = s.address;
     }

@@ -21,7 +21,10 @@
 //             state: a load that lost it would make a new event); the conversion's settings
 //             sent once at the start (an 8x8 picture), a StartConversion at every frame of
 //             a picture that changes with the frame: its bytes and the event's state are
-//             printed (a load that lost a setting stops at StartConversion)
+//             printed (a load that lost a setting stops at StartConversion). Before frame 1
+//             SetSendingY names a heap page and SetReceiving a linear page, both freed before
+//             the save: the frame-1 state must load with transfers in the reservations, and the
+//             first frame sets both back to the static picture buffers before converting.
 static uint8_t path[32], buf[0x40];
 static uint32_t fs, archive, file, romfile, y2r, path_bytes;
 static const uint32_t zeros[3] = {0, 0, 0};
@@ -60,6 +63,13 @@ static void file_rw(uint32_t f, uint32_t command, uint32_t at, uint32_t size, vo
   }
   sv_send(f);
   CHECK(cmd[0] == (command & 0xFFFF0000u) + 0x80u && cmd[1] == 0 && cmd[2] == size);
+}
+static uint32_t control_memory(uint32_t op, uint32_t addr, uint32_t size, uint32_t perm,
+                                uint32_t* where) {
+  struct Regs m = {{op, addr, 0, size, perm, 0}};
+  svc_call(0x01, &m);
+  *where = m.r[1];
+  return m.r[0];
 }
 static uint32_t open_save(uint32_t flags) {
   sv_open_file(fs, archive, flags, 4, path, path_bytes);
@@ -117,10 +127,15 @@ void test_main(void) {
       {0x00010040u, 1}, {0x00030040u, 1}, {0x00050040u, 0}, {0x00070040u, 1},
       {0x001A0040u, 8}, {0x001C0040u, 8}, {0x00200040u, 2}, {0x00220040u, 0xFF}};
   for (uint32_t i = 0; i < 8; ++i) CHECK(y2r_send1(settings[i][0], settings[i][1]) == 0);
-  CHECK(y2r_transfer(0x00100102u, cv_y, 64, 8) == 0);   // SetSendingY
+  uint32_t at = 0, lin = 0, freed = 0;
+  CHECK(control_memory(3, 0x08000000u, 0x1000, 3, &at) == 0 && at == 0x08000000u);
+  CHECK(y2r_transfer(0x00100102u, (const void*)at, 64, 8) == 0);   // SetSendingY in the heap
+  CHECK(control_memory(0x10003u, 0, 0x1000, 3, &lin) == 0 && lin == 0x30002000u);
+  CHECK(y2r_transfer(0x00180102u, (const void*)lin, 192, 192) == 0);   // SetReceiving in linear
+  CHECK(control_memory(1, at, 0x1000, 0, &freed) == 0);
+  CHECK(control_memory(1, lin, 0x1000, 0, &freed) == 0);
   CHECK(y2r_transfer(0x00110102u, cv_u, 16, 4) == 0);   // SetSendingU
   CHECK(y2r_transfer(0x00120102u, cv_v, 16, 4) == 0);   // SetSendingV
-  CHECK(y2r_transfer(0x00180102u, cv_out, 192, 192) == 0);   // SetReceiving
   static uint8_t root[4] = {'/', 0, 0, 0};
   sv_open_dir(fs, archive, 4, root, 4);               // a directory session, closed below
   CHECK(t_cmd()[0] == 0x080b0042u && t_cmd()[1] == 0 && t_cmd()[3] != 0);
@@ -149,6 +164,10 @@ void test_main(void) {
     }
     uint32_t rs = 0;
     for (uint32_t i = 0; i < 16; ++i) rs = rs * 31u + buf[i];
+    if (frame == 1) {                                 // the freed transfers become valid buffers
+      CHECK(y2r_transfer(0x00100102u, cv_y, 64, 8) == 0);
+      CHECK(y2r_transfer(0x00180102u, cv_out, 192, 192) == 0);
+    }
     if (frame == 3 || frame == 7) CHECK(y2r_send(0x002C0000u) == 0);   // DriverFinalize
     if (frame == 5) CHECK(y2r_send(0x002B0000u) == 0);                 // DriverInitialize
     if (frame == 6) {
