@@ -146,7 +146,10 @@ list=$(tail -c +$(($(skip "$T/pkg/MSR.sh") + 1)) "$T/pkg/MSR.sh" | tar -tzf - | 
 cp "$T/pkg/MSR.sh" "$T/A.sh"; mkdir -p "$T/relA"; cp "$P/msr-linux" "$P/msr-import" "$T/relA/"; cp "$P/guest" "$T/relA/libguest.so"
 sh tools/linux/package.sh --bin "$P" --guest "$P/guest" "$T/pkg" >/dev/null 2>&1
 cmp -s "$T/A.sh" "$T/pkg/MSR.sh" && ok "the same files packed twice give the same MSR.sh" || no "package is not repeatable"
-if sh tools/linux/package.sh --bin "$P" --guest "$P/code.elf" "$T/pkg2" >/dev/null 2>&1; then no "package took code.elf as the guest"; else ok "package refuses a guest that is not a 32-bit ARM ELF"; fi
+if sh tools/linux/package.sh --bin "$P" --guest "$P/code.elf" "$T/pkg2" >/dev/null 2>&1; then no "package took code.elf as the guest"; else ok "package refuses a guest that is not a 32-bit NDK ARM ELF"; fi
+BADB="$T/badbin"; mkdir -p "$BADB"
+cp "$P/msr-linux" "$P/msr-import" "$BADB/"; cp "$P/guest" "$BADB/msr-linux"
+if sh tools/linux/package.sh --bin "$BADB" --guest "$P/guest" "$T/pkg3" >/dev/null 2>&1; then no "package took a 32-bit ARM guest as msr-linux"; else ok "package refuses a program that is not an AArch64 ELF"; fi
 # Release B: another msr-linux, so another version.
 printf 'b' >>"$P/msr-linux"
 sh tools/linux/package.sh --bin "$P" --guest "$P/guest" "$T/pkg" >/dev/null 2>&1; cp "$T/pkg/MSR.sh" "$T/B.sh"
