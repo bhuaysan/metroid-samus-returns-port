@@ -2646,9 +2646,7 @@ int main(int argc, char** argv) {
       char want[240];
       snprintf(want, sizeof want, "FAIL %s is not supported in this build: the start is refused", what);
       const char* l = fake::log_wait("FAIL ", 0, from);
-      check(l != nullptr && strstr(l, "is not supported in this build") != nullptr,
-            "the refusal is not logged by name");
-      (void)want;
+      check(l != nullptr && strcmp(l, want) == 0, "the refusal is not logged by name");
       check(fake::log_wait("guest started:", 100, from) == nullptr, "a guest started");
       check_released("after a refused extra");
     };
