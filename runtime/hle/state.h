@@ -124,6 +124,16 @@ inline bool state_range_ok(const StateRange* r, uint32_t n, uint32_t addr, uint3
       return true;
   return false;
 }
+// Whether [addr, addr + len) lies inside the application heap (0x08000000-0x10000000) or the
+// linear heap's reservation (0x30000000-0x38000000, docs/titles/msr.md sections 4 and 8;
+// 3dbrew "Memory layout"). A transfer or arbiter address stored before its range was freed is
+// still one a run could have stored while it remains in the reservation.
+inline bool state_reservation_ok(uint32_t addr, uint32_t len) {
+  constexpr uint32_t kHeapBase = 0x08000000, kHeapEnd = 0x10000000;
+  constexpr uint32_t kLinearBase = 0x30000000, kLinearEnd = 0x38000000;
+  return (addr >= kHeapBase && addr <= kHeapEnd && len <= kHeapEnd - addr) ||
+         (addr >= kLinearBase && addr <= kLinearEnd && len <= kLinearEnd - addr);
+}
 // The image's executable segment (guest.h Image::exec_addr, exec_size), as a load checks against.
 struct StateExec {
   uint32_t addr, size;
