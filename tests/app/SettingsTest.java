@@ -105,7 +105,7 @@ public final class SettingsTest {
         // The settings screen: what a file means on the screen ...
         Settings dflt = Settings.resolve(null, null);
         check(dflt.resolution() == 2 && dflt.aspect() && dflt.sensitivity() == 100,
-              "the defaults on the screen are 2x, 4:3 on (D46/D47), 100 %");
+              "the defaults on the screen are 2x, 4:3 on, 100 %");
         check(Settings.resolve(null, props("native", "0", "lever", "0")).resolution() == 0
                   && !Settings.resolve(null, props("lever", "0")).aspect(),
               "native 0 is 3DS (1x), lever 0 is 4:3 off");
