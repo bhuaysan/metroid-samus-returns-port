@@ -1053,6 +1053,18 @@ expect 0 "the sandbox hides what lies next to the tree and in the home directory
   box "$SB/tree" -- sh -c '[ "$(ls -A ..)" = tree ] && [ ! -e "$HOME/.config" ] && [ ! -e "$HOME/.ssh" ]'
 expect 0 "the sandbox keeps --ro read-only" \
   box --ro "$SB/ro" /run/fact "$SB/tree" -- sh -c 'grep -q fact /run/fact/fact && ! touch /run/fact/x 2>/dev/null'
+for part in build-tools/35 platforms/android-34 ndk/27 platform-tools cmdline-tools licenses; do
+  mkdir -p "$SB/sdk/$part"; echo tool >"$SB/sdk/$part/tool"
+done
+expect 0 "the sandbox shows the Android SDK's NDK, build tools and platforms read-only, and names the SDK" \
+  env ANDROID_SDK="$SB/sdk" PI_HOME="$SB/pi" sh tools/loop/sandbox.sh "$SB/tree" -- sh -c '
+    [ "$ANDROID_SDK" = "$1" ] &&
+    for p in ndk/27 build-tools/35 platforms/android-34; do
+      grep -q tool "$1/$p/tool" && ! touch "$1/$p/x" 2>/dev/null || exit 1
+    done' _ "$SB/sdk"
+expect 0 "but not its platform-tools (adb), cmdline-tools (downloads) or licenses" \
+  env ANDROID_SDK="$SB/sdk" PI_HOME="$SB/pi" sh tools/loop/sandbox.sh "$SB/tree" -- sh -c '
+    [ ! -e "$1/platform-tools" ] && [ ! -e "$1/cmdline-tools" ] && [ ! -e "$1/licenses" ]' _ "$SB/sdk"
 expect 0 "the sandbox has no network without --net" \
   box "$SB/tree" -- python3 -c 'import os; assert os.listdir("/sys/class/net") == ["lo"] if os.path.isdir("/sys/class/net") else open("/proc/net/dev").read().count(":") == 1'
 

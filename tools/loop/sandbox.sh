@@ -9,13 +9,16 @@
 #   --net     Pi, and the network through tools/loop/netproxy.py: the hosts of ALLOWED-HOSTS and
 #             the model API. Without it there is no network at all.
 #
-# The command sees /usr, /etc, the Android NDK and what is named above. It does not see the home
-# directory, the GitHub token, the model key or any other project.
+# The command sees /usr, /etc, the Android NDK, the Android SDK's build-tools/ and platforms/
+# (read-only, the SDK named in ANDROID_SDK) and what is named above. It does not see the home
+# directory, the GitHub token, the model key, any other project, nor the SDK's platform-tools/
+# (adb: the device is the maintainer's), cmdline-tools/ (the SDK manager downloads) or licenses/.
 #
 # The allow-list is the one of the checkout this script lies in, never the one in <tree>: a
 # session that edits its own copy gains nothing.
 #
-# Settings: PI_HOME (default ~/.pi/agent);
+# Settings: PI_HOME (default ~/.pi/agent); ANDROID_SDK (default ~/Tools/android-sdk; its ndk/ is
+#   the NDK);
 #   PROVIDER   ds (the default): DeepSeek's own API, Pi's provider deepseek, model deepseek-flash;
 #              oc: OpenCode Go, Pi's provider opencode-go, model deepseek-v4.1-flash. The key is
 #              the provider's entry in Pi's auth.json. Only models of the chat-completions API
@@ -67,7 +70,8 @@ case "${PROVIDER:-ds}" in
 esac
 model=${MODEL:-$model}
 
-NDK="$HOME/Tools/android-sdk/ndk"
+SDK=${ANDROID_SDK:-$HOME/Tools/android-sdk}
+NDK="$SDK/ndk"
 start='exec "$@"'
 path=/usr/bin:/usr/sbin
 
@@ -79,6 +83,11 @@ path=/usr/bin:/usr/sbin
     --proc /proc --dev /dev --tmpfs /tmp --tmpfs /run --tmpfs "$HOME" \
     --bind "$tree" "$tree" --chdir "$tree"
   [ ! -d "$NDK" ] || printf '%s\0' --ro-bind "$NDK" "$NDK"
+  # The APK is built without Gradle (aapt2, d8, zipalign, apksigner and a platform's android.jar).
+  for part in build-tools platforms; do
+    [ ! -d "$SDK/$part" ] || printf '%s\0' --ro-bind "$SDK/$part" "$SDK/$part"
+  done
+  [ ! -d "$SDK/build-tools" ] || printf '%s\0' --setenv ANDROID_SDK "$SDK"
   cat "$tmp/ro"
   [ -z "$out" ] || printf '%s\0' --bind "$out" /out
 } >"$tmp/args"
