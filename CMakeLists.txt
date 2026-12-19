@@ -137,6 +137,25 @@ add_library(pica STATIC runtime/pica/pica.cpp runtime/pica/draw.cpp runtime/pica
 target_include_directories(pica PUBLIC runtime/pica)
 target_compile_options(pica PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
 
+# The program list (runtime/pica/replay/shaderlist.h): no GL, so it is its own library beside
+# pica_gl; the app compiles it with the rest of runtime/pica/replay.
+add_library(pica_list STATIC runtime/pica/replay/shaderlist.cpp)
+target_include_directories(pica_list PUBLIC runtime/pica/replay)
+target_link_libraries(pica_list PUBLIC pica)
+target_compile_options(pica_list PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+
+# The links before play (app/jni/shader_link.cpp) on a stand-in EGL, GL, fshader and vshader,
+# with the real program list over a synthetic RomFS (tests/app/t_shader_link.cpp).
+add_executable(app_t_shader_link tests/app/t_shader_link.cpp app/jni/shader_link.cpp)
+target_include_directories(app_t_shader_link PRIVATE app/jni runtime/pica/replay tests/pica)
+# shader_link.cpp: o.why is 256 bytes and takes the 1200-byte cache path; host GCC at -O2 warns
+# of truncation.
+target_compile_options(app_t_shader_link PRIVATE -Wall -Wextra -Werror -Wno-format-truncation
+                       -fno-exceptions -fno-rtti)
+target_link_libraries(app_t_shader_link PRIVATE pica_list pthread)
+set_target_properties(app_t_shader_link PROPERTIES OUTPUT_NAME t_shader_link
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+
 # Its tests: one host program per tests/pica/t_<name>.cpp, built as build/pica/t_<name> and run
 # by tests/run.sh.
 file(GLOB PICA_TESTS CONFIGURE_DEPENDS tests/pica/t_*.cpp)
@@ -148,6 +167,7 @@ foreach(src ${PICA_TESTS})
   set_target_properties(pica_${name} PROPERTIES OUTPUT_NAME ${name}
                         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/pica")
 endforeach()
+target_link_libraries(pica_t_shaderlist PRIVATE pica_list)
 
 # pica-replay's GL layer: the headless GLES context, PNG writer/reader and call log. Host
 # only, 64-bit. Its one outside dependency is the system's Mesa EGL and GLES 3.2, found through
