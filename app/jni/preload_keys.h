@@ -20,9 +20,10 @@
 // by free memory through preload_room, not by this list's length.
 constexpr uint32_t kPreloadKeys = 256;
 
-// ASSUMPTION: `meminfo` (/proc/meminfo) has a "MemAvailable:" line followed by a number of kB;
-// flips if the line or its unit differs. Reads that number into *kb; false when the file or the
-// line is missing.
+// `meminfo` (/proc/meminfo) has a "MemAvailable:" line followed by a number of kB
+// (https://www.kernel.org/doc/html/latest/filesystems/proc.html, listed in
+// docs/reference/SOURCES.md). Reads that number into *kb; false when the file or the line is
+// missing.
 inline bool preload_mem_available_kb(const char* meminfo, uint64_t* kb) {
   FILE* f = fopen(meminfo, "re");
   if (f == nullptr) return false;
