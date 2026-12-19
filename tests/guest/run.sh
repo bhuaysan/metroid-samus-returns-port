@@ -42,6 +42,12 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
         st "$FIX/state-services.txt" "$FIX/state-services" tests/guest/state_services.sh "$FIX/guest/guest" "$FIX/guest"
       ) &
       state_pid="$state_pid $!"
+      (
+        if [ -x "$BUILD/pica-live" ] && [ -x "$BUILD/pica-replay" ] && [ -e "$FIX/guest/f_boundary_draw.elf" ]; then
+          st "$FIX/state-frames.txt" "$FIX/state-frames" tests/guest/state_frames.sh "$FIX/guest/guest" "$FIX/guest" "$BUILD"
+        fi
+      ) &
+      state_pid="$state_pid $!"
     fi
     set +e
     sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" >"$FIX/guest-smoke.txt" 2>&1; g1=$?
@@ -1717,6 +1723,16 @@ if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/t_state_kinds.elf" ] && [ -e "$
     echo "ok:   savestates of the services: $(sed -n 's/^STATE-SERVICES: PASS //p' "$FIX/state-services.txt") (tests/guest/state_services.sh)"
   else
     echo "FAIL: savestates of the services (tests/guest/state_services.sh):"; cat "$FIX/state-services.txt"; fail=1
+  fi
+  # tests/guest/state_frames.sh: f_boundary_draw saved and loaded with --capture and with
+  # --boundary under pica-live, and through the app's requests, shows the pictures of the run
+  # that was never stopped; a damaged renderer.bin is refused by name.
+  if [ -x "$BUILD/pica-live" ] && [ -x "$BUILD/pica-replay" ] && [ -e "$FIX/guest/f_boundary_draw.elf" ]; then
+    if grep -q '^STATE-FRAMES: PASS' "$FIX/state-frames.txt"; then
+      echo "ok:   savestates with frame records (--capture, --boundary, the app's requests): $(sed -n 's/^STATE-FRAMES: PASS //p' "$FIX/state-frames.txt") (tests/guest/state_frames.sh)"
+    else
+      echo "FAIL: savestates with frame records (tests/guest/state_frames.sh):"; cat "$FIX/state-frames.txt"; fail=1
+    fi
   fi
 fi
 
