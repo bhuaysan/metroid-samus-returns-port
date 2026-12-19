@@ -33,8 +33,9 @@ foreach(src ${BOUNDARY_TESTS})
                         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/boundary")
 endforeach()
 
-# app/jni: the host tests of the resampler, the stick-click chords and the picture counter
-# (tests/app/t_*.cpp), built as build/app/t_<name> and run by tests/run.sh.
+# app/jni: the host tests of the resampler, stick-click chords, picture counter, on-time count,
+# recordings and private directories (tests/app/t_*.cpp), built as build/app/t_<name> and run by
+# tests/run.sh.
 add_executable(app_t_resample tests/app/t_resample.cpp)
 target_include_directories(app_t_resample PRIVATE app/jni)
 target_compile_options(app_t_resample PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
@@ -52,6 +53,24 @@ add_executable(app_t_counter tests/app/t_counter.cpp)
 target_include_directories(app_t_counter PRIVATE app/jni)
 target_compile_options(app_t_counter PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
 set_target_properties(app_t_counter PROPERTIES OUTPUT_NAME t_counter
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+
+add_executable(app_t_ontime tests/app/t_ontime.cpp)
+target_include_directories(app_t_ontime PRIVATE app/jni)
+target_compile_options(app_t_ontime PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+set_target_properties(app_t_ontime PROPERTIES OUTPUT_NAME t_ontime
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+
+add_executable(app_t_record tests/app/t_record.cpp)
+target_include_directories(app_t_record PRIVATE app/jni)
+target_compile_options(app_t_record PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+set_target_properties(app_t_record PROPERTIES OUTPUT_NAME t_record
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+
+add_executable(app_t_private_dir tests/app/t_private_dir.cpp)
+target_include_directories(app_t_private_dir PRIVATE app/jni)
+target_compile_options(app_t_private_dir PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+set_target_properties(app_t_private_dir PROPERTIES OUTPUT_NAME t_private_dir
                       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
 
 # runtime/pica: the PICA200 command processor, no GL. Host code, 64-bit here and later Android
