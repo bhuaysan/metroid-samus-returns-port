@@ -90,6 +90,7 @@ bool menu_has_input() {
     publish([](boundary::Input& in) {
       in.pad = 0;
       in.cpad = 0;
+      in.touch_xy = 0;
       in.touch_down = 0;
     });
     LOG("input: the menu is open: the buttons, the stick and the touch released for the game");
