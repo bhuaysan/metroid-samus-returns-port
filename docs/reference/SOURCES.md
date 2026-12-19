@@ -165,3 +165,4 @@
 - <https://www.3dbrew.org/wiki/Y2R:SetSendingV> — 2026-12-18 — sha256 330796c86a3ce103a0bc4c3cba7e8531e124a977613686e59c8e1c4c9c627b40
 - <https://www.3dbrew.org/wiki/Y2R:SetReceiving> — 2026-12-18 — sha256 d11aa483d251afd36478b08ed155614700990a5718afca931af69e0bd3ee7465
 - <https://www.3dbrew.org/wiki/Y2R:StartConversion> — 2026-12-18 — sha256 a70037e3bcabe156d8215ab751011167a698cd2636214e1c45241b49571a8024
+- <https://www.3dbrew.org/wiki/SHBIN> — 2026-12-19 — sha256 6193b3e8498ad6f1d6160e70c6e1f07cfc333f1ca30ac5769c9032bbdc24aebd
