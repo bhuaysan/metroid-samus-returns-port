@@ -33,6 +33,27 @@ foreach(src ${BOUNDARY_TESTS})
                         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/boundary")
 endforeach()
 
+# app/jni: the host tests of the resampler, the stick-click chords and the picture counter
+# (tests/app/t_*.cpp), built as build/app/t_<name> and run by tests/run.sh.
+add_executable(app_t_resample tests/app/t_resample.cpp)
+target_include_directories(app_t_resample PRIVATE app/jni)
+target_compile_options(app_t_resample PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+target_link_libraries(app_t_resample PRIVATE m)
+set_target_properties(app_t_resample PROPERTIES OUTPUT_NAME t_resample
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+
+add_executable(app_t_chord tests/app/t_chord.cpp)
+target_include_directories(app_t_chord PRIVATE app/jni)
+target_compile_options(app_t_chord PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+set_target_properties(app_t_chord PROPERTIES OUTPUT_NAME t_chord
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+
+add_executable(app_t_counter tests/app/t_counter.cpp)
+target_include_directories(app_t_counter PRIVATE app/jni)
+target_compile_options(app_t_counter PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+set_target_properties(app_t_counter PROPERTIES OUTPUT_NAME t_counter
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+
 # runtime/pica: the PICA200 command processor, no GL. Host code, 64-bit here and later Android
 # arm64: no exceptions, no RTTI.
 add_library(pica STATIC runtime/pica/pica.cpp runtime/pica/draw.cpp runtime/pica/transfer.cpp
