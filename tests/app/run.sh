@@ -1,7 +1,7 @@
 #!/bin/sh
 # tests/app: the app's host tests of app/jni/resample.h, audio.cpp (audio.h, cbtime.h), chord.h,
-# counter.h, ontime.h, record.h, private_dir.h (with end_log.h), menu.h (with png_store.h) and
-# motion_core.h, and app/linux/text.h.
+# counter.h, ontime.h, record.h, private_dir.h (with end_log.h), menu.h (with png_store.h),
+# shader_prep.h and motion_core.h, and app/linux/text.h.
 # Run by tests/run.sh, or alone: sh tests/app/run.sh.
 . "$(dirname "$0")/../lib.sh"
 
@@ -134,6 +134,18 @@ if [ "$ttu" -eq 0 ] && [ "$(tail -n 1 "$FIX/app/t_touch.txt")" = "PASS touch" ];
   echo "ok:   the touch mapping and circle pad: every surface point of the bottom panel at 2.0x maps to its bottom-screen pixel, off-image and non-finite points and a zero-size image take no touch, other placements match the exact per-axis oracle at random points and every pixel edge; the stick is clamped by length to radius 156, keeps per-axis rounding inside the rim, and centres the dead zone and non-finite input (t_touch)"
 else
   echo "FAIL: t_touch (exit $ttu):"; sed 's/^/      /' "$FIX/app/t_touch.txt"; fail=1
+fi
+
+# The first start's link pool and stamp without the run (tests/app/t_shader_prep.cpp over
+# app/jni/shader_prep.h), in a scratch directory.
+SP=$FIX/app/shader-prep; rm -rf "$SP"; mkdir -p "$SP"
+set +e
+timeout -s KILL 60 "$BUILD/app/t_shader_prep" "$SP" >"$FIX/app/t_shader_prep.txt" 2>&1; tsp=$?
+set -e
+if [ "$tsp" -eq 0 ] && [ "$(tail -n 1 "$FIX/app/t_shader_prep.txt")" = "PASS shader_prep" ]; then
+  echo "ok:   the links before play: the stamp names versionCode, GL_RENDERER and GL_VERSION (any change relinks, a match makes no list and shows no screen), written only for a whole list whose every program linked (undecoded materials, a failed link, a stop, no driver or no list: none); four threads take each job once, job 0 first, a late stop for an older prepare does not stop the next one (t_shader_prep)"
+else
+  echo "FAIL: t_shader_prep (exit $tsp):"; sed 's/^/      /' "$FIX/app/t_shader_prep.txt"; fail=1
 fi
 
 # The app's blit on the host's GLES 3.2 (tests/app/g_blit.cpp over app/jni/blit.h).
