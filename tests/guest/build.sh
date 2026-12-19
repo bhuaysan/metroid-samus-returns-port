@@ -5,6 +5,8 @@
 #   t_*.c                C tests on guest_test.h; each must print "PASS <name>"
 #   s_*.c                C programs the loader must STOP (exit 3) before they can pass
 #   c_*.c                C programs the host must kill (SIGSEGV, exit 139) after "debug: VRAM read"
+#   b_*.c                f_ programs for the boundary's input block and audio ring; tests/guest/run.sh
+#                        runs them only under tests/boundary's t_input and t_audio checks
 # Usage: sh tests/guest/build.sh <out-dir>
 set -eu
 OUT=$(mkdir -p "${1:?usage: build.sh <out-dir>}" && cd "$1" && pwd)
@@ -29,7 +31,7 @@ $CC $TARGET -nostdlib -static -fuse-ld=lld -Wl,-Ttext=0x100000,-n,--build-id=non
 # -N puts code and data into one segment at 0x110000: a C program has data, and the
 # loader accepts only page-aligned segments.
 export CC TARGET LINK OUT
-for src in f_*.c t_*.c s_*.c c_*.c; do
+for src in f_*.c t_*.c s_*.c c_*.c b_*.c; do
   [ -e "$src" ] || continue
   printf '%s\n' "$src"
 done | xargs -P "$(nproc)" -n 1 sh -c '

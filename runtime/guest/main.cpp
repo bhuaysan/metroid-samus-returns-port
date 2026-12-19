@@ -1,6 +1,7 @@
 // guest <code.elf> [--romfs <file>[:<offset>:<size>]] [--save-dir <dir>] [--frames <n>]
 //       [--stop-at-frame <n>] [--input-script <file>] [--svc-trace <file>] [--capture <dir>]
-//       [--boundary <file>] [--measure <n>] [--title <option>]
+//       [--boundary <file>] [--measure <n>] [--audio-out <file.wav>] [--record-input <file>]
+//       [--gx-hash <n>] [--title <option>]
 //
 // Loads the decoded 3DS program and runs it natively. --romfs names the RomFS level-3 image:
 // a bare file path is the whole file, or <file>:<offset>:<size> a range inside it; without it,
@@ -16,8 +17,13 @@
 // frame; --boundary names the boundary file the app created (runtime/shared/boundary.h) and
 // publishes each finished frame record into its frame queue; --measure names a frame count and,
 // with --capture or --boundary, prints the frame time split into stages every that many frames.
+// --record-input names a file that receives the input HID took from the app (--boundary without
+// --input-script) as an --input-script that replays it; refused with --input-script. --gx-hash
+// names a frame interval from 1 to 1000000 and prints the GX fingerprint (the command lists
+// handed to the GPU, counted and hashed) every that many frames.
 // --title names the title row for an image without one (only "eur"); an image with its own row
-// keeps it.
+// keeps it. --audio-out names a WAV file (32728 Hz, stereo, s16) that receives every audio
+// frame the DSP's mixer makes; without it nothing is written, and the run is the same.
 // Every line this process prints about itself starts with "guest: "; the
 // exit code says how the run ended:
 //   0  the program called ExitProcess
@@ -96,11 +102,16 @@ int main(int argc, char** argv) {
   const char* frames_spec = nullptr;
   const char* stop_at_spec = nullptr;
   const char* input_script_spec = nullptr;
+  const char* record_spec = nullptr;
   const char* svc_trace_spec = nullptr;
   const char* capture_spec = nullptr;
   const char* boundary_spec = nullptr;
+  const char* audio_out_spec = nullptr;
   const char* title_option = nullptr;
+  const char* state_load_spec = nullptr;
+  bool state_saves = false;
   bool measure = false;
+  bool gx_hash = false;
   bool usage = argc < 2;
   for (int i = 2; !usage && i < argc;) {
     if (strcmp(argv[i], "--romfs") == 0) {
@@ -163,6 +174,13 @@ int main(int argc, char** argv) {
       }
       input_script_spec = argv[i + 1];
       i += 2;
+    } else if (strcmp(argv[i], "--record-input") == 0 && record_spec == nullptr) {
+      if (i + 1 >= argc) {
+        usage = true;
+        break;
+      }
+      record_spec = argv[i + 1];
+      i += 2;
     } else if (strcmp(argv[i], "--svc-trace") == 0) {
       if (svc_trace_spec != nullptr) {
         fprintf(stderr, "guest: FAIL svc-trace: duplicate --svc-trace\n");
@@ -190,6 +208,13 @@ int main(int argc, char** argv) {
       }
       boundary_spec = argv[i + 1];
       i += 2;
+    } else if (strcmp(argv[i], "--audio-out") == 0 && audio_out_spec == nullptr) {
+      if (i + 1 >= argc) {
+        usage = true;
+        break;
+      }
+      audio_out_spec = argv[i + 1];
+      i += 2;
     } else if (strcmp(argv[i], "--measure") == 0 && !measure) {
       if (i + 1 >= argc) {
         usage = true;
@@ -198,6 +223,45 @@ int main(int argc, char** argv) {
       measure = true;
       if (!capture_measure_set(argv[i + 1], &why)) {
         fprintf(stderr, "guest: FAIL measure: %s\n", why);
+        return 2;
+      }
+      i += 2;
+    } else if (strcmp(argv[i], "--state-save-at") == 0 && !state_save_wanted()) {
+      if (i + 2 >= argc) {
+        usage = true;
+        break;
+      }
+      if (!state_save_set(argv[i + 1], argv[i + 2], &why)) {
+        fprintf(stderr, "guest: FAIL state-save-at: %s\n", why);
+        return 2;
+      }
+      i += 3;
+    } else if (strcmp(argv[i], "--state-load") == 0 && state_load_spec == nullptr) {
+      if (i + 1 >= argc) {
+        usage = true;
+        break;
+      }
+      state_load_spec = argv[i + 1];
+      i += 2;
+    } else if (strcmp(argv[i], "--state-saves") == 0 && !state_saves) {
+      if (i + 1 >= argc) {
+        usage = true;
+        break;
+      }
+      state_saves = true;
+      if (!state_saves_set(argv[i + 1], &why)) {
+        fprintf(stderr, "guest: FAIL state-saves: %s\n", why);
+        return 2;
+      }
+      i += 2;
+    } else if (strcmp(argv[i], "--gx-hash") == 0 && !gx_hash) {
+      if (i + 1 >= argc) {
+        usage = true;
+        break;
+      }
+      gx_hash = true;
+      if (!hid_input_gx_hash_set(argv[i + 1], &why)) {
+        fprintf(stderr, "guest: FAIL gx-hash: %s\n", why);
         return 2;
       }
       i += 2;
@@ -213,11 +277,29 @@ int main(int argc, char** argv) {
       break;
     }
   }
+  if (!usage && input_script_spec != nullptr && record_spec != nullptr) {
+    fprintf(stderr, "guest: FAIL record-input: with --input-script the script is the record\n");
+    return 2;
+  }
+  if (!usage && record_spec != nullptr && state_load_spec != nullptr) {
+    fprintf(stderr, "guest: FAIL record-input: a run loaded from a state is not recorded (its recording would not replay from the start)\n");
+    return 2;
+  }
+  if (!usage && state_saves && state_load_spec == nullptr) {
+    fprintf(stderr, "guest: FAIL state-saves: only with --state-load\n");
+    return 2;
+  }
   if (usage) {
     fprintf(stderr,
             "usage: guest <code.elf> [--romfs <file>[:<offset>:<size>]] [--save-dir <dir>] "
             "[--frames <n>] [--stop-at-frame <n>] [--input-script <file>] [--svc-trace <file>] "
-            "[--capture <dir>] [--boundary <file>] [--measure <n>] [--title <option>]\n");
+            "[--capture <dir>] [--boundary <file>] [--measure <n>] [--audio-out <file.wav>] "
+            "[--record-input <file>] [--gx-hash <n>] [--state-save-at <frame> <dir>] "
+            "[--state-load <dir>] [--state-saves live|copy] [--title <option>]\n");
+    return 2;
+  }
+  if (audio_out_spec != nullptr && !dsp_audio_out_set(audio_out_spec, &why)) {
+    fprintf(stderr, "guest: FAIL audio-out: %s\n", why);
     return 2;
   }
   if (romfs_spec != nullptr && !fs_romfs_set(romfs_spec, &why)) {
@@ -248,6 +330,11 @@ int main(int argc, char** argv) {
     fprintf(stderr, "guest: FAIL input-script: %s\n", why);
     return 2;
   }
+  if (record_spec != nullptr && !hid_input_record_set(record_spec, &why)) {
+    fprintf(stderr, "guest: FAIL record-input: %s\n", why);
+    return 2;
+  }
+  if (record_spec != nullptr) fprintf(stderr, "guest: record-input %s\n", record_spec);
   Image image;
   if (!load_image(argv[1], &image, &why)) {
     fprintf(stderr, "guest: FAIL load: %s\n", why);
@@ -300,6 +387,17 @@ int main(int argc, char** argv) {
   fprintf(stderr, "guest: patch svc=%u tls=%u barrier=%u cond_svc_like=%u stub_bytes=%u\n", st.svc,
           st.tls, st.barrier, st.cond_svc_like, st.stub_bytes);
   fprintf(stderr, "guest: net seccomp=%s\n", install_svc_net() ? "on" : "off");
+  if (state_save_wanted() || state_load_spec != nullptr || boundary_spec != nullptr)
+    state_image_set(image);
+  if (state_load_spec != nullptr &&
+      !state_load(state_load_spec, capture_spec != nullptr || boundary_spec != nullptr, &why)) {
+    fprintf(stderr, "guest: FAIL state-load: %s\n", why);
+    return 2;
+  }
+  // Before capture_set/capture_boundary_set: their SIGSEGV write tracking keeps the action it
+  // finds and goes to it for a fault not its own, which is then the kept ring's writer (svc.cpp).
+  fault_stop_install();
+  if (boundary_spec != nullptr) svc_trace_in_memory();
   if (capture_spec != nullptr) {
     if (!capture_set(capture_spec, &why)) {
       fprintf(stderr, "guest: FAIL capture: %s\n", why);
@@ -314,6 +412,7 @@ int main(int argc, char** argv) {
     }
     fprintf(stderr, "guest: boundary %s\n", boundary_spec);
   }
+  if (state_load_spec != nullptr) state_run_loaded();
   g_cpu.guest_tls = kTlsBase;   // the main thread owns the first thread-local block
   fprintf(stderr, "guest: enter pc=0x%08x sp=0x%08x\n", unsigned(image.entry), unsigned(kStackTop));
   guest_enter(image.entry, kStackTop, 0);

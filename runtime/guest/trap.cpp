@@ -20,6 +20,7 @@ namespace {
 uint8_t g_alt_stack[64 * 1024];   // the handler must not run on the guest's 16 KiB stack
 uint32_t g_seen[64];
 unsigned g_seen_count = 0;
+uint32_t g_inside = 0;   // guest threads inside on_sigsys's call (one runs at a time; atomics anyway)
 
 void on_sigsys(int, siginfo_t*, void* raw) {
   ucontext_t* uc = static_cast<ucontext_t*>(raw);
@@ -45,13 +46,32 @@ void on_sigsys(int, siginfo_t*, void* raw) {
   c.cpsr = uint32_t(m.arm_cpsr);
   c.svc = number;
   c.svc_site = site;
+  // A thread inside the call (it may wait in it) has its FPSCR and d0-d15 in the signal frame,
+  // not in g_cpu: a savestate is refused while one is (svc_net_inside).
+  __atomic_add_fetch(&g_inside, 1, __ATOMIC_RELAXED);
   svc_dispatch(&c);
+  __atomic_sub_fetch(&g_inside, 1, __ATOMIC_RELAXED);
   unsigned long* out = &m.arm_r0;
   for (int i = 0; i < 13; ++i) out[i] = c.r[i];
   // sp, lr, pc, the flags and the VFP state stay as the kernel saved them: sigreturn
   // restores them, which is exactly "a service call changes only its result registers".
 }
 }  // namespace
+
+// Savestates: what the net holds once it has answered a call is the sites it reported (stored,
+// so that a loaded run does not report them again) and, while a thread is inside a call, that
+// thread's FPSCR and d0-d15 in the signal frame (sigreturn restores them; g_cpu does not hold
+// them): a save is refused then. Every other part of a call through the net is g_cpu's and the
+// HLE's, as on the fast path.
+uint32_t svc_net_inside() { return __atomic_load_n(&g_inside, __ATOMIC_RELAXED); }
+uint32_t svc_net_sites(uint32_t* out) {
+  memcpy(out, g_seen, sizeof g_seen);
+  return g_seen_count;
+}
+void svc_net_sites_set(const uint32_t* sites, uint32_t n) {
+  g_seen_count = n;
+  memcpy(g_seen, sites, n * sizeof(uint32_t));
+}
 
 bool install_svc_net() {
   stack_t ss{};

@@ -254,6 +254,7 @@ void tracking_start() {
   sigemptyset(&sa.sa_mask);
   if (sigaction(SIGSEGV, &sa, &g_old_segv) != 0) {
     fprintf(stderr, "guest: FAIL capture: cannot install the write tracking\n");
+    svc_kept_flush();   // _exit runs no atexit handler: --boundary's kept svc lines now (svc.cpp)
     _exit(2);
   }
 }
@@ -261,6 +262,7 @@ void tracking_start() {
 [[noreturn]] void fail(const char* what) {
   // _exit: this also runs from the atexit handler, where exit() must not be called again.
   fprintf(stderr, "guest: FAIL capture: %s\n", what);
+  svc_kept_flush();   // as in tracking_start
   _exit(2);
 }
 
@@ -632,7 +634,7 @@ bool capture_set(const char* dir, const char** why) {
 }
 
 bool capture_boundary_set(const char* path, const char** why) {
-  // The first frame published is the one being recorded: 0 (this guest starts at frame 0).
+  // The first frame published is the one being recorded: 0, or a loaded state's.
   if (!boundary::attach(path, &g_boundary, why, g_frame)) {
     g_boundary.control = nullptr;
     return false;
@@ -642,10 +644,149 @@ bool capture_boundary_set(const char* path, const char** why) {
   return true;
 }
 
+// --- savestates over the boundary (boundary.h, "Savestates") ---------------------------------
+bool capture_boundary_on() { return g_boundary.control != nullptr; }
+
+uint32_t g_state_taken = 0;    // the request word taken last (app_state starts 0)
+uint32_t g_state_word = 0;     // the one being answered
+
+uint32_t capture_boundary_state_request(char* dir) {
+  if (g_boundary.control == nullptr) return 0;
+  const uint32_t word = boundary::load_state_request(*g_boundary.control, dir);
+  if (word == g_state_taken) return 0;
+  g_state_taken = g_state_word = word;
+  return word & 0xFF;
+}
+
+void capture_boundary_state_answer(uint32_t result) {
+  if (g_boundary.control != nullptr) boundary::answer_state(g_boundary, g_state_word, result);
+}
+
+bool capture_boundary_ask_renderer(uint32_t frame, const char* dir) {
+  if (g_boundary.control == nullptr) return false;
+  char line[160];
+  switch (boundary::ask_renderer(g_boundary, frame, dir)) {
+    case boundary::Ask::kWritten:
+      return true;
+    case boundary::Ask::kNotWritten:
+      return false;
+    case boundary::Ask::kStop:
+      // At the save point frame `frame` was begun and holds nothing: at_exit ends it.
+      snprintf(line, sizeof line, "guest: END the app asked to stop after %u frames", g_frame);
+      boundary_end(5, line, false);
+      return false;
+    case boundary::Ask::kGone:
+      snprintf(line, sizeof line, "guest: END the app is gone after %u frames", g_frame);
+      boundary_end(6, line, false);
+      return false;
+  }
+  return false;
+}
+
+void capture_boundary_load_end(const char* dir) {
+  char line[600];
+  snprintf(line, sizeof line, "guest: END the app asked for a load of %s after %u frames", dir, g_frame);
+  boundary_end(7, line, false);
+  exit(7);   // not reached: boundary_end exits outside at_exit
+}
+
+// --boundary's input block (runtime/shared/boundary.h, "Input"): the app's latest sample, read
+// without waiting; the latch applied by boundary::take_input, which also acknowledges the
+// sample. False without --boundary, setting nothing.
+bool capture_boundary_input(uint32_t* pad, uint32_t* latched, uint32_t* touch_xy,
+                            uint32_t* touch_down, uint32_t* cpad, uint32_t* gyro, int32_t* grav) {
+  if (g_boundary.control == nullptr) return false;
+  static boundary::Reader reader;   // its sample is kept when every try met the app in a write
+  *pad = boundary::take_input(*g_boundary.control, reader);
+  const boundary::Input& last = reader.last;
+  *latched = last.pressed, *touch_xy = last.touch_xy, *touch_down = last.touch_down;
+  *cpad = last.cpad;
+  gyro[0] = last.gyro_yaw, gyro[1] = last.gyro_pitch, gyro[2] = last.gyro_roll;
+  grav[0] = last.grav_x, grav[1] = last.grav_y, grav[2] = last.grav_z;
+  return true;
+}
+
+// --boundary's marks (runtime/shared/boundary.h, "Marks"): the count the app wrote last; 0
+// without the boundary.
+uint32_t capture_boundary_mark() {
+  return g_boundary.control == nullptr ? 0 : boundary::load_mark(*g_boundary.control);
+}
+
+// --boundary's system event (runtime/shared/boundary.h, "System events"), as APT's
+// notification: the word the app wrote last against the last one taken. Held while `can_take`
+// is false, named once in the log; a word the app does not write stops by name.
+uint32_t capture_boundary_event(uint32_t frame, bool can_take) {
+  if (g_boundary.control == nullptr) return 0;
+  static uint32_t taken = 0, held = 0;   // app_event starts 0 (create() empties the file)
+  const uint32_t word = boundary::load_event(*g_boundary.control);
+  if (word == taken) return 0;
+  const uint32_t kind = word & 0xFF;
+  if (kind != boundary::kEventHome && kind != boundary::kEventSleep)
+    hle_stop("boundary event: app_event 0x%08x is not an event the app writes", unsigned(word));
+  const char* name = kind == boundary::kEventHome ? "HOME" : "SLEEP";
+  if (!can_take) {
+    if (held != word)
+      fprintf(stderr, "guest: app %s at frame %u held: APT cannot take a notification yet\n", name,
+              unsigned(frame));
+    held = word;
+    return 0;
+  }
+  fprintf(stderr, "guest: app %s at frame %u queued with APT\n", name, unsigned(frame));
+  taken = word;
+  return kind == boundary::kEventHome ? 1 : 3;
+}
+
 void capture_exit_code(int code) { g_exit_code = code; }
 
 bool capture_measure_on() { return g_measure != 0; }
 void capture_measure_save(uint64_t ns) { g_save_ns += ns; }
+
+// --- savestates (state.cpp) -------------------------------------------------------------------
+// What the frame records depend on from before the save point is the frame number and the shadow
+// (the recording's delta base): from equal shadows the compares find the same bytes and write the
+// same records. The write tracking is not stored: a loaded run starts with every page dirty
+// (g_seen_end at the heap's start), and a compare of a page equal to the shadow writes nothing,
+// so its records are those of the run that was never stopped. The files, the boundary's mapping
+// and the frame record being built are not stored either: at the save point the frame record of
+// frame `frame` holds no record yet (capture_frame just began it).
+bool capture_state_on() { return g_on; }
+uint32_t capture_state_frame() { return g_frame; }
+uint32_t capture_shadow_size() { return g_shadow_size; }
+const char* capture_state_refusal() {
+  return g_on && g_records != 0 ? "--capture or --boundary: the frame record already holds records"
+                                : nullptr;
+}
+
+// The shadow's page at heap offset `offset` (a multiple of the page, below capture_shadow_size())
+// when it is guest memory and its bytes differ from the guest's there; else nullptr. Only those
+// pages are stored: a load takes every other page of the shadow from the loaded heap (a page
+// that is not guest memory is never compared again, record_changes, so its shadow is not kept).
+const uint8_t* capture_shadow_page(uint32_t offset) {
+  const uint32_t page = kLinear + offset;
+  if (!guest_range_ok(page, ::kPage)) return nullptr;
+  const uint8_t* had = g_shadow + offset;
+  return memcmp(had, reinterpret_cast<const void*>(page), ::kPage) != 0 ? had : nullptr;
+}
+
+// A load, after guest memory is in place and before capture_set/capture_boundary_set: the frame
+// being recorded is `frame`, and the shadow `size` bytes (a multiple of the page), each guest page
+// of it the heap's bytes, every other page zero; the stored pages follow (capture_shadow_at).
+bool capture_state_load(uint32_t frame, uint32_t size) {
+  g_frame = frame;
+  free(g_shadow);
+  g_shadow = nullptr;
+  g_shadow_size = 0;
+  if (size == 0) return true;
+  g_shadow = static_cast<uint8_t*>(calloc(size, 1));
+  if (g_shadow == nullptr) return false;
+  g_shadow_size = size;
+  for (uint32_t at = 0; at < size; at += ::kPage)
+    if (guest_range_ok(kLinear + at, ::kPage))
+      memcpy(g_shadow + at, reinterpret_cast<const void*>(kLinear + at), ::kPage);
+  return true;
+}
+// Where the shadow's byte at heap offset `offset` (below the size capture_state_load gave) is.
+uint8_t* capture_shadow_at(uint32_t offset) { return g_shadow + offset; }
 
 void capture_gx(const uint32_t* entry) {
   if (!g_on) return;
@@ -717,6 +858,37 @@ void capture_dsp_end() {
   if (g_measure == 0 || g_dsp_t0 == 0) return;
   g_dsp_ns += (now_ns() - g_dsp_t0) - (g_stage[kWait] - g_dsp_wait0);
   g_dsp_t0 = 0;
+}
+
+// --boundary's audio ring (runtime/shared/boundary.h, "Audio"): one audio frame of the mixer, at
+// the idle that raised it. Returns at once without --boundary or without a consumer; otherwise
+// the ring wait is the wait stage, so --measure's dsp time leaves it out. The app asking to stop
+// ends the run as at the frame queue (exit 5, the frame not ended); the app gone at a wait's
+// timeout ends it with exit 6; a broken ring stops by name (exit 3).
+void capture_boundary_audio(const int16_t* frame) {
+  if (g_boundary.control == nullptr || g_boundary.control->audio_consumer == 0) return;
+  static boundary::AudioWriter writer;
+  char line[160];
+  const uint64_t t0 = stage_start();
+  const boundary::Audio a = boundary::write_audio(g_boundary, writer, frame);
+  stage_add(kWait, t0);
+  switch (a) {
+    case boundary::Audio::kWritten:
+    case boundary::Audio::kDropped:
+      return;
+    case boundary::Audio::kStop:
+      snprintf(line, sizeof line, "guest: END the app asked to stop after %u frames", g_frame);
+      return boundary_end(5, line, false);
+    case boundary::Audio::kGone:
+      snprintf(line, sizeof line, "guest: END the app is gone after %u frames", g_frame);
+      return boundary_end(6, line, false);
+    case boundary::Audio::kBad:
+      snprintf(line, sizeof line,
+               "guest: STOP boundary: audio_read %u is not within the ring behind audio_written %u",
+               boundary::load(g_boundary.control->audio_read),
+               boundary::load(g_boundary.control->audio_written));
+      return boundary_end(3, line, false);
+  }
 }
 
 bool capture_measure_set(const char* text, const char** why) {

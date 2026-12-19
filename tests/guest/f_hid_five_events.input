@@ -1,0 +1,8 @@
+# tests/guest/f_hid_five_events.c: HOME at VBlank pair 3, with HID's four events beside it.
+# The gyroscope's turn is held from pair 2, changed at 4 (not logged: still turning) and stopped
+# at 5; tests/guest/state_services.sh's splits show the held turn kept by a savestate (its log
+# lines, the ring's values in f_hid_gyro_state).
+2 none GYRO 65536 -1 7
+3 HOME
+4 none GYRO -2147483648 2147483647 0
+5 none

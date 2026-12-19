@@ -1,0 +1,3 @@
+# tests/guest/f_apt_home_held.c: A, the circle pad and a touch from pair 2, HOME at pair 3.
+2 A CPAD 50 -60 TOUCH 10 20
+3 HOME

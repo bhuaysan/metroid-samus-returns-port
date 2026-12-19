@@ -1,0 +1,2 @@
+# tests/guest/f_apt_notify_closed.c: HOME at VBlank pair 3, after the handles are closed.
+3 HOME
