@@ -11,6 +11,7 @@
 
 #include <EGL/egl.h>
 #include <stdint.h>
+#include <string.h>
 
 namespace platform {
 
@@ -98,6 +99,34 @@ namespace core {
 // One run at a time, named by the number start() returns; an entry point given another number
 // than the current run's does nothing (an activity a newer one replaced).
 
+// Whether `spec` is an absolute RomFS file and a decimal offset and size,
+// "<absolute path>:<offset>:<size>", with size above 0 and both numbers fitting in 63 bits.
+// This is the Linux shell's neutral seam: the guest reads the file in place, and a plain
+// --romfs name still goes through Start::romfs in the run's files directory.
+inline bool absolute_romfs_ok(const char* spec) {
+  if (spec == nullptr || spec[0] != '/') return false;
+  const char* first = nullptr;
+  const char* second = nullptr;
+  for (const char* p = spec; *p != '\0'; ++p) {
+    if (*p != ':') continue;
+    if (first == nullptr) first = p;
+    else if (second == nullptr) second = p;
+    else return false;
+  }
+  if (first == nullptr || second == nullptr || first == spec) return false;
+  const auto decimal = [](const char* a, const char* b, bool nonzero) {
+    if (a == b || b - a > 18) return false;
+    bool any = false;
+    for (const char* p = a; p < b; ++p) {
+      if (*p < '0' || *p > '9') return false;
+      any = any || *p != '0';
+    }
+    return !nonzero || any;
+  };
+  return decimal(first + 1, second, false) &&
+         decimal(second + 1, second + 1 + strlen(second + 1), true);
+}
+
 // What a run is started with: Main.java's intent extras and directories (Main.java and
 // app.cpp's Options). Strings are not kept past start().
 struct Start {
@@ -119,6 +148,9 @@ struct Start {
   const char* state;
   int gyro, gyro_sens, gyro_invert;
   const char *apk_romfs, *source_dir, *shared_save, *game_romfs, *language;
+  // Linux's absolute RomFS seam: "<absolute path>:<decimal offset>:<decimal size>", read in
+  // place by the guest; never with `romfs`. nullptr or "": none.
+  const char* absolute_romfs;
   int stop_frame, pica_stop_frame;
   // Parts of a profiled run's profile (profile 1 or 2) left out, ProfileOff bits (0: all of them).
   // Android gives 0; the Linux app gives kProfileOffGpuTimer unless asked.

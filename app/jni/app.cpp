@@ -96,6 +96,9 @@ struct Options {
   int skip; // which replayed frames go unshown (SkipRule)
   int display[2]; // the display id each screen is on (top, bottom), for the log
   char image[256], romfs[256], save[256]; // names in `files`; image "" = synthetic
+  // Linux's absolute RomFS spec, "<absolute path>:<offset>:<size>" (app_core.h absolute_romfs_ok);
+  // "": none. Never with `romfs`. The guest reads the file in place.
+  char absolute_romfs[1300];
 // The player's language, passed as the guest's --language when it is 2 to 8 letters a-z
 // (runtime/guest/title.cpp); else not passed.
   char language[16];
@@ -2642,13 +2645,16 @@ struct PairThread {
 void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint program,
           GLuint vao, GpuTimer& gpu_timer, DisplayClock& clock) {
   char path[1200], guest[1200], image[1300], frames[32], save[1300], log[1200], romfs[1300];
-  const bool has_romfs = g_opt.romfs[0] != '\0';
+  const bool has_romfs = g_opt.romfs[0] != '\0' || g_opt.absolute_romfs[0] != '\0';
   char input[1300];
   snprintf(path, sizeof path, "%s/boundary.bin", g_opt.files);
   snprintf(guest, sizeof guest, "%s/libguest.so", g_opt.libs);
   if (g_opt.image[0] == '\0') snprintf(image, sizeof image, "%s/libf_boundary_draw.so", g_opt.libs);
   else snprintf(image, sizeof image, "%s/%s", g_opt.files, g_opt.image);
-  snprintf(romfs, sizeof romfs, "%s/%s", g_opt.files, g_opt.romfs);
+  if (g_opt.absolute_romfs[0] != '\0')
+    snprintf(romfs, sizeof romfs, "%s", g_opt.absolute_romfs);
+  else
+    snprintf(romfs, sizeof romfs, "%s/%s", g_opt.files, g_opt.romfs);
   snprintf(frames, sizeof frames, "%d", g_opt.frames);
   snprintf(save, sizeof save, "%s/%s", g_opt.files, g_opt.save);
   snprintf(log, sizeof log, "%s/guest.log", g_opt.files);
@@ -3851,6 +3857,12 @@ uint64_t start(const Start& a) {
     return refuse("the packaged RomFS extra (apk_romfs)");
   if (a.source_dir != nullptr && a.source_dir[0] != '\0')
     return refuse("the packaged source directory (source_dir)");
+  const bool has_abs_romfs = a.absolute_romfs != nullptr && a.absolute_romfs[0] != '\0';
+  if (has_abs_romfs && a.romfs != nullptr && a.romfs[0] != '\0')
+    return refuse("both a plain RomFS name (romfs) and an absolute RomFS spec (absolute_romfs)");
+  if (has_abs_romfs && !absolute_romfs_ok(a.absolute_romfs))
+    return refuse("an absolute RomFS spec (absolute_romfs) that is not <absolute path>:<decimal "
+                  "offset>:<decimal size>");
   if (a.game_romfs != nullptr && a.game_romfs[0] != '\0')
     return refuse("the imported RomFS extra (game_romfs)");
   if (a.shared_save != nullptr && a.shared_save[0] != '\0')
@@ -3858,13 +3870,14 @@ uint64_t start(const Start& a) {
   if (a.gyro != 0) return refuse("the gyroscope request (gyro)");
 // A string longer than its buffer is refused, not cut (a cut name could name another file).
   const char* const from[] = {a.files, a.libs, a.image, a.romfs, a.save, a.input, a.fault,
-                              a.state, a.language};
+                              a.state, a.language, a.absolute_romfs};
   char* const to[] = {g_opt.files, g_opt.libs, g_opt.image, g_opt.romfs, g_opt.save, g_opt.input,
-                      g_opt.fault, g_opt.state, g_opt.language};
+                      g_opt.fault, g_opt.state, g_opt.language, g_opt.absolute_romfs};
   const size_t size[] = {sizeof g_opt.files, sizeof g_opt.libs, sizeof g_opt.image,
                          sizeof g_opt.romfs, sizeof g_opt.save, sizeof g_opt.input,
-                         sizeof g_opt.fault, sizeof g_opt.state, sizeof g_opt.language};
-  for (int i = 0; i < 9; ++i) {
+                         sizeof g_opt.fault, sizeof g_opt.state, sizeof g_opt.language,
+                         sizeof g_opt.absolute_romfs};
+  for (int i = 0; i < 10; ++i) {
     const char* const text = from[i] != nullptr ? from[i] : "";
     if (size_t(snprintf(to[i], size[i], "%s", text)) >= size[i]) {
       LOG("FAIL an extra or a directory name is longer than %zu bytes: %s", size[i] - 1, text);

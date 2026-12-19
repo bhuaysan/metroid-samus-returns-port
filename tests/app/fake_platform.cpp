@@ -1047,6 +1047,7 @@ void format_tex_miss(char* buf, unsigned long size, const TexMiss& m) {
 }
 } // namespace profile
 
+#ifndef APP_LINUX_CORE_TEST
 // The host platform seam (app_core.h): the fake EGL display and windows, its frame timestamps and
 // presentation-time entry points, and the stubs for the menu's platform queries.
 namespace {
@@ -1127,6 +1128,7 @@ int brightness() { return -1; }
 void set_brightness(int) {}
 bool chooses_size() { return false; }
 } // namespace platform
+#endif  // APP_LINUX_CORE_TEST
 
 // runtime/pica/replay/glcompat.h's context: the stand-in EGL's context, called OpenGL ES 3.2 (the
 // fake has every call); the 3.1 path is runtime/pica's own tests'.

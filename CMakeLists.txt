@@ -105,6 +105,73 @@ target_compile_options(app_t_linux_text PRIVATE -Wall -Wextra -Werror -fno-excep
 set_target_properties(app_t_linux_text PROPERTIES OUTPUT_NAME t_linux_text
                       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
 
+# The Linux shell's host tests: panels and presents over a fake DRM device (kms.cpp), the
+# display clock (platform_linux.cpp), the core on that platform, the ALSA sink over a fake PCM,
+# evdev input, first-start links, the command line and the BananaOS import helper.
+add_executable(app_t_linux_kms tests/app/t_linux_kms.cpp app/linux/kms.cpp)
+target_include_directories(app_t_linux_kms PRIVATE app/linux app/jni)
+target_compile_options(app_t_linux_kms PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+set_target_properties(app_t_linux_kms PROPERTIES OUTPUT_NAME t_linux_kms
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+add_executable(app_t_linux_clock tests/app/t_linux_clock.cpp app/linux/platform_linux.cpp
+               app/linux/kms.cpp)
+target_include_directories(app_t_linux_clock PRIVATE app/linux app/jni)
+target_compile_options(app_t_linux_clock PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+set_target_properties(app_t_linux_clock PROPERTIES OUTPUT_NAME t_linux_clock
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+add_executable(app_t_linux_core tests/app/t_linux_core.cpp tests/app/fake_platform.cpp
+               tests/app/fake_audio.cpp app/jni/app.cpp
+               app/linux/platform_linux.cpp app/linux/kms.cpp app/linux/standins.cpp
+               app/linux/audio_alsa.cpp app/jni/input_core.cpp app/linux/text.cpp
+               runtime/guest/title.cpp)
+target_include_directories(app_t_linux_core PRIVATE tests/app/fake tests/app app/jni app/linux
+                           runtime/pica runtime/pica/replay runtime/guest)
+target_compile_definitions(app_t_linux_core PRIVATE APP_LINUX_CORE_TEST=1)
+target_compile_options(app_t_linux_core PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+target_link_libraries(app_t_linux_core PRIVATE pthread ${CMAKE_DL_LIBS} m)
+set_target_properties(app_t_linux_core PROPERTIES OUTPUT_NAME t_linux_core
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+add_executable(app_t_linux_audio tests/app/t_linux_audio.cpp app/linux/audio_alsa.cpp)
+target_include_directories(app_t_linux_audio PRIVATE app/linux app/jni)
+target_compile_options(app_t_linux_audio PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+target_link_libraries(app_t_linux_audio PRIVATE pthread)
+set_target_properties(app_t_linux_audio PROPERTIES OUTPUT_NAME t_linux_audio
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+add_executable(app_t_linux_evdev tests/app/t_linux_evdev.cpp app/linux/evdev.cpp
+               app/jni/input_core.cpp runtime/guest/title.cpp)
+target_include_directories(app_t_linux_evdev PRIVATE app/linux app/jni runtime/guest)
+target_compile_options(app_t_linux_evdev PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+target_link_libraries(app_t_linux_evdev PRIVATE pthread m)
+set_target_properties(app_t_linux_evdev PROPERTIES OUTPUT_NAME t_linux_evdev
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+add_executable(app_t_linux_evdev_edges tests/app/t_linux_evdev_edges.cpp app/linux/evdev.cpp
+               app/jni/input_core.cpp runtime/guest/title.cpp)
+target_include_directories(app_t_linux_evdev_edges PRIVATE app/linux app/jni runtime/guest)
+target_compile_options(app_t_linux_evdev_edges PRIVATE -Wall -Wextra -Werror -fno-exceptions
+                       -fno-rtti)
+target_link_libraries(app_t_linux_evdev_edges PRIVATE pthread m)
+set_target_properties(app_t_linux_evdev_edges PROPERTIES OUTPUT_NAME t_linux_evdev_edges
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+add_executable(app_t_linux_prelink tests/app/t_linux_prelink.cpp app/linux/prelink.cpp)
+target_include_directories(app_t_linux_prelink PRIVATE app/linux app/jni)
+target_compile_options(app_t_linux_prelink PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+set_target_properties(app_t_linux_prelink PROPERTIES OUTPUT_NAME t_linux_prelink
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+add_executable(app_t_linux_cli tests/app/t_linux_cli.cpp app/linux/cli.cpp app/linux/message.cpp)
+target_include_directories(app_t_linux_cli PRIVATE app/linux app/jni)
+target_compile_options(app_t_linux_cli PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+set_target_properties(app_t_linux_cli PROPERTIES OUTPUT_NAME t_linux_cli
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+# msr-import, the Linux shell's import helper (import_cache.h), built for the host as
+# build/app/msr-import for tests/app/check-banana.sh.
+add_executable(app_msr_import app/linux/import_main.cpp app/linux/import_cache.cpp
+               romtool/src/romtool.cpp)
+target_include_directories(app_msr_import PRIVATE app/linux romtool/src)
+target_compile_definitions(app_msr_import PRIVATE ROMTOOL_NO_MAIN)
+target_compile_options(app_msr_import PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+set_target_properties(app_msr_import PROPERTIES OUTPUT_NAME msr-import
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+
 # The touch mapping and circle pad (app/jni/input.h) against blit::place (app/jni/blit.h).
 add_executable(app_t_touch tests/app/t_touch.cpp)
 target_include_directories(app_t_touch PRIVATE app/jni)
