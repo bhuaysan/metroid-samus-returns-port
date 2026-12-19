@@ -905,10 +905,10 @@ int main(int argc, char** argv) {
     check(end != nullptr && strncmp(end, "END ok: frames read ", 20) == 0, "the run did not end ok");
     check(reaped(guest_pid(0)), "the guest was not reaped");
   } else if (strcmp(g_case, "wake-held-screen") == 0 || strcmp(g_case, "wake-held-late") == 0) {
-// check (85c9c87 C1, C2): wake-held-screen - a display that holds only one
-// screen's pictures, first the top's, then the bottom's, stops the presents all the same;
-// wake-held-late - a display that shows every other frame 16 refreshes late (its newest frame
-// pending, the one before it shown) is not one that holds its pictures: the presents go on.
+// wake-held-screen - a display that holds only one screen's pictures, first the top's, then
+// the bottom's, stops the presents all the same; wake-held-late - a display that shows every
+// other frame 16 refreshes late (its newest frame pending, the one before it shown) is not one
+// that holds its pictures: the presents go on.
     const bool late = strcmp(g_case, "wake-held-late") == 0;
     fake::frame_timestamps(1);
     Args a;
@@ -961,10 +961,9 @@ int main(int argc, char** argv) {
     check(end != nullptr && strncmp(end, "END ok: frames read ", 20) == 0, "the run did not end ok");
     check(reaped(guest_pid(0)), "the guest was not reaped");
   } else if (strcmp(g_case, "wake-nice-values") == 0) {
-// check (eaec290 C1, C2; c50845a C2): the render thread starts at -10 (as on the
-// device) and the guest has three threads; at the resume all of them at -16, at the 3 s line
-// all at -10 (the render thread's earlier value, not 0), and when the run ends inside a wake
-// the render thread is back at -10.
+// The render thread starts at -10 (as on the device) and the guest has three threads; at the
+// resume all of them at -16, at the 3 s line all at -10 (the render thread's earlier value, not
+// 0), and when the run ends inside a wake the render thread is back at -10.
     fake::nice_default(-10);
     Args a;
     a.image = "sound-threads";
@@ -1525,9 +1524,8 @@ int main(int argc, char** argv) {
     fake::first_top_width(0);
     targets::native_screens = targets::twice_screens = false;
   } else if (strcmp(g_case, "native-small") == 0) {
-// check 2d2b498's first claim: at 1x on a surface smaller than the image (400x240 on a
-// 320x240 surface, placed 320x192) the blit keeps its nearest pick, reduce 0; only --ei
-// native 2 reduces.
+// At 1x on a surface smaller than the image (400x240 on a 320x240 surface, placed 320x192) the
+// blit keeps its nearest pick, reduce 0; only --ei native 2 reduces.
     fake::surface_size(320, 240);
     Args a;
     start(a);
@@ -3441,8 +3439,8 @@ int main(int argc, char** argv) {
     return 2;
   }
 // Every case ends with its last run released, as the activity's end would (a run already
-// released only logs so): the run's sensor thread is joined there (motion_stop), so none of its
-// lines can follow the PASS line that run.sh checks last .
+// released only logs so), so none of its lines can follow the PASS line that run.sh checks
+// last.
   stop();
   check(fake::calls_after_close() == 0, "a callback was asked of a closed stream");
   check(fake::egl_misuse() == 0, "EGL was misused (a surface on a released window, a swap or a "
