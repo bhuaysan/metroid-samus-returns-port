@@ -367,7 +367,7 @@ int main(int argc, char** argv) {
   const std::string files = root + "/files";
   mkdir(root.c_str(), 0700);
   mkdir(files.c_str(), 0700);
-  const Bytes lead(0x123, 0xAA), img = image({{"CmbVShader.shbin", shbin()},
+  const Bytes lead(0x123, 0xAA), img = image({{"v.shbin", shbin()},
                                                {"m.cmb", model({kM0}, kRecs)}});
   {
     const int fd = open((root + "/rom.bin").c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
@@ -536,7 +536,7 @@ int main(int argc, char** argv) {
   // 5. A RomFS whose material does not decode: the list is not whole - linked, not stamped, and
   //    the old stamp removed, so the next start links again.
   {
-    const Bytes bad = image({{"CmbVShader.shbin", shbin()},
+    const Bytes bad = image({{"v.shbin", shbin()},
                              {"bad.cmb", model({kM2}, kRecs)}});
     put(root + "/bad.bin", bad);
     const std::string bad_spec = root + "/bad.bin:0:" + std::to_string(bad.size());

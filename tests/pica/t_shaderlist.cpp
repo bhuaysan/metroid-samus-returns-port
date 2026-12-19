@@ -422,7 +422,7 @@ int main() {
   Bytes bad(0x40, 0);
   p16(bad, 0x8, 1), p32(bad, 0xC, 0x1000);  // a type table past the end
   const std::vector<File> files = {
-      {"CmbVShader.shbin", shbin(), 0},
+      {"v.shbin", shbin(), 0},
       {"a.zar", zar(model({kM0, kM1, kM2, kM3}, kRecs)), 0},
       {"m.cmb", model({kM4}, kRecs), 0},
       {"x.txt", Bytes(16, 'x'), 0},
@@ -556,7 +556,7 @@ int main() {
   CHECK(pwrite(fd, img2.data(), img2.size(), off_t(lead.size())) == ssize_t(img2.size()));
   shaderlist::List list2;
   CHECK(!list2.make({fd, lead.size(), img2.size()}, err, sizeof err));
-  CHECK(strstr(err, "no /CmbVShader.shbin") != nullptr);
+  CHECK(strstr(err, "no /v.shbin") != nullptr);
   // A walk that loops forever ends the test (SIGALRM) instead of hanging the gate.
   alarm(30);
   refusals(fd);
