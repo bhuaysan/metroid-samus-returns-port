@@ -1401,9 +1401,10 @@ int main(int argc, char** argv) {
     const char* text = slurp(log);
     check(strstr(text, "fake guest: lever 8\n") != nullptr, "--ei lever 8 is not the guest's --lever 8");
   } else if (strcmp(g_case, "defaults") == 0) {
-// Without --ei native and --ei lever (-1) the app runs 2x with the top on the whole panel; a
-// value given replaces its default whole.
-    check(resolve_native(-1) == 2 && resolve_lever(-1) == 8, "the defaults are not native 2 and lever 8");
+// Without --ei native and --ei lever (-1) the app runs 2x with lever 0: the guest's panel
+// lever has no patch sites in this title's row and is refused by name, so it is not a default.
+// A value given replaces its default whole.
+    check(resolve_native(-1) == 2 && resolve_lever(-1) == 0, "the defaults are not native 2 and lever 0");
     check(resolve_native(0) == 0 && resolve_native(1) == 1 && resolve_native(2) == 2 &&
               resolve_lever(0) == 0 && resolve_lever(4) == 4 && resolve_lever(1) == 1,
           "a value given is not kept as it is");
@@ -1417,10 +1418,10 @@ int main(int argc, char** argv) {
     check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run did not end ok");
     check(targets::native_screens && targets::twice_screens, "no extras: not 2x");
     check(fake::log_lines("present top screen on display 2 surface 640x480 image 800x480 at x=0 "
-                          "y=0 size 640x480") == 1,
-          "no extras: the 2x top does not fill its 640x480 surface");
+                          "y=48 size 640x384") == 1,
+          "no extras: the 2x top does not take the letterboxed place");
     stop();
-    check(strstr(slurp(log), "fake guest: lever 8\n") != nullptr, "no extras: not the guest's --lever 8");
+    check(strstr(slurp(log), "fake guest: lever") == nullptr, "no extras: passed --lever");
     check(pipeline::levers == 0, "no extras: a renderer lever is set");
     targets::native_screens = targets::twice_screens = false;
 // An explicit lever 0 gives the letterboxed top at 2x.
@@ -1438,10 +1439,10 @@ int main(int argc, char** argv) {
     for (int i = 0; i < 100 && running(); ++i) usleep(10000);
     stop();
     targets::native_screens = targets::twice_screens = false;
-// The default start (no image extra: the synthetic program) has no default guest lever: the
-// panel lever patches the game's code and the guest refuses it elsewhere (exit 2).
-    check(resolve_lever(-1, true) == 0 && resolve_lever(8, true) == 8 && resolve_lever(-1, false) == 8,
-          "the synthetic start's default lever is not 0");
+// The default start (no image extra: the synthetic program) has no default guest lever either;
+// an explicit one is kept and the guest refuses it by name when it has no patch sites.
+    check(resolve_lever(-1, true) == 0 && resolve_lever(8, true) == 8 && resolve_lever(-1, false) == 0,
+          "the default lever is not 0");
     const int from2 = fake::log_count();
     Args c;
     c.image = "";

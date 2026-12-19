@@ -440,18 +440,19 @@ int64_t picture_spacing(unsigned lever) { return (lever & kGuestLeverDivider1) !
 int64_t vblank_spacing(int64_t spacing, int64_t distance) {
   return distance >= 1 && distance < ontime::kPauseVBlanks ? distance : spacing;
 }
-// The guest's lever bit 3 (runtime/hle/ipc.h kLeverPanel) widens the game's view to 4:3 squashed
-// into the top's 5:3; the top is then drawn on its whole surface (blit.h fill). One switch for
-// both halves, so neither comes alone.
+// The guest's lever bit 3 (runtime/hle/ipc.h kLeverPanel) marks the panel lever: the top is then
+// drawn on its whole surface (blit.h fill), assuming the guest widened the game's view to 4:3
+// squashed into the top screen's 5:3 frame. One switch for both halves, so neither comes alone.
+// ASSUMPTION: the 3DS top screen is 5:3 (400x240) and the target panel is 4:3 (640x480), and
+// the guest's panel lever changes its view to 4:3 inside that 5:3 frame; flips if the panel's
+// aspect or the guest's lever output differs.
 constexpr unsigned kGuestLeverPanel = 1u << 3;
 bool top_fills_panel(unsigned lever) { return (lever & kGuestLeverPanel) != 0; }
-// ASSUMPTION: the default is 2x with the guest's panel lever (bit 3, kGuestLeverPanel), which
-// fills the top surface; the synthetic program (no image extra) has no default guest lever since
-// the panel lever patches the game's code. An extra given (0 included) replaces the default whole.
-int resolve_lever(int given, bool synthetic = false) {
-  if (given >= 0) return given;
-  return synthetic ? 0 : int(kGuestLeverPanel);
-}
+// ASSUMPTION: the default lever is 0: the panel lever (bit 3, kGuestLeverPanel) needs patch
+// sites in the guest's title row, which this title's row does not record, so the guest refuses
+// it by name and the app does not pass it by default; flips when the row records those sites.
+// An extra given (0 included) replaces the default whole.
+int resolve_lever(int given, bool = false) { return given < 0 ? 0 : given; }
 int resolve_native(int given) { return given < 0 ? 2 : given; }
 
 // Which of `n` EGL configs, given as their R, G, B and A sizes in eglChooseConfig's order, the
@@ -1028,6 +1029,9 @@ struct DisplayClock {
   }
 };
 
+// ASSUMPTION: the 3DS screens are 240 pixels along one axis (top 400x240, bottom 320x240), so
+// the framebuffer's `width` rows give a 240 x width texel texture at 1x; flips if the game's
+// framebuffer dimensions differ.
 // Shows screen i (its framebuffer's `width` rows as the GL texture `image`, tex_w x tex_h texels:
 // 240 x width at 1x, the panel's size with --ei native 1) turned as an image of tex_h x tex_w
 // pixels on its surface, and swaps. Under g_present_mu. `clock` collects the display's present
@@ -1074,6 +1078,8 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, ui
 // transfer's (targets.h screen_texture): a screen's first image can come at another size than
 // the later ones (a cropped transfer at --ei native 2: 240 instead of 480 texels across), and a
 // placement made for it would squeeze every later image.
+// ASSUMPTION: a 2x screen is 480 texels across, twice the 3DS screen's 240, and a cropped
+// transfer can come at 240 texels across; flips if the game's transfer sizes differ.
   if (s.placed && (s.tex_w != tex_w || s.tex_h != tex_h)) s.placed = false;
   if (!s.placed) {
     eglQuerySurface(display, surface, EGL_WIDTH, &s.width);
@@ -1138,6 +1144,8 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, ui
   glViewport(s.x, s.y, s.w, s.h);
   glUseProgram(program);
   glUniform2i(glGetUniformLocation(program, "size"), GLint(tex_w), GLint(tex_h));
+// ASSUMPTION: the 3DS top screen's 400x240 at 2x is 800x480 and its place on the target's
+// 640x480 panel is 640x384 (5:3); flips if the panel size or the screen's native size differs.
 // --ei native 2 : the top's 800x480 on its 640x384 place, box-filtered (blit.h).
   glUniform2i(glGetUniformLocation(program, "place"), s.w, s.h);
 // Only with --ei native 2: at 1x and native 1 an image larger than a small surface keeps the
@@ -1300,7 +1308,11 @@ struct GpuTimer {
 // work shows where the CPU waits for it, mostly in the swaps.
 struct Causes {
   enum : int { kWait, kShader, kTexture, kReadBack, kTransfer, kReplay, kPresent, kSwap, kOther, kN };
-  static constexpr uint64_t kRefreshNs = 16666667, kSlowNs = 20000000; // 60 Hz; 1.2 refreshes
+  // ASSUMPTION: the target panel refreshes at 60 Hz (DisplayClock::kRefresh), so an interval
+  // over 1.2 refreshes took more than one refresh; flips if its refresh period differs from a
+  // whole period.
+  static constexpr uint64_t kRefreshNs = uint64_t(DisplayClock::kRefresh),
+                            kSlowNs = kRefreshNs + kRefreshNs / 5;
   uint64_t snap[profile::kStages] = {}, snap_count[profile::kStages] = {};
   uint64_t wait = 0, present = 0, swap = 0; // since the last frame shown
   uint64_t last = 0; // when the last frame was shown; 0 before the first
@@ -2254,7 +2266,8 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   argv[argc++] = path;
   char lever[16];
   // The renderer's bits (pipeline::kRendererLevers) are kept here; the other bits are the
-  // guest's, which refuses a bit no lever has (exit 2, its log says why).
+  // guest's, which refuses a bit no lever has, and a lever without patch sites for this title,
+  // by name (exit 2, its log says why).
   if (const unsigned guest_levers = unsigned(g_opt.lever) & ~pipeline::kRendererLevers; guest_levers != 0) {
     snprintf(lever, sizeof lever, "%u", guest_levers);
     argv[argc++] = const_cast<char*>("--lever");
@@ -2280,7 +2293,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     argv[argc++] = const_cast<char*>("--romfs");
     argv[argc++] = romfs;
   }
-  // A script of presses (*.input; app/push-game.sh puts them in `files`). With it the guest reads
+  // A script of presses (*.input in `files`). With it the guest reads
   // no input from the app: the script wins (runtime/hle/ipc_hid.cpp, hid_input_frame), so the run
   // is the host's run of the same script.
   if (g_opt.input[0] != '\0') {
@@ -2567,7 +2580,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
         clock.origin = w0, clock.late_on = true;
 // the LATE lines' "at <s>" are seconds from this time; logged as CLOCK_MONOTONIC
 // nanoseconds (now_ns) so that a system-wide trace on the same clock (ftrace trace_clock
-// "mono", tools/device-measure.sh --trace) can be lined up with each late picture.
+// "mono") can be lined up with each late picture.
         LOG("LATE: window origin %llu ns CLOCK_MONOTONIC", (unsigned long long)w0);
       }
     }
@@ -2992,6 +3005,9 @@ void* run(void*) {
     // A texture miss of 50 ms or more gets a TEXMISS line (profile.h, TexMiss). The memory
     // counters are read before every miss only when a read costs under 0.05 ms here; else the
     // WINDOW line's mark is the before.
+    // ASSUMPTION: a memory-counter read averaging under 0.05 ms (50 us) is cheap enough to do
+    // before every texture miss; flips if a device's read costs more and slows misses, or if
+    // reading only once a second hides which miss changed the counters.
     profile::tex_slow_ns = 50000000;
     profile::MemStat probe;
     const uint64_t t0 = now_ns();
