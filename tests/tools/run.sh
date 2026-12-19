@@ -164,16 +164,18 @@ ta_case "guest tools" "tools/run-guest.sh"
 ta_case "pica tools" "runtime/pica/draw.cpp"
 ta_case "pica tools" "tests/pica/run.sh"
 ta_case "pica tools" "tools/gen-pica-names.py"
+ta_case "app tools" "app/jni/chord.h"
+ta_case "app tools" "tests/app/run.sh"
 if [ "$ta_ok" -eq 1 ]; then
-  echo "ok:   the fast stage's area selection fails safe (23 cases)"
+  echo "ok:   the fast stage's area selection fails safe (25 cases)"
 else
   echo "FAIL: tools/test-areas.sh selects the wrong areas"; fail=1
 fi
 # The same mapping in a scratch copy of tools/test-areas.sh with the present ALL list.
 FU=$FIX/test-areas-future; rm -rf "$FU"; mkdir -p "$FU/tools"
-sed 's/^ALL="romtool pica boundary guest loop tools"/ALL="romtool pica boundary guest loop tools"/' tools/test-areas.sh >"$FU/tools/test-areas.sh"
+sed 's/^ALL="romtool pica boundary guest loop app tools"/ALL="romtool pica boundary guest loop app tools"/' tools/test-areas.sh >"$FU/tools/test-areas.sh"
 taf() { printf '%s\n' "$@" | sh "$FU/tools/test-areas.sh"; }
-TAFA="romtool pica boundary guest loop tools"
+TAFA="romtool pica boundary guest loop app tools"
 taf_ok=1
 taf_case() { # taf_case <want> <path...>
   w=$1; shift
@@ -191,6 +193,8 @@ taf_case "guest tools" "tools/run-guest.sh"
 taf_case "pica tools" "runtime/pica/draw.cpp"
 taf_case "pica tools" "tests/pica/run.sh"
 taf_case "pica tools" "tools/gen-pica-names.py"
+taf_case "app tools" "app/jni/chord.h"
+taf_case "app tools" "tests/app/run.sh"
 taf_case "romtool tools" "romtool/src/romtool.cpp"
 taf_case "romtool tools" "tests/romtool/run.sh"
 taf_case "pica guest tools" "runtime/pica/draw.cpp" "runtime/guest/loader.cpp"
@@ -198,7 +202,7 @@ taf_case "tools" ""
 taf_case "$TAFA" "CMakeLists.txt"
 taf_case "$TAFA" "runtime/other/new.cpp"
 if [ "$taf_ok" -eq 1 ]; then
-  echo "ok:   the runtime area mapping selects the named area once its ticket adds it (17 cases)"
+  echo "ok:   the runtime area mapping selects the named area once its ticket adds it (19 cases)"
 else
   echo "FAIL: the runtime area mapping in tools/test-areas.sh"; fail=1
 fi
@@ -248,7 +252,7 @@ expect 0 "preflight full stage builds, then runs the present areas and the guard
   env PATH="$PF/stub:$PATH" PF_LOG="$PF/log" sh "$PF/tools/preflight.sh"
 case "$LAST_OUT" in
   *"ok:   build (build)"*"ok:   fixture tests"*"ok:   repository guard"*"time  full stage: "*"PREFLIGHT: PASS"*)
-    if printf '%s\n' "$LAST_OUT" | grep -Eq 'romtool|pica|builder|guest|boundary|APK|ROM stage'; then
+    if printf '%s\n' "$LAST_OUT" | grep -Eq 'romtool|pica|builder|guest|boundary|app|APK|ROM stage'; then
       echo "FAIL: preflight names an area that is not present: $LAST_OUT"; fail=1
     else
       echo "ok:   preflight's full stage builds first and names only present gates"
