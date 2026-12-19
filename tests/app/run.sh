@@ -105,4 +105,24 @@ else
   echo "FAIL: t_linux_text (exit $tlt):"; sed 's/^/      /' "$FIX/app/t_linux_text.txt"; fail=1
 fi
 
+# The touch mapping and circle pad (tests/app/t_touch.cpp over app/jni/input.h and app/jni/blit.h).
+set +e
+timeout -s KILL 60 "$BUILD/app/t_touch" >"$FIX/app/t_touch.txt" 2>&1; ttu=$?
+set -e
+if [ "$ttu" -eq 0 ] && [ "$(tail -n 1 "$FIX/app/t_touch.txt")" = "PASS touch" ]; then
+  echo "ok:   the touch mapping and circle pad: every surface point of the bottom panel at 2.0x maps to its bottom-screen pixel, off-image and non-finite points and a zero-size image take no touch, other placements match the exact per-axis oracle at random points and every pixel edge; the stick is clamped by length to radius 156, keeps per-axis rounding inside the rim, and centres the dead zone and non-finite input (t_touch)"
+else
+  echo "FAIL: t_touch (exit $ttu):"; sed 's/^/      /' "$FIX/app/t_touch.txt"; fail=1
+fi
+
+# The app's blit on the host's GLES 3.2 (tests/app/g_blit.cpp over app/jni/blit.h).
+set +e
+timeout -s KILL 60 "$BUILD/app/g_blit" >"$FIX/app/g_blit.txt" 2>&1; tgb=$?
+set -e
+if [ "$tgb" -eq 0 ] && [ "$(tail -n 1 "$FIX/app/g_blit.txt")" = "PASS blit" ]; then
+  echo "ok:   the app's blit on host GLES 3.2: placement on 640x480 and other surfaces, every pixel of the sharp 1.6x and 2.0x upscales, native 1:1, the fill lever, the smoothed upscale and the box-filtered 2x top including the 2.75 bound, with shaders that compile and run (g_blit)"
+else
+  echo "FAIL: g_blit (exit $tgb):"; sed 's/^/      /' "$FIX/app/g_blit.txt"; fail=1
+fi
+
 area_done app

@@ -96,6 +96,22 @@ target_compile_options(app_t_linux_text PRIVATE -Wall -Wextra -Werror -fno-excep
 set_target_properties(app_t_linux_text PROPERTIES OUTPUT_NAME t_linux_text
                       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
 
+# The touch mapping and circle pad (app/jni/input.h) against blit::place (app/jni/blit.h).
+add_executable(app_t_touch tests/app/t_touch.cpp)
+target_include_directories(app_t_touch PRIVATE app/jni)
+target_compile_options(app_t_touch PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+target_link_libraries(app_t_touch PRIVATE m)
+set_target_properties(app_t_touch PROPERTIES OUTPUT_NAME t_touch
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+
+# The app's blit on the host's GLES 3.2 (app/jni/blit.h): placement, shaders and pixels.
+add_executable(app_g_blit tests/app/g_blit.cpp)
+target_include_directories(app_g_blit PRIVATE app/jni)
+target_compile_options(app_g_blit PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+target_link_libraries(app_g_blit PRIVATE pica_gl)
+set_target_properties(app_g_blit PROPERTIES OUTPUT_NAME g_blit
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+
 # runtime/pica: the PICA200 command processor, no GL. Host code, 64-bit here and later Android
 # arm64: no exceptions, no RTTI.
 add_library(pica STATIC runtime/pica/pica.cpp runtime/pica/draw.cpp runtime/pica/transfer.cpp
