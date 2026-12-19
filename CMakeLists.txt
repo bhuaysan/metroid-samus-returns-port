@@ -73,6 +73,14 @@ target_compile_options(app_t_private_dir PRIVATE -Wall -Wextra -Werror -fno-exce
 set_target_properties(app_t_private_dir PROPERTIES OUTPUT_NAME t_private_dir
                       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
 
+# Aiming by motion's pure half (app/jni/motion_core.cpp): gyroscope integration, bias, gravity.
+add_executable(app_t_motion tests/app/t_motion.cpp app/jni/motion_core.cpp)
+target_include_directories(app_t_motion PRIVATE app/jni)
+target_compile_options(app_t_motion PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+target_link_libraries(app_t_motion PRIVATE m)
+set_target_properties(app_t_motion PROPERTIES OUTPUT_NAME t_motion
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+
 # runtime/pica: the PICA200 command processor, no GL. Host code, 64-bit here and later Android
 # arm64: no exceptions, no RTTI.
 add_library(pica STATIC runtime/pica/pica.cpp runtime/pica/draw.cpp runtime/pica/transfer.cpp
