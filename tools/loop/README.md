@@ -181,7 +181,11 @@ With `MERGE=1` the driver then merges (squash), if all of this holds: the last
 verdict is `pass`, no protected path changed, the target branch is where it was when the
 tests ran, and GitHub accepts it. In every other case the ticket gets
 `needs-human` and the pull request waits. A missing or unclear verdict counts
-as `human`.
+as `human`, with one exception: a reviewer that runs out of time
+(`REVIEW_TIMEOUT`, 30 minutes) says nothing about the commits, and another one
+reviews them again, `REVIEW_RETRIES` times per ticket (1). Its verdict is
+listed as `timeout`. Each reviewer is told its time. The reviewers of #177 and
+#178 (5,400 and 8,900 lines) ran out of it, and the maintainer had to review.
 
 What a ticket asks and its work does not bring stands in the session's
 `/out/later.md`, one line `- #<number>: <what is missing>` for each thing, with
@@ -243,7 +247,9 @@ is about the line when it holds it, names the missing kernel call, or was
 named by a planner before. The import map (`MAP_TICKET`, #28) names
 everything and covers nothing.
 
-The planner writes at most three proposals. `plan-check.py` refuses one
+The planner writes at most three proposals, each up to about 2,500 lines of
+change with its tests; it counts the reference files and splits a larger row.
+`plan-check.py` refuses one
 without a source, limits or a check command, one whose title exists, and one
 with an unknown blocker; the check of what becomes public comes after. The
 driver creates the rest with the label `planned`: `ready` when nothing blocks

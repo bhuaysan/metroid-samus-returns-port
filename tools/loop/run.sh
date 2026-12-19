@@ -31,6 +31,8 @@
 #   MAP_TICKET=28             the import map; it names everything, so it covers nothing
 #   SESSION_TIMEOUT=3600      seconds one working session may take
 #   REVIEW_TIMEOUT=1800       seconds one review may take
+#   REVIEW_RETRIES=1          reviewers that may start again on the same commits after one ran out
+#                             of time without a verdict
 #   CHECK_TIMEOUT=1800        seconds the driver's own preflight may take
 #   PROVIDER=ds               the model API: ds DeepSeek's own, oc OpenCode Go (sandbox.sh)
 #   MODEL=                    another model of that provider; empty: the provider's own
@@ -61,6 +63,7 @@ MERGE=${MERGE:-0}
 MAX_REWORK=${MAX_REWORK:-3}
 REVIEW_PASSES=${REVIEW_PASSES:-2}
 REVIEW_TIMEOUT=${REVIEW_TIMEOUT:-1800}
+REVIEW_RETRIES=${REVIEW_RETRIES:-1}
 PROVIDER=${PROVIDER:-ds}
 MODEL=${MODEL:-}
 PI_ARGS=${PI_ARGS:-}
@@ -405,8 +408,11 @@ ticket_and_text() {
 # commits (#35, before its rework) one found the fault and one passed it.
 # $run/review.md collects what becomes the comment on the pull request, $run/faults.md the points
 # of earlier rounds. A reviewer is not told that another one passed the commits.
+# A reviewer that runs out of time without a verdict says nothing about the commits: another one
+# reviews them again, REVIEW_RETRIES times for the ticket (#174 and #176 waited for the maintainer
+# only because their reviewers ran out of time). Its verdict is recorded as `timeout`.
 review() {
-  verdict="" reviews=0 passes=0
+  verdict="" reviews=0 passes=0 timeouts=0
   : >"$run/review.md"
   # renew puts the points of the last run there.
   [ -f "$run/faults.md" ] || : >"$run/faults.md"
@@ -420,14 +426,24 @@ review() {
       fi
       printf '\n# Lines to settle\n'
       # The reference checkout at its commit, not the maintainer's working copy of it.
-      REFERENCE=${OKARINA:+$OKARINA_REF} sh "$TEXTS/review-hints.sh" "$base" "$tested"; } >"$run/prompt.txt"
+      REFERENCE=${OKARINA:+$OKARINA_REF} sh "$TEXTS/review-hints.sh" "$base" "$tested"
+      printf '\n# Time\n\nThis session ends after %s minutes. A review without /out/verdict then counts for nothing: write the verdict and /out/review.md before that, and settle the largest risks first.\n' \
+        "$((REVIEW_TIMEOUT / 60))"; } >"$run/prompt.txt"
     session review "$REVIEW_TIMEOUT" "$REVIEW_ARGS"
     verdict=$(word verdict)
     take review.md 30000 >"$here/review.md"
     case "$verdict" in
       pass|fix|human)
         [ -s "$here/review.md" ] || { verdict=human; echo "The reviewer gave no reason." >"$here/review.md"; } ;;
-      *) verdict=human; echo "The reviewer ended without a verdict (exit $status, $seconds s)." >"$here/review.md" ;;
+      *) verdict=human; echo "The reviewer ended without a verdict (exit $status, $seconds s)." >"$here/review.md"
+        # timeout's own codes: 124 after the signal, 137 after the kill that follows it.
+        if { [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; } && [ "$timeouts" -lt "$REVIEW_RETRIES" ]; then
+          timeouts=$((timeouts + 1))
+          verdicts="$verdicts${verdicts:+,}timeout"
+          { printf '### Review %s: timeout\n\n' "$reviews"; cat "$here/review.md"
+            printf 'Another reviewer reviews the same commits.\n\n'; } >>"$run/review.md"
+          continue
+        fi ;;
     esac
     verdicts="$verdicts${verdicts:+,}$verdict"
     { printf '### Review %s: %s\n\n' "$reviews" "$verdict"; cat "$here/review.md"; echo; } >"$here/entry.md"

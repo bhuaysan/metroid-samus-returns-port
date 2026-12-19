@@ -35,6 +35,7 @@ exec "$REAL_GIT" "\$@"
 STUB
 # The sandbox: a session is a script, run in the clone with $OUT for /out. $FAKE_SESSION does
 # the work, $FAKE_REWORK repairs; review n gives word n of $FAKE_VERDICTS (default: pass).
+# `silent` writes no verdict; `slow` writes none and ends as timeout(1) does, with 124.
 cat >"$LP/stub/sandbox.sh" <<'STUB'
 #!/bin/sh
 set -eu
@@ -56,14 +57,19 @@ case "$1" in
           echo x >>"$FAKE_LOG/reviews"
           n=$(wc -l <"$FAKE_LOG/reviews")
           v=$(echo "${FAKE_VERDICTS:-pass}" | cut -d ' ' -f "$n")
-          if [ -n "$v" ] && [ "$v" != silent ]; then echo "$v" >"$OUT/verdict"; echo "Reason $n" >"$OUT/review.md"; fi ;;
+          case "$v" in
+            ""|silent) ;;
+            slow) rc=124 ;;
+            *) echo "$v" >"$OUT/verdict"; echo "Reason $n" >"$OUT/review.md" ;;
+          esac ;;
         *-rework/out) sh "$FAKE_REWORK" ;;
         *-retro/out) ls -R "$IN" >"$FAKE_LOG/in-retro"; echo "Vorschlag eins" >"$OUT/retro.md"
           [ -z "${FAKE_LEFT:-}" ] || printf '%s\n' "$FAKE_LEFT" >"$OUT/left.md" ;;
         *-plan/out) echo x >>"$FAKE_LOG/plans"; sh "$FAKE_PLAN" ;;
         *) if [ -n "${FAKE_SESSION:-}" ]; then sh "$FAKE_SESSION"; fi ;;
       esac
-      if [ -n "${FAKE_EVENTS:-}" ]; then cat "$FAKE_EVENTS"; fi ;;
+      if [ -n "${FAKE_EVENTS:-}" ]; then cat "$FAKE_EVENTS"; fi
+      exit "${rc:-0}" ;;
   git) shift 5; exec git bundle create -q "$OUT/branch.bundle" "$@" ;;
   sh) if [ "$2" = -c ]; then  # the game: play.sh's text, its name, the seconds and the frames
         echo "$5 $6" >>"$FAKE_LOG/plays"
@@ -373,6 +379,29 @@ for v in human silent PASS; do
   check "the verdict '$v' goes to the maintainer, with a pull request" \
     sh -c 'grep -q "issue edit 23 --add-label needs-human" "$1/gh" && grep -q "pr create" "$1/gh"' _ "$LP/v-$v"
 done
+
+# A reviewer that runs out of time says nothing about the commits; #174 and #176 waited for the
+# maintainer only for that.
+reviewed slow 26 MERGE=1 FAKE_EVENTS="$EV" FAKE_VERDICTS="slow pass pass"
+check "a reviewer that runs out of time is followed by another on the same commits" \
+  sh -c 'grep -qx "verdicts timeout,pass,pass" "$1/summary.txt" && grep -qx "rework 0" "$1/summary.txt" &&
+    [ "$(wc -l <"$2/reviews")" -eq 3 ]' _ "$R" "$LP/slow"
+check "and the pull request is merged, with the timeout in its review" \
+  sh -c 'grep -q "pr merge 41 --squash" "$1/gh" && grep -q "Review 1: timeout" "$1/public" &&
+    grep -q "Another reviewer reviews the same commits" "$1/public"' _ "$LP/slow"
+check "each reviewer is told its time" \
+  sh -c 'grep -q "This session ends after 30 minutes" "$1/2-review/prompt.txt" &&
+    grep -q "This session ends after 30 minutes" "$1/3-review/prompt.txt"' _ "$R"
+reviewed slow2 27 MERGE=1 FAKE_EVENTS="$EV" FAKE_VERDICTS="slow slow pass pass"
+check "a second reviewer out of time hands the ticket to the maintainer, unmerged" \
+  sh -c 'grep -qx "verdicts timeout,human" "$1/summary.txt" && ! grep -q "pr merge" "$2/gh" &&
+    grep -q "issue edit 27 --add-label needs-human" "$2/gh"' _ "$R" "$LP/slow2"
+reviewed slow0 28 MERGE=1 FAKE_EVENTS="$EV" FAKE_VERDICTS="slow pass pass" REVIEW_RETRIES=0
+check "with REVIEW_RETRIES=0 the first one does" \
+  sh -c 'grep -qx "verdicts human" "$1/summary.txt" && ! grep -q "pr merge" "$2/gh"' _ "$R" "$LP/slow0"
+reviewed quiet 29 MERGE=1 FAKE_EVENTS="$EV" FAKE_VERDICTS="silent pass pass"
+check "a reviewer that ends in time without a verdict is not reviewed again" \
+  sh -c 'grep -qx "verdicts human" "$1/summary.txt" && ! grep -q "pr merge" "$2/gh"' _ "$R" "$LP/quiet"
 
 echo 'echo blocked >"$OUT/outcome"; echo "Point 1 cannot be done" >"$OUT/body.md"' >"$LP/rework-blocked"
 reviewed giveup 24 MERGE=1 FAKE_VERDICTS="fix pass" FAKE_REWORK="$LP/rework-blocked"
