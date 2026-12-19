@@ -53,11 +53,11 @@ Its list of code smells is no reason for `fix`; leave it out.
    - Was a test removed, skipped or weakened? Would the new tests fail if the
      new code were wrong?
    - Is anything from the game, or left over from Okarina's title or old
-     planning files, in code, comments or commit messages?
-   - Does a commit message of the branch name the Okarina commit each
-     imported file came from? Judge the branch as a whole: the squash merge
-     keeps every message of the branch, so a later commit that only changes
-     an imported file need not name it again.
+     planning files, in code, comments or the text of the pull request?
+   - Does the text of the pull request name the Okarina commit each imported
+     file came from? The squash merge's message is the pull request's title
+     and text; the branch's commit messages do not reach the target branch,
+     so a fault only in one of them is none.
 5. Go through the lists at the end of this text. A search made them, so they
    hold harmless lines too; settle every line, and say in the review how many
    you looked at and which ones stand.

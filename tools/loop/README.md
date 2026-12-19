@@ -71,6 +71,11 @@ runs `preflight` on a fresh clone in the sandbox without a network, and only
 then pushes. A session runs `preflight.sh --since origin/main`, the areas it
 touched: the full stage in each of 16 sessions of the first milestone took a
 quarter of their time. It never runs git or a script in the session's clone on the host.
+Timing tests fail when other programs load the machine: the driver waits for a
+load below `LOAD_LIMIT` (the number of cores) before its preflight, at most
+`QUIET_WAIT` (1800 s), and runs a preflight that is red under load once more
+when the load drops, before a session repairs anything. The first log stays as
+`preflight-busy.log`.
 Tickets and comments count only when the repository's owner wrote them.
 
 What this does not cover: the sandbox shares the kernel with the host;
@@ -177,7 +182,9 @@ milestone's branch and its description have.
 4. The driver pushes the last tested commits, opens the pull request and posts
    every review on it.
 
-With `MERGE=1` the driver then merges (squash), if all of this holds: the last
+With `MERGE=1` the driver then merges (squash, with the pull request's title
+and text as the message; the branch's commit messages do not reach the target
+branch, and the reviewers judge the text instead), if all of this holds: the last
 verdict is `pass`, no protected path changed, the target branch is where it was when the
 tests ran, and GitHub accepts it. In every other case the ticket gets
 `needs-human` and the pull request waits. A missing or unclear verdict counts
@@ -253,7 +260,9 @@ change with its tests; it counts the reference files and splits a larger row.
 without a source, limits or a check command, one whose title exists, and one
 with an unknown blocker; the check of what becomes public comes after. The
 driver creates the rest with the label `planned`: `ready` when nothing blocks
-it, `needs-human` when it would change the loop, the gate or the rules.
+it, `needs-human` when it would change the loop, the gate or the rules: when
+"What comes" names such a path that "What stays out" does not name too. A
+ticket that only cites `AGENTS.md` there and keeps it out is `ready`.
 Nobody reads a new ticket before a session works on it; look at the label
 `planned` now and then.
 
