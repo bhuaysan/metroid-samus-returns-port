@@ -3557,11 +3557,12 @@ void finish(Run& r) {
   if (!ok) leave_end_log(r, end_line);
 }
 
-// A player's run has ended (a renderer's stop, a fault, its frames): the end line stays shown
-// with a hint, and the render thread waits here - its context, the last frame and the run's
-// boundary file kept - for a load chord: true when one asks for <states>/quick and that directory
-// is there (the new run's start checks its parts, and a start that fails ends back here); false
-// when the activity ends (g_quit). A save chord is refused with a note: no guest is left to save.
+// A player's run has ended (a renderer's or the guest's stop, a fault, its frames): the end
+// line stays shown with a hint, and the render thread waits here - its context, the last frame
+// and the run's boundary file kept - for a load chord: true when one asks for <states>/quick and
+// that directory is there (the new run's start checks its parts, and a start that fails ends
+// back here); false when the activity ends (g_quit). A save chord is refused with a note: no
+// guest is left to save.
 bool wait_for_load() {
   char dir[1300];
   snprintf(dir, sizeof dir, "%s/%s", g_opt.states, kQuickState);
@@ -3749,7 +3750,7 @@ void* run(void*) {
     return nullptr;
   }
   // A run the player plays (not measured, not profiled, no input script): after its end, a load
-  // chord starts a run from the last state (wait_for_load); a guest's own STOP does not wait.
+  // chord starts a run from the last state (wait_for_load).
   const bool player = g_opt.measure_s <= 0 && g_opt.profile == 0 && g_opt.input[0] == '\0';
   // --es state <name> starts the run from <states>/<name>; a load the guest took (play, the
   // player's SELECT+L3+R3) ends this run and starts the next from that state - a new guest (it
@@ -3764,8 +3765,7 @@ void* run(void*) {
     finish(r);
     if (r.session != nullptr) session_close(r.session); // its GL objects: the context is current
     const bool taken = r.load_next[0] != '\0' && r.ok && r.code == 7 && !g_quit;
-    const bool guest_stopped = r.exited && r.code == 3 && r.stop[0] == '\0';
-    if (!taken && (!player || guest_stopped || g_quit || !wait_for_load())) {
+    if (!taken && (!player || g_quit || !wait_for_load())) {
       g_boundary = r.m; // stop unmaps it (also one create left half made)
       break;
     }
