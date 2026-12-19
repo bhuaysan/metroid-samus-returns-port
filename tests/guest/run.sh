@@ -614,6 +614,77 @@ PY
     else
       echo "FAIL: guest --title option (exit $tb, $tt, $te)"; tail -n 2 "$FIX/guest-title-bad.txt" "$FIX/guest-title-two.txt" "$FIX/guest-title-eur.txt"; fail=1
     fi
+    # --language: a valid code reaches cfg:u's language block (offered codes from the EUR row,
+    # any other a-z code falls back to English); malformed codes and a duplicate are refused
+    # before the guest starts. --lever: decimal masks with known bits only, once, and the two
+    # levers have no patch sites in this title's row, so they are refused by name before entering.
+    lang_ok=1
+    for bad in EN e "" fr-FR abcdefghi; do
+      set +e
+      sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --language "$bad" >"$FIX/guest-language-bad.txt" 2>&1; g21=$?
+      set -e
+      if [ "$g21" -ne 2 ] || grep -q '^guest: enter' "$FIX/guest-language-bad.txt" ||
+         [ "$(grep -a '^guest: FAIL' "$FIX/guest-language-bad.txt")" != "guest: FAIL language: $bad is not a language code (2 to 8 letters a-z)" ]; then
+        echo "FAIL: guest --language '$bad' (exit $g21)"; tail -n 1 "$FIX/guest-language-bad.txt"; lang_ok=0; fail=1
+      fi
+    done
+    mkdir -p "$FIX/guest-save-t_cfg_language"
+    for pair in en:1 de:3 nl:8 ja:1; do
+      code=${pair%%:*} want=${pair#*:}
+      set +e
+      sh tools/run-guest.sh "$FIX/guest/t_cfg_language.elf" 30 "$FIX/guest/guest" --title eur --language "$code" --save-dir "$FIX/guest-save-t_cfg_language" >"$FIX/guest-language-$code.txt" 2>&1; gl=$?
+      set -e
+      if [ "$gl" -ne 0 ] || ! grep -aqx "debug: cfg_language $want" "$FIX/guest-language-$code.txt" ||
+         ! grep -aqx 'debug: PASS cfg_language' "$FIX/guest-language-$code.txt"; then
+        echo "FAIL: guest --language $code (exit $gl, expected $want)"; tail -n 3 "$FIX/guest-language-$code.txt"; lang_ok=0; fail=1
+      fi
+    done
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --language abcdefgh >"$FIX/guest-language-8.txt" 2>&1; g22=$?
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --language en --language en >"$FIX/guest-language-two.txt" 2>&1; g23=$?
+    set -e
+    if [ "$g22" -ne 0 ] || [ "$g23" -ne 2 ] || ! grep -q '^usage: guest <code.elf>' "$FIX/guest-language-two.txt"; then
+      echo "FAIL: guest --language abcdefgh / twice (exit $g22, $g23)"; tail -n 1 "$FIX/guest-language-8.txt" "$FIX/guest-language-two.txt"; lang_ok=0; fail=1
+    fi
+    [ "$lang_ok" -eq 1 ] && echo "ok:   --language reaches cfg:u (en 1, de 3, nl 8, ja falls back to 1); malformed or second --language refused"
+    lv_ok=1
+    for bad in 12x "" 1000000000 -1 536870912 4294967296; do
+      set +e
+      sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --lever "$bad" >"$FIX/guest-badlever.txt" 2>&1; g8=$?
+      set -e
+      case "$bad" in 536870912) want='a bit no lever has' ;; *) want='not a whole number from 0 to 999999999' ;; esac
+      if [ "$g8" -ne 2 ] || [ "$(grep -a '^guest: FAIL' "$FIX/guest-badlever.txt")" != "guest: FAIL lever: $want" ] ||
+         grep -q '^guest: enter' "$FIX/guest-badlever.txt"; then
+        echo "FAIL: guest accepted --lever '$bad' (exit $g8)"; tail -n 2 "$FIX/guest-badlever.txt"; lv_ok=0; fail=1
+      fi
+    done
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --lever 0 --lever 0 >"$FIX/guest-twolever.txt" 2>&1; g9=$?
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --lever 0 >"$FIX/guest-lever-smoke.txt" 2>&1; g10=$?
+    set -e
+    if [ "$lv_ok" -eq 1 ] && [ "$g9" -eq 2 ] && grep -q '^usage: guest <code.elf> \[--romfs' "$FIX/guest-twolever.txt" &&
+       [ "$g10" -eq 0 ] && grep -aqx 'guest: EXIT ExitProcess' "$FIX/guest-lever-smoke.txt"; then
+      echo "ok:   guest refuses a malformed, unnamed-bit or second --lever, and accepts 0"
+    else
+      echo "FAIL: guest --lever option (exit $g9, $g10)"; tail -n 2 "$FIX/guest-twolever.txt" "$FIX/guest-lever-smoke.txt"; fail=1
+    fi
+    lv_ok=1
+    for lv in "4:divider 1" "8:panel"; do
+      bit=${lv%%:*} what=${lv#*:}
+      set +e
+      sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --lever "$bit" >"$FIX/guest-lever-unknown.txt" 2>&1; ga=$?
+      sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --lever "$bit" --title eur >"$FIX/guest-lever-words.txt" 2>&1; gb=$?
+      set -e
+      if [ "$ga" -ne 2 ] || grep -q '^guest: enter' "$FIX/guest-lever-unknown.txt" ||
+         ! grep -a '^guest: FAIL' "$FIX/guest-lever-unknown.txt" |
+           grep -Eqx "guest: FAIL lever: $what: image 0x[0-9a-f]{16} is not a known title \(runtime/guest/title.cpp\)" ||
+         [ "$gb" -ne 2 ] || grep -q '^guest: enter' "$FIX/guest-lever-words.txt" ||
+         [ "$(grep -a '^guest: FAIL' "$FIX/guest-lever-words.txt")" != "guest: FAIL lever: $what: no patch sites are recorded for Samus Returns EUR (runtime/guest/title.cpp)" ]; then
+        echo "FAIL: guest --lever $bit on smoke.elf (exit $ga without a row, $gb as eur)"
+        tail -n 1 "$FIX/guest-lever-unknown.txt" "$FIX/guest-lever-words.txt"; lv_ok=0; fail=1
+      fi
+    done
+    [ "$lv_ok" -eq 1 ] && echo "ok:   --lever divider 1 and panel are refused by name: an image without a row by its hash, this title's row for having no patch sites"
     # --capture records what f_hid_no_input sent into five framebuffer-info frames, the same bytes
     # in two runs, and adds only its own log line.
     rm -rf "$FIX/cap-a" "$FIX/cap-b" "$FIX/cap-e" "$FIX/cap-f"

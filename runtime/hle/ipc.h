@@ -170,6 +170,8 @@ bool threads_stop_at_set(const char* text, const char** why);
 // Bit 2, kLeverDivider1: a measuring switch for the frame divider; runtime/guest/main.cpp.
 constexpr uint32_t kLeverDivider1 = 1u << 2;
 // Bit 3, kLeverPanel: a measuring switch for the top screen's vertical view; runtime/guest/main.cpp.
+// This title's row records no patch sites for either lever, so main() refuses both by name
+// until runtime/guest/title.cpp records them.
 constexpr uint32_t kLeverPanel = 1u << 3;
 constexpr uint32_t kLeversKnown = kLeverDivider1 | kLeverPanel;
 // The mask --lever gave (threads.cpp), for main() to apply what is not the scheduler's.

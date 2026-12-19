@@ -1,7 +1,7 @@
 // guest <code.elf> [--romfs <file>[:<offset>:<size>]] [--save-dir <dir>] [--frames <n>]
 //       [--stop-at-frame <n>] [--input-script <file>] [--svc-trace <file>] [--capture <dir>]
 //       [--boundary <file>] [--measure <n>] [--audio-out <file.wav>] [--record-input <file>]
-//       [--gx-hash <n>] [--title <option>]
+//       [--gx-hash <n>] [--title <option>] [--lever <mask>] [--language <code>]
 //
 // Loads the decoded 3DS program and runs it natively. --romfs names the RomFS level-3 image:
 // a bare file path is the whole file, or <file>:<offset>:<size> a range inside it; without it,
@@ -22,8 +22,13 @@
 // names a frame interval from 1 to 1000000 and prints the GX fingerprint (the command lists
 // handed to the GPU, counted and hashed) every that many frames.
 // --title names the title row for an image without one (only "eur"); an image with its own row
-// keeps it. --audio-out names a WAV file (32728 Hz, stereo, s16) that receives every audio
-// frame the DSP's mixer makes; without it nothing is written, and the run is the same.
+// keeps it. --language <code> names the player's language as Android's Locale.getLanguage()
+// gives it (2 to 8 letters a-z); cfg:u's language block answers the title's value for it when
+// the title offers it, else the title's default. --lever <mask> names experimental levers, one
+// bit each; divider 1 (bit 2) and panel (bit 3) have no patch sites recorded for this title
+// and are refused by name. --audio-out names a WAV file (32728 Hz, stereo, s16) that receives
+// every audio frame the DSP's mixer makes; without it nothing is written, and the run is the
+// same.
 // Every line this process prints about itself starts with "guest: "; the
 // exit code says how the run ended:
 //   0  the program called ExitProcess
@@ -108,10 +113,12 @@ int main(int argc, char** argv) {
   const char* boundary_spec = nullptr;
   const char* audio_out_spec = nullptr;
   const char* title_option = nullptr;
+  const char* language = nullptr;
   const char* state_load_spec = nullptr;
   bool state_saves = false;
   bool measure = false;
   bool gx_hash = false;
+  bool lever = false;
   bool usage = argc < 2;
   for (int i = 2; !usage && i < argc;) {
     if (strcmp(argv[i], "--romfs") == 0) {
@@ -272,6 +279,29 @@ int main(int argc, char** argv) {
       }
       title_option = argv[i + 1];
       i += 2;
+    } else if (strcmp(argv[i], "--lever") == 0 && !lever) {
+      if (i + 1 >= argc) {
+        usage = true;
+        break;
+      }
+      lever = true;
+      if (!lever_set(argv[i + 1], &why)) {
+        fprintf(stderr, "guest: FAIL lever: %s\n", why);
+        return 2;
+      }
+      i += 2;
+    } else if (strcmp(argv[i], "--language") == 0 && language == nullptr) {
+      if (i + 1 >= argc) {
+        usage = true;
+        break;
+      }
+      language = argv[i + 1];
+      if (!title_language_ok(language)) {
+        fprintf(stderr, "guest: FAIL language: %s is not a language code (2 to 8 letters a-z)\n",
+                language);
+        return 2;
+      }
+      i += 2;
     } else {
       usage = true;
       break;
@@ -295,7 +325,8 @@ int main(int argc, char** argv) {
             "[--frames <n>] [--stop-at-frame <n>] [--input-script <file>] [--svc-trace <file>] "
             "[--capture <dir>] [--boundary <file>] [--measure <n>] [--audio-out <file.wav>] "
             "[--record-input <file>] [--gx-hash <n>] [--state-save-at <frame> <dir>] "
-            "[--state-load <dir>] [--state-saves live|copy] [--title <option>]\n");
+            "[--state-load <dir>] [--state-saves live|copy] [--title <option>] [--lever <mask>] "
+            "[--language <code>]\n");
     return 2;
   }
   if (audio_out_spec != nullptr && !dsp_audio_out_set(audio_out_spec, &why)) {
@@ -363,7 +394,27 @@ int main(int argc, char** argv) {
   else fprintf(stderr, "guest: title none: image 0x%016llx is not a known title (runtime/guest/title.cpp)\n",
                (unsigned long long)image_hash);
   cfg_title_set(title != nullptr, image_hash, title ? title->cfg_region : 0,
-                title ? title_language(*title, nullptr) : 0);
+                title ? title_language(*title, language) : 0);
+  // The divider and panel levers need title-specific patch sites; this port's title row records
+  // none, so a request is refused by name rather than ignored.
+  if ((lever_mask() & kLeverDivider1) != 0) {
+    if (title == nullptr)
+      fprintf(stderr, "guest: FAIL lever: divider 1: image 0x%016llx is not a known title (runtime/guest/title.cpp)\n",
+              (unsigned long long)image_hash);
+    else
+      fprintf(stderr, "guest: FAIL lever: divider 1: no patch sites are recorded for %s (runtime/guest/title.cpp)\n",
+              title->name);
+    return 2;
+  }
+  if ((lever_mask() & kLeverPanel) != 0) {
+    if (title == nullptr)
+      fprintf(stderr, "guest: FAIL lever: panel: image 0x%016llx is not a known title (runtime/guest/title.cpp)\n",
+              (unsigned long long)image_hash);
+    else
+      fprintf(stderr, "guest: FAIL lever: panel: no patch sites are recorded for %s (runtime/guest/title.cpp)\n",
+              title->name);
+    return 2;
+  }
   Title test_title{};
   const char* const test_ranges = getenv("GUEST_TEST_THUMB_RANGES");
   if (test_ranges != nullptr) {
