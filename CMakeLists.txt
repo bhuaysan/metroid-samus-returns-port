@@ -81,6 +81,14 @@ target_link_libraries(app_t_motion PRIVATE m)
 set_target_properties(app_t_motion PROPERTIES OUTPUT_NAME t_motion
                       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
 
+# The in-game menu without the run (app/jni/menu.h) and its screenshot's PNG (app/jni/png_store.h),
+# with the panel text and the guest's title table.
+add_executable(app_t_menu tests/app/t_menu.cpp app/linux/text.cpp runtime/guest/title.cpp)
+target_include_directories(app_t_menu PRIVATE app/jni runtime/guest)
+target_compile_options(app_t_menu PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+set_target_properties(app_t_menu PROPERTIES OUTPUT_NAME t_menu
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+
 # Plain text on a panel (app/linux/text.cpp): the 5x7 font, normalisation, wrapping and drawing.
 add_executable(app_t_linux_text tests/app/t_linux_text.cpp app/linux/text.cpp)
 target_include_directories(app_t_linux_text PRIVATE app/linux)

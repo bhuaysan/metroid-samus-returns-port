@@ -453,9 +453,9 @@ int main() {
   }
 
   // Gravity: none before the first accelerometer event; a still device held 44 degrees from flat
-  // (0, 6.77, 7.06) m/s^2 on jittered timestamps is round(v / 9.81 * 512) on each axis, in the
-  // sensor's own axes and sense (the lower panel's frame); lying flat (0, 0, 9.81) is exactly
-  // (0, 0, 512).
+  // (0, 6.77, 7.06) m/s^2 on jittered timestamps is v / 9.81 * 512 rounded to the nearest on each
+  // axis, in the sensor's own axes and sense (the lower panel's frame); lying flat (0, 0, 9.81) is
+  // exactly (0, 0, 512).
   {
     motion::Core c(motion::Config{});
     int32_t g[3] = {1, 1, 1};

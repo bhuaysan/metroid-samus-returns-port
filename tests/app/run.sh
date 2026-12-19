@@ -1,7 +1,7 @@
 #!/bin/sh
 # tests/app: the app's host tests of app/jni/resample.h, chord.h, counter.h, ontime.h, record.h,
-# private_dir.h (with end_log.h) and motion_core.h, and app/linux/text.h. Run by tests/run.sh, or
-# alone: sh tests/app/run.sh.
+# private_dir.h (with end_log.h), menu.h (with png_store.h) and motion_core.h, and app/linux/text.h.
+# Run by tests/run.sh, or alone: sh tests/app/run.sh.
 . "$(dirname "$0")/../lib.sh"
 
 mkdir -p "$FIX/app"
@@ -67,6 +67,19 @@ if [ "$tpd" -eq 0 ] && [ "$(tail -n 1 "$FIX/app/t_private_dir.txt")" = "PASS pri
   echo "ok:   the app's private directories: made 0700, six wider modes repaired to 0700, a symlink / dangling link / file / foreign uid / missing parent refused (t_private_dir); the end log's name and ordering, the guest log's last 64 KiB and the END line, a second log in a second past a planted symlink, the ten newest kept (a clock set back too), a failed write removed, a cut guest log ended, a directory with a log's name not pruned, a symlinked or missing logs folder refused"
 else
   echo "FAIL: t_private_dir (exit $tpd):"; sed 's/^/      /' "$FIX/app/t_private_dir.txt"; fail=1
+fi
+
+# The in-game menu without the run (tests/app/t_menu.cpp over app/jni/menu.h and png_store.h,
+# with app/linux/text.cpp and runtime/guest/title.cpp).
+MNU=$FIX/app/menu
+rm -rf "$MNU"; mkdir -p "$MNU"
+set +e
+timeout -s KILL 60 "$BUILD/app/t_menu" "$MNU" >"$FIX/app/t_menu.txt" 2>&1; tmn=$?
+set -e
+if [ "$tmn" -eq 0 ] && [ "$(tail -n 1 "$FIX/app/t_menu.txt")" = "PASS menu" ]; then
+  echo "ok:   the in-game menu: the list wraps, A on Resume, B and the menu key close it, the slot chosen on either savestate entry, each setting told and kept in its range, the game language offered for this title's EUR row as title.cpp has it, Quit game only at the second A, the settings file read back with bad lines left out, every line within the RG DS Plus's 40 columns, the chosen row and the top's bars painted, the screenshot's PNG read back block by block (t_menu)"
+else
+  echo "FAIL: t_menu (exit $tmn):"; sed 's/^/      /' "$FIX/app/t_menu.txt"; fail=1
 fi
 
 # Aiming by motion's pure half (tests/app/t_motion.cpp over app/jni/motion_core.cpp):
