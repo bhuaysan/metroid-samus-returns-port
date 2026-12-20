@@ -87,6 +87,8 @@ constexpr uint32_t kFrameSamples = 160;
 // the DSP clears the dirty word and queue bitmap after applying them; flips if a saved page or
 // the game shows another mask or word order.
 constexpr uint32_t kDirtyCoefficients = 1u << 2;
+constexpr uint32_t kDirtyUpdate = 1u << 3;     // +176, +188 bit 1 and +190 of the playing buffer
+constexpr uint32_t kDirtyFlush = 1u << 4;      // no field: the queued buffers
 constexpr uint32_t kDirtyActive = 1u << 16;
 constexpr uint32_t kDirtyInterpolation = 1u << 17;
 constexpr uint32_t kDirtyRate = 1u << 18;
@@ -98,10 +100,10 @@ constexpr uint32_t kDirtyGains = 7u << 25;
 constexpr uint32_t kDirtySync = 1u << 28;
 constexpr uint32_t kDirtyReset = 1u << 29;
 constexpr uint32_t kDirtyEmbedded = (1u << 21) | (1u << 30);
-constexpr uint32_t kDirtyKnown = kDirtyCoefficients | kDirtyActive | kDirtyInterpolation |
-                                 kDirtyRate | kDirtyQueue | kDirtyFilterEnable |
-                                 kDirtySimpleFilter | kDirtyBiquadFilter | kDirtyGains |
-                                 kDirtySync | kDirtyReset | kDirtyEmbedded;
+constexpr uint32_t kDirtyKnown = kDirtyCoefficients | kDirtyUpdate | kDirtyFlush | kDirtyActive |
+                                 kDirtyInterpolation | kDirtyRate | kDirtyQueue |
+                                 kDirtyFilterEnable | kDirtySimpleFilter | kDirtyBiquadFilter |
+                                 kDirtyGains | kDirtySync | kDirtyReset | kDirtyEmbedded;
 
 struct DspBuffer {
   uint32_t address, samples;   // physical address, sample count (page: Buffer +0, +4)
@@ -130,7 +132,8 @@ struct DspInput {
   bool buffer_id_dirty = false;
   // The mixer's decoder: the samples of the playing buffer are decoded in order; cur is sample
   // `decoded` of it, prev the one before it (across a buffer's end the last of the previous
-  // buffer; 0 at a new list), data is the buffer's virtual address once checked.
+  // buffer; 0 at a new list), data is the buffer's virtual address once checked; a change of
+  // the sample count clears it so the new range is checked again.
   int64_t decoded = -1;
   int32_t cur = 0, prev = 0;
   int32_t hist1 = 0, hist2 = 0;   // the ADPCM decoder's y[n-1], y[n-2]
@@ -212,7 +215,7 @@ void dsp_buffer_begin(DspInput& in) {
 // The next sample of the playing buffer, in order (sample decoded + 1).
 int32_t dsp_decode_next(DspInput& in, uint32_t i) {
   const uint16_t codec = dsp_codec(in);
-  if (in.data == nullptr) {   // checked once per buffer start: the whole buffer is guest memory
+  if (in.data == nullptr) {   // checked per buffer start or count update: whole buffer is memory
     const uint32_t a = in.playing.address;
     const uint64_t bytes = dsp_buffer_bytes(codec, in.playing.samples);
     if (a < kFcram || a - kFcram >= kFcramSize ||
@@ -323,6 +326,8 @@ int32_t dsp_filter(DspInput& in, int32_t x) {
   return x;
 }
 
+bool dsp_input_next(DspInput& in, uint32_t i, uint32_t* turns, bool forced_end);
+
 // Apply the fields one input's dirty flags name, then clear the flags and the queue's bitmap.
 void dsp_input_apply(uint32_t i, uint8_t* c, const uint8_t* coefficients) {
   DspInput& in = g_inputs[i];
@@ -338,6 +343,9 @@ void dsp_input_apply(uint32_t i, uint8_t* c, const uint8_t* coefficients) {
   if ((dirty & kDirtyGains) != 0 && (dirty & kDirtyGains) != kDirtyGains)
     hle_stop("DSP input %u: gain dirty flags 0x%08x, not all three", unsigned(i),
              unsigned(dirty & kDirtyGains));
+  // The order within one dirty word: the reset bit and flush (bit 4) before the embedded buffer
+  // (bits 21 and 30), and the embedded buffer before the queue (bit 19), so that "flush, then
+  // set the first buffer" in one word plays the new buffer.
   // ASSUMPTION: the reset dirty bit forgets the playing buffer, its queued entries and the
   // filter histories without changing the other fields; flips if a saved page or the game shows
   // a different reset.
@@ -346,6 +354,12 @@ void dsp_input_apply(uint32_t i, uint8_t* c, const uint8_t* coefficients) {
     in.position = 0;
     for (DspBuffer& q : in.queue) q.pending = false;
     dsp_filter_clear(in);
+  }
+  // ASSUMPTION: bit 4 drops the queued buffers and keeps the playing one; flips if the game's
+  // sound after a voice stop plays a dropped buffer, or a recording shows the playing buffer cut
+  // at once.
+  if (dirty & kDirtyFlush) {
+    for (DspBuffer& q : in.queue) q.pending = false;
   }
   if (dirty & kDirtyCoefficients) memcpy(in.coefficients, coefficients, kCoefficientSize);
   if (dirty & kDirtyEmbedded) {   // +164 position, +172 address, +176 count, +180..+190
@@ -373,6 +387,32 @@ void dsp_input_apply(uint32_t i, uint8_t* c, const uint8_t* coefficients) {
     dsp_buffer_begin(in);
     in.buffer_id = in.playing.id;   // the first buffer: no buffer-id flag (the page)
     for (DspBuffer& q : in.queue) q.pending = false;   // a new embedded buffer starts a new list
+  }
+  // ASSUMPTION: bit 3 updates the playing buffer only when +190 equals its id, taking the sample
+  // count at +176 and the looping flag at +188 bit 1 as the game's setter writes them; flips if
+  // a recording shows the old length or loop kept.
+  // ASSUMPTION: a new sample count at or below the current play position ends the playing
+  // buffer at once, even when looping; the pending queue follows as at any buffer end, from
+  // sample 0; flips if a recording shows the buffer wrapping at the new count, ending later, or
+  // the queue dropped.
+  if (dirty & kDirtyUpdate) {
+    uint16_t id, flags;
+    memcpy(&id, c + 190, 2);
+    memcpy(&flags, c + 188, 2);
+    const uint32_t samples = dsp_swapped(c + 176);
+    if (in.has_buffer && id == in.playing.id) {
+      if (in.playing.samples != samples) {
+        in.playing.samples = samples;
+        in.data = nullptr;   // a new range: check it at the next sample, as at a buffer start
+      }
+      in.playing.looping = (flags & 2) != 0;
+      in.embedded_flags = uint16_t((in.embedded_flags & ~2u) | (flags & 2));
+      if ((in.position >> 16) >= samples) {
+        in.position = uint64_t(samples) << 16;   // end at the new count, not the old excess
+        uint32_t turns = 0;
+        dsp_input_next(in, i, &turns, true);   // end now without looping; the queue follows
+      }
+    }
   }
   if (dirty & kDirtyQueue) {      // +74 the bitmap of new entries, +76 + 20 j the entries
     uint16_t bitmap;
@@ -407,15 +447,19 @@ void dsp_input_apply(uint32_t i, uint8_t* c, const uint8_t* coefficients) {
 // ASSUMPTION: a looping buffer restarts without setting the buffer-id flag; otherwise the
 // pending queue buffer whose id is next after the playing id (mod 2^16) plays and sets the
 // buffer-id flag, else the input ends and reports position 0; the buffer left is decoded to its
-// last sample first so the next follows on; at most 64 buffer ends in one frame or the run
-// stops by name; flips if a saved page or a recording shows another order or history.
-bool dsp_input_next(DspInput& in, uint32_t i, uint32_t* turns) {
+// last sample first so the next follows on; forced_end ends the first buffer without looping
+// (bit 3's shortened count); at most 64 buffer ends in one frame or the run stops by name;
+// flips if a saved page or a recording shows another order or history.
+bool dsp_input_next(DspInput& in, uint32_t i, uint32_t* turns, bool forced_end) {
+  bool no_loop = forced_end;
   while ((in.position >> 16) >= in.playing.samples) {
     if (*turns == 64) hle_stop("DSP input %u: 64 buffer ends in one audio frame", unsigned(i));
     ++*turns;
-    dsp_decode_to(in, i, in.playing.samples - 1);
+    if (in.playing.samples != 0) dsp_decode_to(in, i, in.playing.samples - 1);
     in.position -= uint64_t(in.playing.samples) << 16;
-    if (in.playing.looping) {
+    const bool skip_loop = no_loop;
+    no_loop = false;
+    if (in.playing.looping && !skip_loop) {
       dsp_buffer_begin(in);
       continue;
     }
@@ -476,7 +520,6 @@ constexpr uint32_t kAuxChannels = 4;
 bool g_aux_on[2] = {};
 void dsp_input_play(uint32_t i, double* mix, double (*aux)[kAuxChannels][kFrameSamples]) {
   DspInput& in = g_inputs[i];
-  in.buffer_id_dirty = false;
   if (!in.active || !in.has_buffer) return;
   if (!(in.rate >= 0.0f && in.rate <= 64.0f))   // NaN fails both
     hle_stop("DSP input %u: rate multiplier %g", unsigned(i), double(in.rate));
@@ -501,7 +544,7 @@ void dsp_input_play(uint32_t i, double* mix, double (*aux)[kAuxChannels][kFrameS
     const uint64_t to = d * k / kFrameSamples;
     in.position += to - moved;
     moved = to;
-    if (!dsp_input_next(in, i, &turns)) return;   // ended: the rest of the frame is silent
+    if (!dsp_input_next(in, i, &turns, false)) return;   // ended: rest of the frame is silent
     if (k == kFrameSamples) return;
     dsp_decode_to(in, i, uint32_t(in.position >> 16));
     const int64_t f = int64_t(in.position & 0xFFFF);
@@ -666,6 +709,7 @@ void dsp_voices_frame() {
   static double aux[2][kAuxChannels][kFrameSamples];
   memset(aux, 0, sizeof aux);
   for (uint32_t i = 0; i < kInputs; ++i) {
+    g_inputs[i].buffer_id_dirty = false;   // a buffer starting in this frame sets it again
     dsp_input_apply(i, reinterpret_cast<uint8_t*>(cur + kConfigs + i * kConfigSize),
                     reinterpret_cast<const uint8_t*>(cur + kCoefficients + i * kCoefficientSize));
     DspInput& in = g_inputs[i];
