@@ -63,5 +63,16 @@ void test_main(void) {
   dv_update(9, 400, 50, 0);
   dv_frame();
   CHECK(dv_status_is(9, 1, 0, 1, 320, 50));
+  // Frame 11: input 10 plays 1000 samples, id 60, looping, with a queued buffer of 300 samples,
+  // id 61.
+  dv_start(10, 1000, 60, 1, DV_F32_1, 1);
+  dv_queue(10, 0, 300, 61, 0);
+  dv_frame();
+  CHECK(dv_status_is(10, 1, 0, 1, 160, 60));
+  // Frame 12: shortening the playing buffer below its play position ends it at once without
+  // looping; the pending queued buffer follows from sample 0 and sets the buffer-id flag.
+  dv_update(10, 100, 60, 1);
+  dv_frame();
+  CHECK(dv_status_is(10, 1, 1, 1, 160, 61));
   PASS("dsp_voice_update");
 }
