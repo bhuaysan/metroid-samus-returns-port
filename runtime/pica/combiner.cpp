@@ -532,12 +532,14 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
   // The W-buffer (GPUREG_DEPTHMAP_MODE 0, 3dbrew GPU/Internal Registers): the depth map's result
   // is multiplied by the clip-space w, so depth = (scale * z / w + offset) * w = scale * z +
   // offset * w from the position the shader outputs; z and w are the position components vsh_glsl()
-  // writes to pica_o. GL clamps gl_FragDepth to the depth buffer's range as the Z-buffer path
-  // clamps its depth.
+  // writes to pica_o. It is clamped to [0, 1], the depth buffer's range (glDepthRangef), and
+  // written to gl_FragDepth (gl_FragDepth), both from Khronos' OpenGL ES 3.0 reference pages listed
+  // in docs/reference/SOURCES.md.
   // ASSUMPTION: z and w are interpolated perspective-correctly, like the other varyings; flips if
   // a 3DS frame's depth-tested edges differ from Azahar's pictures.
   if (w_buffer)
-    put(t, "  gl_FragDepth = pica_depth.x * pica_o%u.%c + pica_depth.y * pica_o%u.%c;\n",
+    put(t, "  gl_FragDepth = clamp(pica_depth.x * pica_o%u.%c + pica_depth.y * pica_o%u.%c,"
+           " 0.0, 1.0);\n",
         v.position[2] / 4, "xyzw"[v.position[2] % 4], v.position[3] / 4,
         "xyzw"[v.position[3] % 4]);
   put(t, "  pica_colour = %s;\n  pica_tag = vec4(pica_tag_value);\n}\n",
