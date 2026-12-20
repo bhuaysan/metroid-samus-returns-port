@@ -264,7 +264,7 @@ fi
 # The app's run seam on the host (tests/app/t_app.cpp over app/jni/app.cpp and the other app files
 # with the stand-ins in tests/app/fake_*, tests/app/fake_guest.cpp): one process per case.
 TA=$FIX/app/t-app; rm -rf "$TA"; mkdir -p "$TA"
-TA_CASES="normal lever exit session-fails session-fault spawn-fails spawn-fault boundary-fails quiet quiet-stubborn slow restart activity-end pause pause-changed pause-quiet pause-stop pause-early takeover takeover-paused stop-in-startup no-surfaceless gles-lacking window-config-pick window-config-run window-config-rgba window-config-none window-config-first timer-fails present-newest present-cap present-all skip-rules skip-low skip-high skip-1 skip-2 skip-3 present-changed present-changed-behind wake-audio wake-ring wake-held wake-held-late wake-held-screen wake-nice wake-nice-values place-nice place-cores place-both place-order place-mask ship-layout defaults panel-layout native-layout native-twice native-first-small native-small native-off gyro gyro-none gyro-options gyro-bounds gyro-stop-busy gyro-race touch-lift touch-placed touch-placed-panel touch-scaled end-text guest-stop end-log-text stop-frame language left-out pica-stop-frame end-log-refused end-log-file record record-prune record-scripted record-nolink save-repair save-symlink shader-repair shader-symlink state-save state-load state-refused state-renderer state-start state-start-bad state-load-busy state-load-input state-stale-chord state-load-exit3 state-load-bad-renderer state-load-after-stop state-load-after-end-none mark focus-lost counter counter-measure counter-scripted counter-restart counter-forced measure-present measure-pictures measure-display present-queue present-queue-run present-queue-early present-queue-late present-queue-no-timing present-queue-interval0 measure-gpu-margin measure-gpu-margin-1x measure-gpu-done late-cause measure-compositor measure-compositor-gpu measure-compositor-display measure-compositor-off queue-phase measure-phase measure-phase-off egl-ext-order refused-extra resume-unpaused measure-ontime measure-late measure-refresh late-unmeasured measure-partial"
+TA_CASES="normal lever exit session-fails session-fault spawn-fails spawn-fault boundary-fails quiet quiet-stubborn slow restart activity-end pause pause-changed pause-quiet pause-stop pause-early takeover takeover-paused stop-in-startup no-surfaceless gles-lacking window-config-pick window-config-run window-config-rgba window-config-none window-config-first timer-fails present-newest present-cap present-all skip-rules skip-low skip-high skip-1 skip-2 skip-3 present-changed present-changed-behind wake-audio wake-ring wake-held wake-held-late wake-held-screen wake-nice wake-nice-values place-nice place-cores place-both place-order place-mask ship-layout defaults panel-layout native-layout native-twice native-first-small native-small native-off gyro gyro-none gyro-options gyro-bounds gyro-stop-busy gyro-race touch-lift touch-placed touch-placed-panel touch-scaled end-text guest-stop end-log-text stop-frame language left-out pica-stop-frame end-log-refused end-log-file record record-prune record-scripted record-nolink save-repair save-symlink shader-repair shader-symlink state-save state-load state-refused state-renderer state-start state-start-bad state-load-busy state-load-input state-stale-chord state-load-exit3 state-load-bad-renderer state-load-after-stop state-load-after-end-none mark focus-lost counter counter-measure counter-scripted counter-restart counter-forced measure-present measure-pictures measure-display present-queue present-queue-run present-queue-early present-queue-late present-queue-no-timing present-queue-interval0 measure-gpu-margin measure-gpu-margin-1x measure-gpu-done late-cause measure-compositor measure-compositor-gpu measure-compositor-display measure-compositor-off queue-phase measure-phase measure-phase-off egl-ext-order refused-extra resume-unpaused measure-ontime measure-late measure-refresh late-unmeasured measure-partial shared-save imported import-stop"
 TA_CASES=$(printf '%s\n' $TA_CASES | awk '!seen[$0]++' | tr '\n' ' ')
 nat=0; bat=""
 for c in $TA_CASES; do
@@ -353,6 +353,30 @@ else
   echo "FAIL: SettingsTextTest (exit $tstx):"; sed 's/^/      /' "$JD/out.txt"; fail=1
 fi
 
+# The import screen's logic on the host JVM (GameImport.java) and its words against the port's
+# expected table.
+GJ=$FIX/app-game-import; rm -rf "$GJ"; mkdir -p "$GJ"
+if javac --release 11 -Xlint:-options -d "$GJ" app/src/dev/msr/app/GameImport.java app/src/dev/msr/app/SharedFolder.java tests/app/GameImportTest.java >"$GJ/javac.txt" 2>&1 &&
+   java -cp "$GJ" dev.msr.app.GameImportTest >"$GJ/run.txt" 2>&1 && [ "$(tail -n 1 "$GJ/run.txt")" = "PASS game-import" ] &&
+   java -cp "$GJ" dev.msr.app.GameImportTest dump >"$GJ/dump.txt" 2>&1 &&
+   python3 -I tests/app/check-import-words.py <"$GJ/dump.txt" >"$GJ/words.txt" 2>&1; then
+  echo "ok:   the import screen: .cci/.3ds in any case (no hidden or .part file) sorted, the stamp counting only for the files as they are, import.cpp's result parsed (no result is no ok), German for de; each refusal and the refusal title in this port's table, no other title's names or sizes ($(tail -n 1 "$GJ/words.txt")) (GameImportTest)"
+else
+  echo "FAIL: GameImportTest:"; cat "$GJ/javac.txt" "$GJ/run.txt" "$GJ/words.txt" 2>/dev/null | sed 's/^/      /' | tail -n 12; fail=1
+fi
+
+# The shared folder on real host directories (SharedFolder.java): made when missing, a real
+# directory only, a file or symlink refused by name in both languages with nothing touched.
+FJ=$FIX/app-shared-folder; rm -rf "$FJ"; mkdir -p "$FJ/classes" "$FJ/roots"
+if javac --release 11 -Xlint:all -Xlint:-options -Werror -d "$FJ/classes" app/src/dev/msr/app/SharedFolder.java \
+     app/src/dev/msr/app/GameImport.java tests/app/SharedFolderTest.java >"$FJ/javac.txt" 2>&1 &&
+   java -cp "$FJ/classes" dev.msr.app.SharedFolderTest "$FJ/roots" >"$FJ/run.txt" 2>&1 &&
+   [ "$(tail -n 1 "$FJ/run.txt")" = "PASS shared-folder" ]; then
+  echo "ok:   the shared folder Samus-Returns/: made when missing, existing files kept, a file or symlink (dangling too) refused naming its path in English and German with nothing touched (SharedFolderTest)"
+else
+  echo "FAIL: SharedFolderTest:"; cat "$FJ/javac.txt" "$FJ/run.txt" 2>/dev/null | sed "s/^/      /" | tail -n 12; fail=1
+fi
+
 # The shader screen on the host JVM (tests/app/ShadersTest.java over app/src/dev/msr/app/Shaders.java).
 JD=$FIX/app/java-shaders; rm -rf "$JD"; mkdir -p "$JD"
 set +e
@@ -375,6 +399,17 @@ if [ "$tlook" -eq 0 ] && [ "$(tail -n 1 "$JD/out.txt")" = "PASS look" ]; then
   echo "ok:   plain-colour panels' contrast for text, accent, refusal and focus ring (LookTest)"
 else
   echo "FAIL: LookTest (exit $tlook):"; sed 's/^/      /' "$JD/out.txt"; fail=1
+fi
+
+# The shared folder Samus-Returns/ is settled before sharedSaveDir/importedRomfs/showImport and a
+# refusal stops the start (source check; SharedFolderTest checks the rule itself).
+set +e
+python3 tests/app/check-shared-folder-order.py >"$FIX/app-shared-order.txt" 2>&1; tso=$?
+set -e
+if [ "$tso" -eq 0 ] && [ "$(tail -n 1 "$FIX/app-shared-order.txt")" = "SHARED FOLDER ORDER: PASS" ]; then
+  echo "ok:   the shared folder settled first: Main.startRun settles (and returns on a refusal) before sharedSaveDir/importedRomfs/showImport, settleFolder refuses with the words (check-shared-folder-order.py)"
+else
+  echo "FAIL: check-shared-folder-order.py:"; sed 's/^/      /' "$FIX/app-shared-order.txt"; fail=1
 fi
 
 # Source and script checks of the Android shell:

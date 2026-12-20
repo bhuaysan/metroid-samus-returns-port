@@ -63,6 +63,8 @@
 #include "glcompat.h"
 #include "pairlink.h"
 #include "preload_keys.h"
+#include "game_romfs.h"
+#include "shared_save.h"
 #include "private_dir.h"
 #include "end_log.h"
 #include "record.h"
@@ -100,6 +102,12 @@ struct Options {
   // Linux's absolute RomFS spec, "<absolute path>:<offset>:<size>" (app_core.h absolute_romfs_ok);
   // "": none. Never with `romfs`. The guest reads the file in place.
   char absolute_romfs[1300];
+  // The imported game's RomFS, "<files>/game/romfs.bin:0:<size>" (game_romfs.h); its image is then
+  // <files>/game/code.elf. "": none. Never with image, romfs or a packaged RomFS.
+  char game_romfs[1300];
+  // The imported game's shared save folder (shared_save.h): /storage/.../Samus-Returns/saves;
+  // "": <files>/<save>. Only with game_romfs.
+  char shared_save[1024];
 // The player's language, passed as the guest's --language when it is 2 to 8 letters a-z
 // (runtime/guest/title.cpp); else not passed.
   char language[16];
@@ -117,10 +125,11 @@ struct Options {
   int shot; // core::Start's: the guest frame from which each panel's picture is written once
   int screen_w[2], screen_h[2]; // core::Start's: the screens' sizes at native 1; 0 the default
   char state[64]; // --es state: the run starts from <files>/states/<state>; "" = from the start
-// Where the savestates live: <files>/states; set by the start's checks (run).
+// Where the savestates live: <files>/states, or Samus-Returns/states beside the shared saves
+// (shared_states_path); set by the start's checks (run).
   char states[1100];
-// Where a run that did not end ok leaves its log (end_log.h): <files>/logs; "" = none (a path
-// too long).
+// Where a run that did not end ok leaves its log (end_log.h): <files>/logs, or
+// Samus-Returns/logs beside the shared saves (shared_logs_path); "" = none (a path too long).
   char logs[1100];
   motion::Config gyro; // --ei gyro, gyrosens, gyroinvert (motion_options)
 };
@@ -1948,7 +1957,10 @@ __attribute__((format(printf, 1, 2))) void toast(const char* fmt, ...) {
 bool write_log(const Run& r, const char* line, const char* label, char* path, size_t path_size) {
   if (g_opt.logs[0] == '\0') return false;
   char why[300];
-  if (private_dir(g_opt.logs, why, sizeof why) == PrivateDir::kRefused) {
+  const bool dir_ok = g_opt.shared_save[0] != '\0'
+                          ? shared_save_dir_at(g_opt.logs, why, sizeof why)
+                          : private_dir(g_opt.logs, why, sizeof why) != PrivateDir::kRefused;
+  if (!dir_ok) {
     LOG("end log: not written: %s refused: %s", g_opt.logs, why);
     return false;
   }
@@ -2647,28 +2659,40 @@ struct PairThread {
 void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint program,
           GLuint vao, GpuTimer& gpu_timer, DisplayClock& clock) {
   char path[1200], guest[1200], image[1300], frames[32], save[1300], log[1200], romfs[1300];
-  const bool has_romfs = g_opt.romfs[0] != '\0' || g_opt.absolute_romfs[0] != '\0';
+  const bool has_romfs = g_opt.romfs[0] != '\0' || g_opt.absolute_romfs[0] != '\0' ||
+                         g_opt.game_romfs[0] != '\0';
   char input[1300];
   snprintf(path, sizeof path, "%s/boundary.bin", g_opt.files);
   snprintf(guest, sizeof guest, "%s/libguest.so", g_opt.libs);
-  if (g_opt.image[0] == '\0') snprintf(image, sizeof image, "%s/libf_boundary_draw.so", g_opt.libs);
+  if (g_opt.game_romfs[0] != '\0') snprintf(image, sizeof image, "%s/game/code.elf", g_opt.files);
+  else if (g_opt.image[0] == '\0') snprintf(image, sizeof image, "%s/libf_boundary_draw.so", g_opt.libs);
   else snprintf(image, sizeof image, "%s/%s", g_opt.files, g_opt.image);
-  if (g_opt.absolute_romfs[0] != '\0')
+  if (g_opt.game_romfs[0] != '\0') snprintf(romfs, sizeof romfs, "%s", g_opt.game_romfs);
+  else if (g_opt.absolute_romfs[0] != '\0')
     snprintf(romfs, sizeof romfs, "%s", g_opt.absolute_romfs);
   else
     snprintf(romfs, sizeof romfs, "%s/%s", g_opt.files, g_opt.romfs);
   snprintf(frames, sizeof frames, "%d", g_opt.frames);
-  snprintf(save, sizeof save, "%s/%s", g_opt.files, g_opt.save);
+  if (g_opt.shared_save[0] != '\0') snprintf(save, sizeof save, "%s", g_opt.shared_save);
+  else snprintf(save, sizeof save, "%s/%s", g_opt.files, g_opt.save);
   snprintf(log, sizeof log, "%s/guest.log", g_opt.files);
   snprintf(input, sizeof input, "%s/%s", g_opt.files, g_opt.input);
   char why_dir[128];
-  // Every directory the app owns is 0700 and the app's own (private_dir.h).
-  const PrivateDir sd = private_dir(save, why_dir, sizeof why_dir);
-  if (sd == PrivateDir::kRefused) {
-    LOG("FAIL save directory %s refused: %s", save, why_dir);
-    return end(r, "start-up: the save directory is not the app's own private directory");
+  if (g_opt.shared_save[0] != '\0') {
+    if (!shared_save_dir(save, why_dir, sizeof why_dir)) {
+      LOG("FAIL save directory %s refused: %s", save, why_dir);
+      return end(r, "start-up: the save folder Samus-Returns/saves cannot be used");
+    }
+    LOG("save directory: %s (shared storage)", save);
+  } else {
+    // Every directory the app owns is 0700 and the app's own (private_dir.h).
+    const PrivateDir sd = private_dir(save, why_dir, sizeof why_dir);
+    if (sd == PrivateDir::kRefused) {
+      LOG("FAIL save directory %s refused: %s", save, why_dir);
+      return end(r, "start-up: the save directory is not the app's own private directory");
+    }
+    if (sd == PrivateDir::kRepaired) LOG("repaired %s: %s, now 700", save, why_dir);
   }
-  if (sd == PrivateDir::kRepaired) LOG("repaired %s: %s, now 700", save, why_dir);
   // Linked GL programs are kept as binaries in the app's private storage (fshader.h,
   // set_binary_dir), so a later run loads them instead of linking. A refused directory leaves the
   // cache off.
@@ -2725,11 +2749,20 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   // The savestates live in <states>/<name>/ (boundary.h, "Savestates"); a directory that is
   // refused leaves every save and load refused by name, the run goes on.
   snprintf(r.states, sizeof r.states, "%s", g_opt.states);
-  const PrivateDir sts = private_dir(r.states, why_dir, sizeof why_dir);
-  if (sts == PrivateDir::kRepaired) LOG("repaired %s: %s, now 700", r.states, why_dir);
-  if (sts == PrivateDir::kRefused) {
-    LOG("FAIL states directory %s refused: %s; every save and load is refused", r.states, why_dir);
-    r.states[0] = '\0';
+  if (g_opt.shared_save[0] != '\0') {
+    if (!shared_save_dir_at(r.states, why_dir, sizeof why_dir)) {
+      LOG("FAIL states directory %s refused: %s; every save and load is refused", r.states, why_dir);
+      r.states[0] = '\0';
+    } else {
+      LOG("states directory: %s (shared storage)", r.states);
+    }
+  } else {
+    const PrivateDir sts = private_dir(r.states, why_dir, sizeof why_dir);
+    if (sts == PrivateDir::kRepaired) LOG("repaired %s: %s, now 700", r.states, why_dir);
+    if (sts == PrivateDir::kRefused) {
+      LOG("FAIL states directory %s refused: %s; every save and load is refused", r.states, why_dir);
+      r.states[0] = '\0';
+    }
   }
   // A run from a state (--es state, or a load the guest took: run) has its session from the
   // state's renderer.bin first: its frame is the boundary's first (create's first_frame).
@@ -3728,12 +3761,35 @@ void* run(void*) {
 // The names the extras give: files of the app's private storage only. The romfs name is what
 // comes before its first ':'; the guest checks <offset>:<size> itself. The input script is
 // optional like the image; the guest checks its lines itself.
-  if (size_t(snprintf(g_opt.states, sizeof g_opt.states, "%s/states", g_opt.files)) >=
-      sizeof g_opt.states) {
+  // The imported RomFS is exactly <files>/game/romfs.bin from offset 0 (game_romfs.h), with
+  // <files>/game/code.elf as its image, and alone: no image, romfs or packaged RomFS beside it.
+  if (g_opt.game_romfs[0] != '\0' &&
+      (g_opt.image[0] != '\0' || g_opt.romfs[0] != '\0' || g_opt.absolute_romfs[0] != '\0' ||
+       !game_romfs_ok(g_opt.game_romfs, g_opt.files))) {
+    LOG("FAIL imported romfs \"%s\" is not \"%s/game/romfs.bin:0:<size>\" or comes with image "
+        "\"%s\" or romfs \"%s\"", g_opt.game_romfs, g_opt.files, g_opt.image, g_opt.romfs);
+    LOG("END FAIL: start-up: the imported RomFS is not the app's own files/game/romfs.bin");
+    return nullptr;
+  }
+  // The shared save folder only for an imported game, only in the shape Main.java makes.
+  if (g_opt.shared_save[0] != '\0' &&
+      (g_opt.game_romfs[0] == '\0' || !shared_save_path_ok(g_opt.shared_save))) {
+    LOG("FAIL shared save \"%s\" is not /storage/.../Samus-Returns/saves or comes without an "
+        "imported RomFS", g_opt.shared_save);
+    LOG("END FAIL: start-up: the save folder is not the app's own shared folder");
+    return nullptr;
+  }
+  if (g_opt.shared_save[0] != '\0'
+          ? !shared_states_path(g_opt.shared_save, g_opt.states, sizeof g_opt.states)
+          : size_t(snprintf(g_opt.states, sizeof g_opt.states, "%s/states", g_opt.files)) >=
+                sizeof g_opt.states) {
     LOG("END FAIL: start-up: the states directory's path is too long");
     return nullptr;
   }
-  if (size_t(snprintf(g_opt.logs, sizeof g_opt.logs, "%s/logs", g_opt.files)) >= sizeof g_opt.logs) {
+  if (g_opt.shared_save[0] != '\0'
+          ? !shared_logs_path(g_opt.shared_save, g_opt.logs, sizeof g_opt.logs)
+          : size_t(snprintf(g_opt.logs, sizeof g_opt.logs, "%s/logs", g_opt.files)) >=
+                sizeof g_opt.logs) {
     LOG("end log: the logs directory's path is too long; no run leaves a log");
     g_opt.logs[0] = '\0';
   }
@@ -3883,20 +3939,19 @@ uint64_t start(const Start& a) {
   if (has_abs_romfs && !absolute_romfs_ok(a.absolute_romfs))
     return refuse("an absolute RomFS spec (absolute_romfs) that is not <absolute path>:<decimal "
                   "offset>:<decimal size>");
-  if (a.game_romfs != nullptr && a.game_romfs[0] != '\0')
-    return refuse("the imported RomFS extra (game_romfs)");
-  if (a.shared_save != nullptr && a.shared_save[0] != '\0')
-    return refuse("the shared save folder extra (shared_save)");
 // A string longer than its buffer is refused, not cut (a cut name could name another file).
   const char* const from[] = {a.files, a.libs, a.image, a.romfs, a.save, a.input, a.fault,
-                              a.state, a.language, a.absolute_romfs};
+                              a.state, a.language, a.absolute_romfs, a.shared_save,
+                              a.game_romfs};
   char* const to[] = {g_opt.files, g_opt.libs, g_opt.image, g_opt.romfs, g_opt.save, g_opt.input,
-                      g_opt.fault, g_opt.state, g_opt.language, g_opt.absolute_romfs};
+                      g_opt.fault, g_opt.state, g_opt.language, g_opt.absolute_romfs,
+                      g_opt.shared_save, g_opt.game_romfs};
   const size_t size[] = {sizeof g_opt.files, sizeof g_opt.libs, sizeof g_opt.image,
                          sizeof g_opt.romfs, sizeof g_opt.save, sizeof g_opt.input,
                          sizeof g_opt.fault, sizeof g_opt.state, sizeof g_opt.language,
-                         sizeof g_opt.absolute_romfs};
-  for (int i = 0; i < 10; ++i) {
+                         sizeof g_opt.absolute_romfs, sizeof g_opt.shared_save,
+                         sizeof g_opt.game_romfs};
+  for (int i = 0; i < 12; ++i) {
     const char* const text = from[i] != nullptr ? from[i] : "";
     if (size_t(snprintf(to[i], size[i], "%s", text)) >= size[i]) {
       LOG("FAIL an extra or a directory name is longer than %zu bytes: %s", size[i] - 1, text);
@@ -3918,7 +3973,7 @@ uint64_t start(const Start& a) {
   g_opt.stop_frame = a.stop_frame;
   g_opt.pica_stop_frame = a.pica_stop_frame;
   g_opt.place = a.place & (kPlaceNice | kPlaceCores); // Place bits, others ignored
-  g_opt.lever = resolve_lever(a.lever, g_opt.image[0] == '\0');
+  g_opt.lever = resolve_lever(a.lever, g_opt.image[0] == '\0' && g_opt.game_romfs[0] == '\0');
   g_opt.native = resolve_native(a.native_res);
   for (int i = 0; i < 2; ++i) g_opt.screen_w[i] = a.screen_w[i], g_opt.screen_h[i] = a.screen_h[i];
   g_opt.smooth = a.smooth;
