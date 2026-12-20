@@ -20,10 +20,12 @@
 namespace pica {
 
 // The source values of GPUREG_TEXENVi_SOURCE that runtime/pica implements: primary colour,
-// textures 0-2, the stage's constant, the previous stage's result; the previous buffer in stages
-// 1-5; and the fragment primary and secondary colour (the lighting's output) with lighting on as
-// lighting.h computes them (Combiner::lit). Sources 1 and 2 with lighting off, and a texture
-// source (3-6) of a unit that is off, read (0, 0, 0, 0) (Combiner::zeros).
+// textures 0-2, the stage's constant, the previous stage's result; source 15 (Previous) in
+// stage 0 reads source 3 (texture 0), both halves with that half's operand, and (0, 0, 0, 0)
+// when unit 0 is off (combiner_config); the previous buffer in stages 1-5; and the fragment
+// primary and secondary colour (the lighting's output) with lighting on as lighting.h computes
+// them (Combiner::lit). Sources 1 and 2 with lighting off, and a texture source (3-6) of a unit
+// that is off, read (0, 0, 0, 0) (Combiner::zeros).
 enum : uint8_t {
   kSrcPrimary = 0,
   kSrcFragPrimary = 1,
@@ -38,8 +40,9 @@ enum : uint8_t {
 // The bits of Combiner::sources that are a texture unit's.
 constexpr uint32_t kTextureSources = 1u << kSrcTexture0 | 1u << kSrcTexture1 | 1u << kSrcTexture2;
 
-// One stage, [0] its RGB half and [1] its alpha half, as the registers hold them: three sources,
-// three operands, the combine mode, the scale (1, 2 or 4).
+// One stage, [0] its RGB half and [1] its alpha half, as combiner_config() decodes them: three
+// sources (stage 0's Previous 15 becomes source 3, texture 0), three operands, the combine mode,
+// the scale (1, 2 or 4).
 struct TevStage {
   uint8_t src[2][3], op[2][3], combine[2], scale[2];
 };
@@ -93,7 +96,8 @@ constexpr uint32_t texenv_reg(uint32_t i) { return i < 4 ? 0x0C0 + 8 * i : 0x0F0
 // it off, is `zeros` too; texture 3 on stops.
 // With lighting on (lighting.h) a read of source 1 or 2 stops at the register lighting_check()
 // names when there is one, its reason in `c->stop_why`, else is let through with c->lit and the
-// other lit_* fields set.
+// other lit_* fields set. Source 15 in stage 0 is decoded as source 3 (texture 0), or as
+// Combiner::zeros when unit 0 is off; the previous buffer (13) in stage 0 still stops.
 uint32_t combiner_config(const Gpu& gpu, Combiner* c);
 
 // The fragment shader of `c` as GLSL ES 3.10 source, into `*source` (malloc'd, the

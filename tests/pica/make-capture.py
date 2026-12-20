@@ -42,6 +42,11 @@ linear heap after applying every MEMORY record in order, then the last line.
              exercise the fragment operations: the depth test and write, blending with the blend
              factors and BLEND_COLOR, the alpha test keeping and discarding a triangle, the colour
              write mask; DIR/want-bottom.png as computed here
+  combiner   the same as end, and frame 2 draws three 16x16 textured quads into the bottom
+             screen's buffer with source 15 (Previous) in stage 0: alpha Replace of Previous
+             with texture 0 on (its alpha), both halves Previous with unit 0 off (0, 0, 0, 0),
+             and RGB Modulate of Previous and the constant; DIR/want-bottom.png as computed
+             here by its own combiner, compared at tolerance 0
   w-buffer   the same as end, and frame 2 draws two overlapping triangles into the top screen's
              buffer in W-buffer mode (DEPTHMAP_MODE 0), their order under W different from Z;
              frame 3 transfers both screens and loads the framebuffer info; also writes
@@ -662,6 +667,187 @@ def tex_rasterize(vram, mem, frame):
                 vram[o:o + 4] = bytes((c[3], c[2], c[1], c[0]))
 
 
+# The combiner recording: three 16x16 quads into the bottom screen's buffer exercising source
+# 15 (Previous) in stage 0 (runtime/pica/combiner.cpp): alpha Replace of Previous with texture 0
+# on (texture 0's alpha), both halves Previous with unit 0 off ((0, 0, 0, 0)), and RGB Modulate
+# of Previous and the constant. The golden is this file's own combiner, combiner_run() below,
+# with the stage registers each draw writes; compared with GL at tolerance 0.
+COMB_TEX = VRAM + 0x24000
+
+
+def comb_pixel(x, y):
+    """Texel (x memory column, y memory row) of 'combiner': R x 16, G y 16,
+    B 0x20 + 8x + 4y, A x * 17."""
+    return (x * 16, y * 16, (0x20 + 8 * x + 4 * y) & 0xFF, x * 17)
+
+
+def combiner_texture():
+    return tiled_rgba8(16, 16, comb_pixel)
+
+
+# (x, y, stage 0 (SOURCE, OPERAND, COMBINER, COLOR, SCALE), unit 0 on, FRAGOP_ALPHA_TEST)
+COMBINER_QUADS = [
+    (16, 16, (0x0EEF0EEE, 0, 0, 0xFF8040E0, 0), True, 0x8061),
+    (16, 64, (0x0FFF0FFF, 0, 0, 0, 0), False, 0x0021),
+    (16, 112, (0x0EEE0EEF, 0, 1, 0xFF404040, 0), True, 0),
+]
+COMB_PASS = (0x0FFF0FFF, 0, 0, 0, 0)
+
+
+def combiner_operand(op, alpha):
+    """(components, one minus) of a combiner operand: RGB 0 source colour, 1 one minus, 2/3
+    source alpha, 4/5 red, 8/9 green, 12/13 blue; alpha 0/1 source alpha, 2/3 red, 4/5 green,
+    6/7 blue (3dbrew GPU/Internal Registers, "RGB/Alpha operand values")."""
+    if alpha:
+        c = 3 if op < 2 else op // 2 - 1
+        return [c, c, c], (op & 1) != 0
+    if op < 2:
+        return [0, 1, 2], op == 1
+    c = 3 if op < 4 else op // 4 - 1
+    return [c, c, c], (op & 1) != 0
+
+
+def combiner_run(stages, primary, texel, off=0):
+    """Six decoded stages (SOURCE, OPERAND, COMBINER, COLOR, SCALE each) on one fragment,
+    apart from runtime/pica: source 15 in stage 0 is source 3 (texture 0), texture 0 off when
+    its bit is in `off` reads (0, 0, 0, 0), combine modes Replace and Modulate, the operands,
+    scales and the clamp; returns R, G, B, A in 0..1. Other modes/sources stop by name."""
+    prev = [0.0, 0.0, 0.0, 0.0]
+    for i, (src, op, comb, colour, scale) in enumerate(stages):
+        const = [(colour >> (8 * k) & 0xFF) / 255.0 for k in range(4)]
+        nxt = [0.0, 0.0, 0.0, 0.0]
+        for h in range(2):
+            mode = comb >> (16 * h) & 0xF
+            if mode == 0:
+                nargs = 1
+            elif mode == 1:
+                nargs = 2
+            else:
+                raise ValueError('combiner recording: combine mode %u not modelled' % mode)
+            args = []
+            for k in range(nargs):
+                v = src >> (16 * h + 4 * k) & 0xF
+                if i == 0 and v == 15:
+                    v = 3
+                if off >> v & 1:
+                    raw = [0.0, 0.0, 0.0, 0.0]
+                elif v == 0:
+                    raw = primary
+                elif 3 <= v <= 5:
+                    raw = texel[v - 3]
+                elif v == 14:
+                    raw = const
+                elif v == 15:
+                    raw = prev
+                else:
+                    raise ValueError('combiner recording: source %u not modelled' % v)
+                o = op >> (4 * k) & 0xF if h == 0 else op >> (12 + 4 * k) & 0x7
+                comps, minus = combiner_operand(o, h == 1)
+                args.append([1.0 - raw[comps[n]] if minus else raw[comps[n]] for n in range(3)])
+            sc = 1 << (scale >> (16 * h) & 3)
+            for n in range(3 if h == 0 else 1):
+                r = args[0][n]
+                if mode == 1:
+                    r *= args[1][n]
+                r = min(1.0, max(0.0, r * sc))
+                nxt[n if h == 0 else 3] = r
+        prev = nxt
+    return prev
+
+
+def combiner_self_check():
+    """The three stage-0 Previous cases on combiner_run() against hand-worked values; raises if
+    the file's own combiner differs."""
+    tex = [[0.5, 0.25, 0.75, 0.4], [0.0] * 4, [0.0] * 4]
+    # Alpha Replace of Previous with texture 0 on: texture 0's alpha, RGB constant.
+    out = combiner_run([(0x0EEF0EEE, 0, 0, 0xFF8040E0, 0)] + [COMB_PASS] * 5,
+                       [0.0] * 4, tex)
+    assert out == [0xE0 / 255.0, 0x40 / 255.0, 0x80 / 255.0, 0.4]
+    # One minus that alpha, operand applied as source 3.
+    out = combiner_run([(0x0EEF0EEE, 0x1000, 0, 0xFF8040E0, 0)] + [COMB_PASS] * 5,
+                       [0.0] * 4, tex)
+    assert out == [0xE0 / 255.0, 0x40 / 255.0, 0x80 / 255.0, 1.0 - 0.4]
+    # Both halves Previous with unit 0 off: (0, 0, 0, 0).
+    out = combiner_run([(0x0FFF0FFF, 0, 0, 0, 0)] + [COMB_PASS] * 5,
+                       [0.0] * 4, tex, 1 << 3)
+    assert out == [0.0, 0.0, 0.0, 0.0]
+    # RGB Modulate of Previous and the constant (0x80 each channel): texture 0 colour x constant.
+    out = combiner_run([(0x0EEE0EEF, 0, 1, 0xFF808080, 0)] + [COMB_PASS] * 5,
+                       [0.0] * 4, tex)
+    want = [int(v * 255 + 0.5) for v in (0.5 * (0x80 / 255.0), 0.25 * (0x80 / 255.0),
+                                         0.75 * (0x80 / 255.0), 1.0)]
+    assert want == [64, 32, 96, 255], want
+    assert [int(v * 255 + 0.5) for v in out] == want
+
+
+def combiner_alpha_keeps(reg, alpha):
+    if not (reg & 1):
+        return True
+    return compare(reg >> 4 & 7, int(alpha * 255.0 + 0.5), reg >> 8 & 0xFF)
+
+
+def combiner_rasterize(vram):
+    """The three quads of 'combiner' into the bottom buffer, apart from runtime/pica: each pixel
+    centre inside the 16x16 quad samples texel (i, 15 - j) (nearest, t = 0 the last row in
+    memory), runs combiner_run() on the draw's stages and the texture, applies its alpha test,
+    and writes the result (RGBA8) to window row y in memory row 319 - y."""
+    for x, y, stage0, unit0, alpha_test in COMBINER_QUADS:
+        stages = [stage0] + [COMB_PASS] * 5
+        off = 0 if unit0 else 1 << 3
+        for j in range(16):
+            for i in range(16):
+                r, g, b, a = comb_pixel(i, 15 - j)
+                tex = [[r / 255.0, g / 255.0, b / 255.0, a / 255.0], [0.0] * 4, [0.0] * 4]
+                out = combiner_run(stages, [0.0] * 4, tex, off)
+                if not combiner_alpha_keeps(alpha_test, out[3]):
+                    continue
+                o = BOTTOM_IN - VRAM + 4 * tiled_index(x + i, 319 - (y + j), 240)
+                vram[o:o + 4] = bytes(min(255, max(0, int(v * 255.0 + 0.5))) for v in
+                                      (out[3], out[2], out[1], out[0]))
+
+
+def combiner_list():
+    """The frame-2 list of 'combiner': TEX_BASE, then per quad its texture unit (unit 0 on or
+    off), stage 0 registers, alpha test, index range and draw; FLUSH at the end."""
+    regs = TEX_BASE[:]
+    for q, (_, _, (src, op, comb, colour, scale), unit0, alpha_test) in enumerate(COMBINER_QUADS):
+        regs += [(0x080, 0x00011001 if unit0 else 0), (0x082, 16 << 16 | 16), (0x083, 0),
+                 (0x084, 0), (0x085, physical(COMB_TEX) >> 3), (0x08E, 0),
+                 (0x0C0, src), (0x0C1, op), (0x0C2, comb), (0x0C3, colour), (0x0C4, scale),
+                 (0x104, alpha_test),
+                 (0x227, 0x80000000 | (0x08000500 + 12 * q)), (0x25F, 1), (0x22F, 1),
+                 (0x231, 1)]
+    regs += [(0x111, 1)]
+    return words(*[w for reg, value in regs for w in (value, 0x000F0000 | reg)], *FIN)
+
+
+def combiner_vertices():
+    verts, idx = b'', b''
+    for q, (x, y, _, _, _) in enumerate(COMBINER_QUADS):
+        for cx, cy, u, v in ((x, y, 0, 0), (x + 16, y, 1, 0), (x, y + 16, 0, 1),
+                             (x + 16, y + 16, 1, 1)):
+            verts += struct.pack('<8f', cx / 120 - 1, cy / 160 - 1, -0.5, 1, u, v, u, v)
+        idx += struct.pack('<6H', 4 * q, 4 * q + 1, 4 * q + 2, 4 * q + 1, 4 * q + 3, 4 * q + 2)
+    return verts, idx
+
+
+def combiner_frames():
+    """Frames 2 and 3 of 'combiner'."""
+    L, V = LINEAR, VRAM
+    verts, idx = combiner_vertices()
+    a = combiner_list()
+    info = words(0x100, 0, TOP_OUT, TOP_OUT, 0x2D0, 0x121, 0, 0, *[0] * 8,
+                 0x100, 0, BOTTOM_OUT, 0, 0x2D0, 0x101, 0, 0, *[0] * 8)
+    f2 = [ranged(MEMORY, BOTTOM_IN, tiled(240, 320, lambda x, y: (0x10, 0x20, 0x30))),
+          ranged(MEMORY, COMB_TEX, combiner_texture()),
+          ranged(MEMORY, V + 0x4000, verts), ranged(MEMORY, L + 0x500, idx),
+          gx(0x01000105, L + 0x600, len(a)), ranged(MEMORY, L + 0x600, a),
+          gx(0x01000101, L + 0x600, len(a)), ranged(LIST, L + 0x600, a), (FBINFO, info)]
+    f3 = [gx(0x01000103, BOTTOM_IN, BOTTOM_OUT, 320 << 16 | 240, 320 << 16 | 240, 0x1000),
+          (FBINFO, info), (FBINFO, info)]
+    return f2, f3
+
+
 # The quads of 'orient', each given as the rectangle a viewer of the bottom screen sees
 # (x, y from the top-left of its 320x240 image, width, height) and the texel it shows: None for the
 # whole texture, upright (memory row 0 at the top) and unmirrored, else one texel (column, memory
@@ -1233,6 +1419,8 @@ def frames(kind):
         f2, f3 = tex_frames(kind)
     if kind == 'orient':
         f2, f3 = orient_frames()
+    if kind == 'combiner':
+        f2, f3 = combiner_frames()
     return [f0, f1, f2, f3]
 
 
@@ -1429,11 +1617,13 @@ def expected(fr, kind, directory):
                 tex_rasterize(vram, mem, k)
             elif t == LIST and kind == 'orient':
                 orient_rasterize(vram)
+            elif t == LIST and kind == 'combiner' and k == 2:
+                combiner_rasterize(vram)
             if last.startswith('pica: STOP'):
                 break
         if last.startswith('pica: STOP'):
             break
-        if (kind, k) in (('screens', 1), ('crop-height', 1), ('fbload', 1), ('screens-ab', 1), ('triangle', 3), ('cull', 3), ('textured', 3), ('textured-texcopy', 3), ('fragment', 3), ('w-buffer', 3), ('fog', 3), ('w-buffer-fog', 3), ('orient', 3)):
+        if (kind, k) in (('screens', 1), ('crop-height', 1), ('fbload', 1), ('screens-ab', 1), ('triangle', 3), ('cull', 3), ('textured', 3), ('textured-texcopy', 3), ('fragment', 3), ('combiner', 3), ('w-buffer', 3), ('fog', 3), ('w-buffer-fog', 3), ('orient', 3)):
             if kind == 'screens-ab':
                 screen_mem = vram
                 at_list = (('top', TOP_AB_LEFT, 400), ('bottom', BOTTOM_AB, 320))
@@ -1449,15 +1639,15 @@ def expected(fr, kind, directory):
                 shots += 'pica-replay: wrote %s %dx240\n' % (os.path.join(directory, name + '.png'), rows)
     # texcopy-alpha: its draws reach memory at the end, in GL's pixels (and without the first
     # triangle's alpha): the memory line is not computed.
-    if kind in ('triangle', 'cull', 'textured', 'textured-texcopy', 'fragment', 'w-buffer', 'fog',
-                'w-buffer-fog', 'texcopy-alpha'):
+    if kind in ('triangle', 'cull', 'textured', 'textured-texcopy', 'fragment', 'combiner',
+                'w-buffer', 'fog', 'w-buffer-fog', 'texcopy-alpha'):
         return shots + last + '\n'
     return shots + 'pica-replay: memory VRAM crc32 %08X linear heap crc32 %08X\n%s\n' % (
         zlib.crc32(vram), zlib.crc32(linear), last)
 
 
 def main(argv):
-    kinds = ('end', 'draw', 'triangle', 'cull', 'textured', 'fragment', 'w-buffer', 'depthmap-mode',
+    kinds = ('end', 'draw', 'triangle', 'cull', 'textured', 'fragment', 'combiner', 'w-buffer', 'depthmap-mode',
              'mask', 'equation', 'repeats', 'fog', 'w-buffer-fog', 'orient', 'transfer', 'rgba4',
              'rgba8x2', 'screens',
              'crop-height', 'fbinfo', 'fbload', 'screens-ab', 'fbinfo-dma3-linear', 'fbinfo-ab-bottom',
@@ -1468,6 +1658,8 @@ def main(argv):
         print('usage: make-capture.py DIR {%s}' % ','.join(kinds), file=sys.stderr)
         return 2
     kind = argv[2]
+    if kind == 'combiner':
+        combiner_self_check()
     global FRAG_DRAWS, FRAG_SETUP
     if kind == 'mask':  # the fragment recording with other draws
         FRAG_DRAWS, FRAG_SETUP, kind = MASK_DRAWS, frag_setup(MASK_DRAWS), 'fragment'

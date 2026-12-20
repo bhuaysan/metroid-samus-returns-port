@@ -101,7 +101,6 @@ int main() {
         {0, 0, 0x0EE20EE0, 0x0C0},  // the fragment secondary colour read
         {3, 0, 0x0FF60FFF, 0x0D8},  // texture 3 read
         {0, 0, 0x0EED0EE0, 0x0C0},  // the previous buffer read by the first stage
-        {0, 0, 0x0EEF0EE0, 0x0C0},  // previous read by the first stage
     };
     for (const Case& k : cases) {
       pica::Gpu g;
@@ -120,6 +119,52 @@ int main() {
     pass_on(g, 2);
     pica::Combiner c;
     CHECK(pica::combiner_config(g, &c) == pica::kNumRegs && c.sources == (1u | 1u << 15));
+  }
+
+  // Source 15 (Previous) in stage 0 reads source value 3 (texture 0), in both halves and with
+  // that half's operand (3dbrew: "Using Previous (15) as a source in the first TEV stage returns
+  // the value of source 3", read as source value 3; measured in Azahar: stage 0 alpha Replace
+  // of Previous with texture 0 on equals texture 0's alpha, and with unit 0 off is (0, 0, 0,
+  // 0)). ASSUMPTION: the RGB half follows the same rule as the alpha half measured here; flips
+  // if a 3DS frame with Previous in stage 0's RGB differs from Azahar's.
+  {
+    // Alpha Replace of Previous, RGB Replace of the constant 0xFF8040E0 (R E0, G 40, B 80, A
+    // FF), source 15 first, then source 14: the texture's alpha.
+    pica::Gpu g;
+    stage(g, 0, 0x0EEF0EEE, 0, 0, 0xFF8040E0, 0);
+    pass_on(g, 1);
+    pica::Combiner c;
+    CHECK(pica::combiner_config(g, &c) == pica::kNumRegs);
+    CHECK(c.stage[0].src[1][0] == pica::kSrcTexture0 &&
+          (c.sources >> pica::kSrcTexture0 & 1) != 0);
+    float out[4];
+    pica::combiner_run(c, kPrimary, kTexel, out);
+    CHECK(rgba_is(out, 0xE0 / 255.0f, 0x40 / 255.0f, 0x80 / 255.0f, kTexel[0][3]));
+    // The same source in the alpha operand's one-minus form.
+    stage(g, 0, 0x0EEF0EEE, 0x00001000, 0, 0xFF8040E0, 0);
+    pass_on(g, 1);
+    CHECK(pica::combiner_config(g, &c) == pica::kNumRegs);
+    pica::combiner_run(c, kPrimary, kTexel, out);
+    CHECK(rgba_is(out, 0xE0 / 255.0f, 0x40 / 255.0f, 0x80 / 255.0f, 1 - kTexel[0][3]));
+    // Both halves Previous, texture unit 0 off: (0, 0, 0, 0), not a stop.
+    pica::Gpu h;
+    stage(h, 0, 0x0FFF0FFF, 0, 0, 0, 0);
+    pass_on(h, 1);
+    set(h, 0x080, 0);
+    CHECK(pica::combiner_config(h, &c) == pica::kNumRegs);
+    CHECK((c.sources >> pica::kSrcTexture0 & 1) == 0 &&
+          (c.zeros >> pica::kSrcTexture0 & 1) != 0);
+    pica::combiner_run(c, kPrimary, kTexel, out);
+    CHECK(rgba_is(out, 0, 0, 0, 0));
+    // RGB Modulate of Previous and the constant kConst (R 33, G 66, B 99, A CC), alpha Replace
+    // of the constant: texture 0's colour times the constant.
+    pica::Gpu m;
+    stage(m, 0, 0x0EEE0EEF, 0, 0x00000001, kConst, 0);
+    pass_on(m, 1);
+    CHECK(pica::combiner_config(m, &c) == pica::kNumRegs);
+    pica::combiner_run(c, kPrimary, kTexel, out);
+    CHECK(rgba_is(out, kTexel[0][0] * (0x33 / 255.0f), kTexel[0][1] * (0x66 / 255.0f),
+                  kTexel[0][2] * (0x99 / 255.0f), 0xCC / 255.0f));
   }
 
   // With lighting off (LIGHTING_ENABLE1, 0x1C6, = 1, whatever 0x08F holds) sources 1 and 2 are
