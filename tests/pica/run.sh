@@ -125,7 +125,9 @@ for case in "end|0|pica: END after 4 frames" \
             "bad-type|2|pica-replay: FAIL frame 2 record 0: unknown type 9" \
             "cut|2|pica-replay: FAIL frame 1 record 0: size 140" \
             "bad-list|2|pica-replay: FAIL frame 2 record 4: LIST 0x30000208+0x20, but GX ProcessCommandList names LIST 0x30000200+0x20" \
-            "missing|2|pica-replay: FAIL frame 2 record 2: GX FlushCacheRegions is not followed by the records it causes"; do
+            "missing|2|pica-replay: FAIL frame 2 record 2: GX FlushCacheRegions is not followed by the records it causes" \
+            "memfill|0|pica: END after 4 frames" \
+            "memfill-missing|2|pica-replay: FAIL frame 1 record 1: GX MemoryFill is not followed by the records it causes"; do
   kind=${case%%|*}; kinds="$kinds $kind"
   rm -f "$FIX/rec-$kind.ok" "$FIX/rec-$kind.bad"
   ( rest=${case#*|}; want=${rest%%|*}; last=${rest#*|}
@@ -149,8 +151,8 @@ for kind in $kinds; do
     brep="$brep $kind"; cat "$FIX/rec-$kind.bad" 2>/dev/null || echo "      $kind: no result"
   fi
 done
-if [ "$nrep" -eq 18 ]; then
-  echo "ok:   pica-replay replays 18 synthetic recordings: two ENDs, ten named STOPs, six named FAILs"
+if [ "$nrep" -eq 20 ]; then
+  echo "ok:   pica-replay replays 20 synthetic recordings: three ENDs, ten named STOPs, seven named FAILs"
 else
   echo "FAIL: pica-replay replay:$brep"; fail=1
 fi
