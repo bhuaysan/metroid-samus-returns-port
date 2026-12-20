@@ -24,13 +24,19 @@ struct Transfer {
 // otherwise out == in. Sizes: the first axis a multiple of 16 and >= 64, also when halved, the
 // second a multiple of 8 and >= 16 ("Width dimensions must be >= 64", "Height dimensions must be
 // >= 16", "aligned to 16 bytes when doing RGB8 transfers", read as pixels), neither above 2048.
-// Returns true with the bytes it reads and writes, else false.
+// Also tiled RGBA4 in, linear RGBA4 out (flags 0x4400: input format 4 in bits 8-10, output
+// format 4 in bits 12-14, no other flag): out == in, the first axis a multiple of 8 and >= 64,
+// the second a multiple of 8 and >= 16 ("Otherwise they are required to be aligned to 8 bytes",
+// read as pixels; "Width dimensions must be >= 64", "Height dimensions must be >= 16"), neither
+// above 2048. Returns true with the bytes it reads and writes, else false.
 bool transfer_sizes(const Transfer& t, uint32_t* in_bytes, uint32_t* out_bytes);
 
 // Performs a transfer that transfer_sizes() accepted: `in` and `out` hold its byte counts and do
-// not overlap. Output row y (the second axis) is at out + y * 3 * its width; a pixel is the
-// bytes B, G, R ("Color components are laid out in reverse byte order", 3dbrew GPU/External
-// Registers).
+// not overlap. For RGBA8 to RGB8, output row y (the second axis) is at out + y * 3 * its width; a
+// pixel is the bytes B, G, R ("Color components are laid out in reverse byte order", 3dbrew
+// GPU/External Registers). For RGBA4 to RGBA4, output row y is at out + y * 2 * its width and
+// each pixel's two bytes move unchanged from in + 2 * tiled_index(x, y, in_w): "non-24-bit pixels
+// are stored as a little-endian values" (same page, "Framebuffer color formats").
 void display_transfer(const Transfer& t, const uint8_t* in, uint8_t* out);
 
 // TextureCopy, GX command 4 (3dbrew "GSP Shared Memory", "TextureCopy"): word 3 the size in

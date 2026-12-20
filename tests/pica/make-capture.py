@@ -62,6 +62,9 @@ linear heap after applying every MEMORY record in order, then the last line.
              buffer 1 skipped (start 0), one with both buffers, in the linear heap and in VRAM
   memfill-missing  the same with the first fill's record left out: a named FAIL
   transfer   the same, and frame 1 sends a DisplayTransfer of a kind not implemented (flipped)
+  rgba4      the same as end, and frame 1 sends a 128x128 tiled RGBA4 to linear RGBA4
+             DisplayTransfer (flags 0x4400) from VRAM into the linear heap; the memory line is
+             computed here by moving each 16-bit pixel's two bytes from its tile to its row
   screens    the same, and frame 1 sends three kinds of DisplayTransfer (2x1 downscale, crop,
              plain) from tiled buffers we filled, with framebuffer info for both screens; also
              writes DIR/want-top.png and DIR/want-bottom.png, the screens at the end of frame 1,
@@ -158,6 +161,16 @@ def tiled(w, h, pixel):
             r, g, b = pixel(x, y)
             i = 4 * tiled_index(x, y, w)
             out[i:i + 4] = bytes((0x77, b, g, r))
+    return bytes(out)
+
+
+def tiled_rgba4(w, h):
+    """A tiled RGBA4 buffer: pixel (x, y) is the 16-bit value x << 8 | y, little-endian."""
+    out = bytearray(w * h * 2)
+    for y in range(h):
+        for x in range(w):
+            i = 2 * tiled_index(x, y, w)
+            out[i:i + 2] = struct.pack('<H', x << 8 | y)
     return bytes(out)
 
 
@@ -884,6 +897,10 @@ def frames(kind):
     f1 = [(FBINFO, fb)]
     if kind == 'transfer':
         f1 = [gx(0x01000103, V, L + 0x1000, 16 << 16 | 64, 16 << 16 | 64, 0x1001), (FBINFO, fb), (FBINFO, fb)]
+    if kind == 'rgba4':
+        f1 = [ranged(MEMORY, V + 0x30000, tiled_rgba4(128, 128)),
+              gx(0x01000103, V + 0x30000, L + 0x10000, 128 << 16 | 128, 128 << 16 | 128, 0x4400),
+              (FBINFO, fb), (FBINFO, fb)]
     if kind in ('screens', 'fbinfo', 'fbload'):
         f1 = screens_frame(kind)
     if kind in ('texcopy', 'texcopy-flags', 'texcopy-fbinfo', 'texcopy-fbinfo'):
@@ -1002,12 +1019,20 @@ def write(directory, fr, kind):
 
 
 def transfer(mem, w):
-    """A DisplayTransfer of the three kinds the recordings send: tiled RGBA8 to linear RGB8 (bytes
-    B, G, R), with crop (the first out_w pixels of each row) or 2x1 downscale (the mean)."""
-    in_w, in_h, out_w = w[3] & 0xFFFF, w[3] >> 16, w[4] & 0xFFFF
+    """A DisplayTransfer of the kinds the recordings send: tiled RGBA8 to linear RGB8 (bytes
+    B, G, R), with crop (the first out_w pixels of each row) or 2x1 downscale (the mean), or
+    tiled RGBA4 to linear RGBA4, each 16-bit pixel's two bytes moved unchanged."""
+    in_w, in_h, out_w, out_h = w[3] & 0xFFFF, w[3] >> 16, w[4] & 0xFFFF, w[4] >> 16
+    src, dst = mem(w[1]), mem(w[2])
+    if w[5] == 0x4400:
+        for y in range(out_h):
+            for x in range(out_w):
+                i = src[1] + 2 * tiled_index(x, y, in_w)
+                o = dst[1] + 2 * (y * out_w + x)
+                dst[0][o:o + 2] = src[0][i:i + 2]
+        return
     half = (w[5] >> 24 & 3) == 1
     ow = out_w // 2 if half else out_w
-    src, dst = mem(w[1]), mem(w[2])
     # Three bytes by their offsets: slicing from the pixel to the end of the memory first copied
     # megabytes per pixel (45 s for the `screens` recording, 9 s for each drawn one).
     def bgr(x, y):
@@ -1077,7 +1102,7 @@ def expected(fr, kind, directory):
                 if kind == 'after-read':  # its source drawn into after a FLUSH
                     last = ('pica: STOP GX DisplayTransfer read of 0x%08X+0x%X in render targets '
                             'drawn into after a FLUSH frame %d' % (physical(w[1]), 4 * (w[3] & 0xFFFF) * (w[3] >> 16), k))
-                elif w[5] in (0x1000, 0x1004, 0x01001000):
+                elif w[5] in (0x1000, 0x1004, 0x01001000, 0x4400):
                     transfer(mem, w)
                     pending = True  # the FBINFO that follows loads the screens
                 else:
@@ -1101,7 +1126,7 @@ def expected(fr, kind, directory):
                         w[3], w[4], w[5], w[6], k)
             elif t == FBINFO and pending:
                 pending = False
-                if struct.unpack_from('<I', p, 20)[0] != 0x121:
+                if p[1] & 1 and struct.unpack_from('<I', p, 20)[0] != 0x121:
                     last = 'pica: STOP FBINFO top format 0x%08X frame %d' % (struct.unpack_from('<I', p, 20)[0], k)
             elif t == LIST and kind == 'draw' and k == 2:
                 last = 'pica: STOP COLOR_OPERATION (0x100) frame 2'
@@ -1139,7 +1164,7 @@ def expected(fr, kind, directory):
 
 
 def main(argv):
-    kinds = ('end', 'draw', 'triangle', 'cull', 'textured', 'fragment', 'mask', 'equation', 'repeats', 'fog', 'orient', 'transfer', 'screens',
+    kinds = ('end', 'draw', 'triangle', 'cull', 'textured', 'fragment', 'mask', 'equation', 'repeats', 'fog', 'orient', 'transfer', 'rgba4', 'screens',
              'fbinfo', 'fbload', 'texcopy', 'texcopy-flags', 'texcopy-fbinfo', 'texcopy-overlap', 'texcopy-alpha',
              'texcopy-into-drawn', 'textured-texcopy', 'outside', 'after-invalidate', 'after-read', 'bad-header',
              'bad-offset', 'bad-type', 'cut', 'bad-list', 'missing', 'memfill', 'memfill-missing')

@@ -800,6 +800,13 @@ bool Targets::transfer(const pica::Transfer& t, uint32_t src, uint32_t in_bytes,
                         set_[i].fb.colour_addr == src && set_[i].width == t.in_w &&
                         set_[i].height == t.in_h))
     ++i;
+  if (t.flags == 0x4400) {
+    if (i < kSets) {
+      stop_case_ = "RGBA4 to RGBA4 from a colour buffer held in GL";
+      return false;
+    }
+    return true;
+  }
   if (i == kSets || to == nullptr || uint64_t(t.in_w) * t.in_h * 4 != in_bytes ||
       uint64_t(out_w) * t.out_h * 3 != out_bytes)
     return true;

@@ -127,11 +127,14 @@ class Targets final : public pica::Renderer {
   // A DisplayTransfer (pica::display_transfer's, transfer.h) of `in_bytes` from physical `src`
   // to `out_bytes` at `dst`, which do not overlap. A source held at a scale gives an output held
   // at that scale (targets.cpp, kTransferFragment; a halved source twice a screen's width: at the
-  // panel's size, transfer()). When its source is exactly the colour buffer of a held pair, flushed, not drawn into since and not yet in VRAM, and nothing else held in
-  // GL shares a byte with the source or a held buffer with the destination, it runs in GL: from
-  // that buffer into a texture that holds the output until sync() or finish() writes it to
-  // memory; *done is set. Otherwise nothing is done and *done is cleared: the caller syncs and
-  // runs it on the CPU. False when GL fails (gl_failure()).
+  // panel's size, transfer()). When its source is exactly the colour buffer of a held pair,
+  // flushed, not drawn into since and not yet in VRAM, and nothing else held in GL shares a byte
+  // with the source or a held buffer with the destination, a tiled RGBA8 to linear RGB8 transfer
+  // runs in GL: from that buffer into a texture that holds the output until sync() or finish()
+  // writes it to memory; *done is set. A tiled RGBA4 to linear RGBA4 transfer from such a source
+  // stops by name (stop_case()) instead of running on the CPU. Otherwise nothing is done and
+  // *done is cleared: the caller syncs and runs it on the CPU. False when GL fails (gl_failure())
+  // or it stops by name (stop_case()).
   bool transfer(const pica::Transfer& t, uint32_t src, uint32_t in_bytes, uint32_t dst,
                 uint32_t out_bytes, bool* done);
 
