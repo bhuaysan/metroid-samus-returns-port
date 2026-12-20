@@ -4,8 +4,9 @@
 // A material's register words go through the renderer's own decoders and translation
 // (combiner_config, fragment_config, texunit_glsl, combiner_glsl), so a list entry is exactly
 // what pipeline::Pipeline::draw would hand fshader::Cache::get for a draw of that material: the
-// Combiner, the VshConfig, the texture text, the alpha function and the count. Nothing here
-// changes how a key or a GLSL text is made; the list is a caller of the same code.
+// Combiner, the VshConfig, the texture text, the alpha function, the count and the depth mode
+// (Z-buffer and W-buffer; the mode is draw state, not in the material). Nothing here changes how
+// a key or a GLSL text is made; the list is a caller of the same code.
 //
 // No GL, no exceptions, no RTTI: the app and the host tools share it.
 #pragma once
@@ -85,6 +86,7 @@ struct Program {
   pica::Combiner c;
   const char* textures;
   uint8_t alpha_func, count;
+  bool w_buffer;  // DEPTHMAP_MODE 0 (W-buffer), else Z-buffer
   uint64_t glsl_hash;
 };
 
@@ -108,9 +110,10 @@ class List {
 
   // Builds the list from the RomFS: the vertex program from `vertex_path` (a RomFS path as walk()
   // names files, beginning with '/'), then every decoded material variant (walk()) through the
-  // renderer's decoders, with the fog off and on, and for a variant whose draw the renderer decides
-  // by an occlusion count narrowed by zero_factor(), its kCountFactorNonZero program too. Programs
-  // are distinct by glsl_hash, in the order first met. False, with a reason in `err`, when
+  // renderer's decoders, with the fog off and on and the depth mode Z-buffer and W-buffer, and for
+  // a variant whose draw the renderer decides by an occlusion count narrowed by zero_factor(), its
+  // kCountFactorNonZero program too. Programs are distinct by glsl_hash, in the order first met.
+  // False, with a reason in `err`, when
   // `vertex_path` is null or empty, the RomFS or the SHBIN cannot be read, or the SHBIN does not
   // decode; a material that cannot be decoded only counts.
   bool make(const RomFs& fs, const char* vertex_path, char* err, size_t err_size);
@@ -140,7 +143,8 @@ class List {
   // One variant's words through the decoders (add()'s body); a variant that makes no program
   // counts in `skips`, and the function returns false.
   bool add_variant(const Word* words, uint32_t n, uint32_t* skips);
-  bool add_program(const pica::Combiner& c, const char* text, uint8_t alpha_func, uint8_t count);
+  bool add_program(const pica::Combiner& c, const char* text, uint8_t alpha_func, uint8_t count,
+                   bool w_buffer);
   const char* intern(const char* text);
   // Whether `hash` was listed before; adds it.
   bool seen(uint64_t hash);
