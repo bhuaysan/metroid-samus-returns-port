@@ -1,7 +1,7 @@
 // DisplayTransfer (runtime/pica/transfer.h) on buffers we filled by hand: the three RGBA8 to RGB8
-// kinds (plain, crop, 2x1 downscale) and tiled to linear RGBA4 to RGBA4, each pixel checked
-// against gbatek's own "Swizzled texture, 1 tile" table rather than pica::tiled_index, and every
-// kind it refuses.
+// kinds (plain, crop, 2x1 downscale), tiled to tiled RGBA8 to RGBA8 with the 2x2 downscale, and
+// tiled to linear RGBA4 to RGBA4, each pixel checked against gbatek's own "Swizzled texture, 1
+// tile" table rather than pica::tiled_index, and every kind it refuses.
 #include "pica_test.h"
 #include "transfer.h"
 
@@ -15,9 +15,10 @@ constexpr uint8_t kTile[64] = {
     0x20, 0x21, 0x28, 0x29, 0x22, 0x23, 0x2A, 0x2B, 0x30, 0x31, 0x38, 0x39, 0x32, 0x33, 0x3A, 0x3B,
     0x24, 0x25, 0x2C, 0x2D, 0x26, 0x27, 0x2E, 0x2F, 0x34, 0x35, 0x3C, 0x3D, 0x36, 0x37, 0x3E, 0x3F};
 
-constexpr uint32_t kW = 128, kH = 16;
+constexpr uint32_t kW = 128, kH = 16, kH2 = 32;
 uint8_t in[kW * kH * 4], out[kW * kH * 3];
 uint8_t in4[kW * kH * 2], out4[kW * kH * 2];
+uint8_t in22[kW * kH2 * 4], out22[kW / 2 * (kH2 / 2) * 4 + 4];
 
 // Input pixel (x, y): bytes A, B, G, R = 0x77, x * 4 + y, y * 3, x (all mod 256), at tile
 // (x / 8, y / 8) in rows of tiles, position i in it.
@@ -109,6 +110,54 @@ int main() {
       {kW, kH, kW, kH, 0x5400},     {kW, kH, kW, kH, 0x2400},     {kW, kH, kW, kH, 0x0400},
       {kW, kH, kW, kH, 0x4000},     {4096, kH, 4096, kH, 0x4400}};
   for (const auto& r : refused4) CHECK(!sizes(r[0], r[1], r[2], r[3], r[4], &nin, &nout));
+
+  // Tiled to tiled RGBA8 to RGBA8 with the 2x2 downscale (flags 0x02000020: bit 5 tiled->tiled,
+  // bits 24-25 = 2, input and output format 0): each output pixel (x, y) of the 128/2 x 32/2
+  // image is the mean of the four input pixels (2x, 2y)..(2x+1, 2y+1), rounded down, at
+  // tiled_index(x, y, 64) of the output; input positions come from the tile table above.
+  for (uint32_t y = 0; y < kH2; ++y)
+    for (uint32_t x = 0; x < kW; ++x) {
+      uint32_t i = 0;
+      while (kTile[i] != (y % 8) * 8 + x % 8) ++i;
+      uint8_t* p = in22 + 4 * (((y / 8) * (kW / 8) + x / 8) * 64 + i);
+      p[0] = uint8_t(x * 7 + y * 3 + x * y + 0xA0);
+      p[1] = uint8_t(x * 5 + y * 11 + x * y * 3 + 0x20);
+      p[2] = uint8_t(x * 13 + y * 2 + (x * y >> 1) + 0x40);
+      p[3] = uint8_t(x * 3 + y * 17 + (x * y >> 2) + 0x60);
+    }
+  memset(out22, 0xCC, sizeof out22);
+  CHECK(sizes(kW, kH2, kW, kH2, 0x02000020, &nin, &nout) && nin == kW * kH2 * 4 &&
+        nout == (kW / 2) * (kH2 / 2) * 4);
+  pica::display_transfer({kW, kH2, kW, kH2, 0x02000020}, in22, out22);
+  for (uint32_t y = 0; y < kH2 / 2; ++y)
+    for (uint32_t x = 0; x < kW / 2; ++x) {
+      uint32_t sum[4] = {0, 0, 0, 0};
+      for (uint32_t dy = 0; dy < 2; ++dy)
+        for (uint32_t dx = 0; dx < 2; ++dx) {
+          const uint32_t ix = 2 * x + dx, iy = 2 * y + dy;
+          uint32_t i = 0;
+          while (kTile[i] != (iy % 8) * 8 + ix % 8) ++i;
+          const uint8_t* p = in22 + 4 * (((iy / 8) * (kW / 8) + ix / 8) * 64 + i);
+          for (int c = 0; c < 4; ++c) sum[c] += p[c];
+        }
+      uint32_t i = 0;
+      while (kTile[i] != (y % 8) * 8 + x % 8) ++i;
+      const uint8_t* o = out22 + 4 * (((y / 8) * (kW / 2 / 8) + x / 8) * 64 + i);
+      for (int c = 0; c < 4; ++c) CHECK(o[c] == sum[c] / 4);
+    }
+  for (uint32_t i = (kW / 2) * (kH2 / 2) * 4; i < sizeof out22; ++i) CHECK(out22[i] == 0xCC);
+
+  // Refused tiled-to-tiled: no downscale, 2x1, other formats, bit 16, flip, crop, unequal
+  // dimensions, and sizes or widths the page and its alignment rule out.
+  const uint32_t refused22[][5] = {
+      {kW, kH2, kW, kH2, 0x0020},     {kW, kH2, kW, kH2, 0x01000020},
+      {kW, kH2, kW, kH2, 0x02000000}, {kW, kH2, kW, kH2, 0x02000021},
+      {kW, kH2, kW, kH2, 0x02000024}, {kW, kH2, kW, kH2, 0x02000120},
+      {kW, kH2, kW, kH2, 0x02001020}, {kW, kH2, kW, kH2, 0x02010020},
+      {32, kH2, 32, kH2, 0x02000020}, {kW, 16, kW, 16, 0x02000020},
+      {80, kH2, 80, kH2, 0x02000020}, {kW, 40, kW, 40, 0x02000020},
+      {kW, kH2, kW / 2, kH2 / 2, 0x02000020}, {kW, kH2, kW + 64, kH2, 0x02000020}};
+  for (const auto& r : refused22) CHECK(!sizes(r[0], r[1], r[2], r[3], r[4], &nin, &nout));
 
   // Refused: other formats, flip, linear->tiled, TextureCopy, tiled->tiled, 32x32 blocks, 2x2 or
   // invalid downscale, crop with downscale, unequal sizes without crop, a crop that changes the

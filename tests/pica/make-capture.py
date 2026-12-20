@@ -65,6 +65,11 @@ linear heap after applying every MEMORY record in order, then the last line.
   rgba4      the same as end, and frame 1 sends a 128x128 tiled RGBA4 to linear RGBA4
              DisplayTransfer (flags 0x4400) from VRAM into the linear heap; the memory line is
              computed here by moving each 16-bit pixel's two bytes from its tile to its row
+  rgba8x2    the same as end, and frame 1 sends a 256x512 tiled RGBA8 to tiled RGBA8
+             DisplayTransfer with the 2x2 downscale (flags 0x02000020) in VRAM, its output at
+             0x1F5E0000 (the halved 128x256 image ends at VRAM's end); the memory line is
+             computed here as the mean of each four input pixels, rounded down, at
+             tiled_index(x, y, 128)
   screens    the same, and frame 1 sends three kinds of DisplayTransfer (2x1 downscale, crop,
              plain) from tiled buffers we filled, with framebuffer info for both screens; also
              writes DIR/want-top.png and DIR/want-bottom.png, the screens at the end of frame 1,
@@ -171,6 +176,17 @@ def tiled_rgba4(w, h):
         for x in range(w):
             i = 2 * tiled_index(x, y, w)
             out[i:i + 2] = struct.pack('<H', x << 8 | y)
+    return bytes(out)
+
+
+def tiled_rgba8(w, h, pixel):
+    """A tiled RGBA8 buffer: pixel (x, y) gives R, G, B, A, stored as the bytes A, B, G, R."""
+    out = bytearray(w * h * 4)
+    for y in range(h):
+        for x in range(w):
+            r, g, b, a = pixel(x, y)
+            i = 4 * tiled_index(x, y, w)
+            out[i:i + 4] = bytes((a, b, g, r))
     return bytes(out)
 
 
@@ -901,6 +917,14 @@ def frames(kind):
         f1 = [ranged(MEMORY, V + 0x30000, tiled_rgba4(128, 128)),
               gx(0x01000103, V + 0x30000, L + 0x10000, 128 << 16 | 128, 128 << 16 | 128, 0x4400),
               (FBINFO, fb), (FBINFO, fb)]
+    if kind == 'rgba8x2':
+        f1 = [ranged(MEMORY, V + 0x100000,
+                     tiled_rgba8(256, 512, lambda x, y: ((x * 7 + y * 3 + x * y) & 0xFF,
+                                                         (x * 5 + y * 11 + x * y * 3) & 0xFF,
+                                                         (x * 13 + y * 2 + (x * y >> 1)) & 0xFF,
+                                                         (x * 3 + y * 17 + (x * y >> 2)) & 0xFF))),
+              gx(0x01000103, V + 0x100000, V + 0x5E0000, 512 << 16 | 256, 512 << 16 | 256,
+                 0x02000020), (FBINFO, fb), (FBINFO, fb)]
     if kind in ('screens', 'fbinfo', 'fbload'):
         f1 = screens_frame(kind)
     if kind in ('texcopy', 'texcopy-flags', 'texcopy-fbinfo', 'texcopy-fbinfo'):
@@ -1020,8 +1044,10 @@ def write(directory, fr, kind):
 
 def transfer(mem, w):
     """A DisplayTransfer of the kinds the recordings send: tiled RGBA8 to linear RGB8 (bytes
-    B, G, R), with crop (the first out_w pixels of each row) or 2x1 downscale (the mean), or
-    tiled RGBA4 to linear RGBA4, each 16-bit pixel's two bytes moved unchanged."""
+    B, G, R), with crop (the first out_w pixels of each row) or 2x1 downscale (the mean); tiled
+    RGBA4 to linear RGBA4, each 16-bit pixel's two bytes moved unchanged; or tiled RGBA8 to
+    tiled RGBA8 with the 2x2 downscale, each output pixel the mean of four input pixels'
+    A, B, G, R bytes rounded down, at tiled_index(x, y, w/2)."""
     in_w, in_h, out_w, out_h = w[3] & 0xFFFF, w[3] >> 16, w[4] & 0xFFFF, w[4] >> 16
     src, dst = mem(w[1]), mem(w[2])
     if w[5] == 0x4400:
@@ -1030,6 +1056,19 @@ def transfer(mem, w):
                 i = src[1] + 2 * tiled_index(x, y, in_w)
                 o = dst[1] + 2 * (y * out_w + x)
                 dst[0][o:o + 2] = src[0][i:i + 2]
+        return
+    if w[5] == 0x02000020:
+        ow, oh = in_w // 2, in_h // 2
+        for y in range(oh):
+            for x in range(ow):
+                total = [0, 0, 0, 0]
+                for dy in range(2):
+                    for dx in range(2):
+                        i = src[1] + 4 * tiled_index(2 * x + dx, 2 * y + dy, in_w)
+                        for c in range(4):
+                            total[c] += src[0][i + c]
+                o = dst[1] + 4 * tiled_index(x, y, ow)
+                dst[0][o:o + 4] = bytes(v // 4 for v in total)
         return
     half = (w[5] >> 24 & 3) == 1
     ow = out_w // 2 if half else out_w
@@ -1102,7 +1141,7 @@ def expected(fr, kind, directory):
                 if kind == 'after-read':  # its source drawn into after a FLUSH
                     last = ('pica: STOP GX DisplayTransfer read of 0x%08X+0x%X in render targets '
                             'drawn into after a FLUSH frame %d' % (physical(w[1]), 4 * (w[3] & 0xFFFF) * (w[3] >> 16), k))
-                elif w[5] in (0x1000, 0x1004, 0x01001000, 0x4400):
+                elif w[5] in (0x1000, 0x1004, 0x01001000, 0x4400, 0x02000020):
                     transfer(mem, w)
                     pending = True  # the FBINFO that follows loads the screens
                 else:
@@ -1164,7 +1203,7 @@ def expected(fr, kind, directory):
 
 
 def main(argv):
-    kinds = ('end', 'draw', 'triangle', 'cull', 'textured', 'fragment', 'mask', 'equation', 'repeats', 'fog', 'orient', 'transfer', 'rgba4', 'screens',
+    kinds = ('end', 'draw', 'triangle', 'cull', 'textured', 'fragment', 'mask', 'equation', 'repeats', 'fog', 'orient', 'transfer', 'rgba4', 'rgba8x2', 'screens',
              'fbinfo', 'fbload', 'texcopy', 'texcopy-flags', 'texcopy-fbinfo', 'texcopy-overlap', 'texcopy-alpha',
              'texcopy-into-drawn', 'textured-texcopy', 'outside', 'after-invalidate', 'after-read', 'bad-header',
              'bad-offset', 'bad-type', 'cut', 'bad-list', 'missing', 'memfill', 'memfill-missing')
