@@ -43,7 +43,9 @@ Where one wants to ask somebody, start a subagent, use GitHub or go against
 6. End in exactly one of three ways, with files in `/out`:
    - the work is done, checked and committed: `/out/outcome` holds `pr`,
      `/out/title` the title of the pull request, `/out/body.md` its text in
-     three parts: Change, Evidence, Risk;
+     three parts: Change, Evidence, Risk. Title and text become the message
+     of the squash commit: name there the Okarina commit each imported file
+     came from;
    - you tried three times and it does not work: `/out/outcome` holds
      `blocked`, `/out/body.md` what you tried and what you measured;
    - a decision or a fact is missing: `/out/outcome` holds `needs-human`,

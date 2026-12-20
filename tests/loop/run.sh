@@ -10,6 +10,8 @@ FIX=$(cd "$FIX" && pwd)
 # A commit hook exports a relative GIT_INDEX_FILE; the scratch clones must not inherit it.
 unset GIT_INDEX_FILE GIT_DIR GIT_WORK_TREE GIT_PREFIX
 LP=$FIX/loop; rm -rf "$LP"; mkdir -p "$LP/stub" "$LP/states" "$LP/repo/tools/loop" "$LP/import"
+# The load the driver reads (LOADAVG): low, or high enough for LOAD_LIMIT=8.
+echo "1.00 1.00 1.00 1/100 1" >"$LP/load-low"; echo "40.00 30.00 20.00 1/100 1" >"$LP/load-high"
 cp tools/loop/run.sh tools/loop/release.sh tools/loop/prompt.md tools/loop/review.md \
   tools/loop/rework.md tools/loop/review-hints.sh tools/loop/publish-check.py \
   tools/loop/plan.md tools/loop/plan-check.py tools/loop/stop-line.sh tools/loop/play.sh tools/loop/milestone.sh \
@@ -35,6 +37,7 @@ exec "$REAL_GIT" "\$@"
 STUB
 # The sandbox: a session is a script, run in the clone with $OUT for /out. $FAKE_SESSION does
 # the work, $FAKE_REWORK repairs; review n gives word n of $FAKE_VERDICTS (default: pass).
+# `silent` writes no verdict; `slow` writes none and ends as timeout(1) does, with 124.
 cat >"$LP/stub/sandbox.sh" <<'STUB'
 #!/bin/sh
 set -eu
@@ -56,14 +59,19 @@ case "$1" in
           echo x >>"$FAKE_LOG/reviews"
           n=$(wc -l <"$FAKE_LOG/reviews")
           v=$(echo "${FAKE_VERDICTS:-pass}" | cut -d ' ' -f "$n")
-          if [ -n "$v" ] && [ "$v" != silent ]; then echo "$v" >"$OUT/verdict"; echo "Reason $n" >"$OUT/review.md"; fi ;;
+          case "$v" in
+            ""|silent) ;;
+            slow) rc=124 ;;
+            *) echo "$v" >"$OUT/verdict"; echo "Reason $n" >"$OUT/review.md" ;;
+          esac ;;
         *-rework/out) sh "$FAKE_REWORK" ;;
         *-retro/out) ls -R "$IN" >"$FAKE_LOG/in-retro"; echo "Vorschlag eins" >"$OUT/retro.md"
           [ -z "${FAKE_LEFT:-}" ] || printf '%s\n' "$FAKE_LEFT" >"$OUT/left.md" ;;
         *-plan/out) echo x >>"$FAKE_LOG/plans"; sh "$FAKE_PLAN" ;;
         *) if [ -n "${FAKE_SESSION:-}" ]; then sh "$FAKE_SESSION"; fi ;;
       esac
-      if [ -n "${FAKE_EVENTS:-}" ]; then cat "$FAKE_EVENTS"; fi ;;
+      if [ -n "${FAKE_EVENTS:-}" ]; then cat "$FAKE_EVENTS"; fi
+      exit "${rc:-0}" ;;
   git) shift 5; exec git bundle create -q "$OUT/branch.bundle" "$@" ;;
   sh) if [ "$2" = -c ]; then  # the game: play.sh's text, its name, the seconds and the frames
         echo "$5 $6" >>"$FAKE_LOG/plays"
@@ -74,8 +82,11 @@ case "$1" in
         exit 3
       fi
       git log -1 --format=%s >>"$FAKE_LOG/preflight"
-      # FAKE_RED: the subject of the one commit that is not green.
+      # FAKE_RED: the subject of the one commit that is not green. FAKE_RED_ONCE: the first run fails.
       [ "$(git log -1 --format=%s)" != "${FAKE_RED:-}" ] || { echo "PREFLIGHT: FAIL"; exit 1; }
+      if [ -n "${FAKE_RED_ONCE:-}" ] && [ ! -e "$FAKE_LOG/red-once" ]; then
+        : >"$FAKE_LOG/red-once"; echo "PREFLIGHT: FAIL"; exit 1
+      fi
       printf '%s\n' "${FAKE_PREFLIGHT:-PREFLIGHT: PASS}" ;;
 esac
 STUB
@@ -170,7 +181,8 @@ loop_run() {
   mkdir -p "$LOG"; : >"$LOG/created"; : >"$LOG/plans"; : >"$LOG/plays"
   : >"$LOG/reviews"; : >"$LOG/gh"; : >"$LOG/git"; : >"$LOG/sandbox"; : >"$LOG/preflight"; : >"$LOG/public"
   (cd "$LP/repo" && env PATH="$LP/stub:$PATH" FAKE_LOG="$LOG" SANDBOX="$LP/stub/sandbox.sh" \
-    IMPORT="$LP/import" OKARINA= SKILLS="$LP/skills" RETRY_WAITS= NET_WAITS= FAKE_STATE_DIR="$LP/states" MERGE_WAIT=0 PLAN=0 DRY_RUN=0 MAX_TICKETS=1 "$@" \
+    IMPORT="$LP/import" OKARINA= SKILLS="$LP/skills" RETRY_WAITS= NET_WAITS= FAKE_STATE_DIR="$LP/states" MERGE_WAIT=0 PLAN=0 DRY_RUN=0 MAX_TICKETS=1 \
+    LOADAVG="$LP/load-low" LOAD_LIMIT=8 QUIET_WAIT=0 "$@" \
     sh tools/loop/run.sh)
 }
 # last_run <ticket>: the directory of its latest run.
@@ -342,6 +354,9 @@ reviewed on 20 MERGE=1
 check "with the switch on, a passed pull request is merged at the tested commit" merged on
 check "and its ticket is not handed to the maintainer" lacks "$LP/on/gh" needs-human
 check "and the merge is recorded" grep -qx "merged yes" "$R/summary.txt"
+check "the squash commit's message is the pull request's title and text, not the branch's messages" \
+  sh -c 'grep -q -- "pr merge 41 --squash --match-head-commit [0-9a-f]* --subject The title (#41) --body-file $2/pr-text.md" "$1/gh"' \
+  _ "$LP/on" "$R"
 
 reviewed fixed 21 MERGE=1 FAKE_VERDICTS="fix pass pass"
 check "a fix starts a repair on the same commits, then two reviews pass it" \
@@ -374,11 +389,45 @@ for v in human silent PASS; do
     sh -c 'grep -q "issue edit 23 --add-label needs-human" "$1/gh" && grep -q "pr create" "$1/gh"' _ "$LP/v-$v"
 done
 
+# A reviewer that runs out of time says nothing about the commits; #174 and #176 waited for the
+# maintainer only for that.
+reviewed slow 26 MERGE=1 FAKE_EVENTS="$EV" FAKE_VERDICTS="slow pass pass"
+check "a reviewer that runs out of time is followed by another on the same commits" \
+  sh -c 'grep -qx "verdicts timeout,pass,pass" "$1/summary.txt" && grep -qx "rework 0" "$1/summary.txt" &&
+    [ "$(wc -l <"$2/reviews")" -eq 3 ]' _ "$R" "$LP/slow"
+check "and the pull request is merged, with the timeout in its review" \
+  sh -c 'grep -q "pr merge 41 --squash" "$1/gh" && grep -q "Review 1: timeout" "$1/public" &&
+    grep -q "Another reviewer reviews the same commits" "$1/public"' _ "$LP/slow"
+check "each reviewer is told its time" \
+  sh -c 'grep -q "This session ends after 30 minutes" "$1/2-review/prompt.txt" &&
+    grep -q "This session ends after 30 minutes" "$1/3-review/prompt.txt"' _ "$R"
+reviewed slow2 27 MERGE=1 FAKE_EVENTS="$EV" FAKE_VERDICTS="slow slow pass pass"
+check "a second reviewer out of time hands the ticket to the maintainer, unmerged" \
+  sh -c 'grep -qx "verdicts timeout,human" "$1/summary.txt" && ! grep -q "pr merge" "$2/gh" &&
+    grep -q "issue edit 27 --add-label needs-human" "$2/gh"' _ "$R" "$LP/slow2"
+reviewed slow0 28 MERGE=1 FAKE_EVENTS="$EV" FAKE_VERDICTS="slow pass pass" REVIEW_RETRIES=0
+check "with REVIEW_RETRIES=0 the first one does" \
+  sh -c 'grep -qx "verdicts human" "$1/summary.txt" && ! grep -q "pr merge" "$2/gh"' _ "$R" "$LP/slow0"
+reviewed quiet 29 MERGE=1 FAKE_EVENTS="$EV" FAKE_VERDICTS="silent pass pass"
+check "a reviewer that ends in time without a verdict is not reviewed again" \
+  sh -c 'grep -qx "verdicts human" "$1/summary.txt" && ! grep -q "pr merge" "$2/gh"' _ "$R" "$LP/quiet"
+
 echo 'echo blocked >"$OUT/outcome"; echo "Point 1 cannot be done" >"$OUT/body.md"' >"$LP/rework-blocked"
 reviewed giveup 24 MERGE=1 FAKE_VERDICTS="fix pass" FAKE_REWORK="$LP/rework-blocked"
 check "a repair that gives up goes to the maintainer with its reason" \
   sh -c 'grep -q "Point 1 cannot be done" "$1/public" && ! grep -q "pr merge" "$1/gh" && [ "$(wc -l <"$1/reviews")" -eq 1 ]' _ "$LP/giveup"
 check "and is labelled" to_maintainer giveup 24
+
+# A preflight that is red while the machine is busy is run again before any repair; one that is
+# red on a quiet machine goes to a repair, as before.
+reviewed busy 30 MERGE=1 FAKE_RED_ONCE=1 LOADAVG="$LP/load-high"
+check "a preflight red under load runs once more, and no session repairs it" \
+  sh -c '[ "$(grep -c "^Add the work$" "$1/preflight")" -eq 2 ] && grep -qx "rework 0" "$2/summary.txt" &&
+    [ -s "$2/1-work/preflight-busy.log" ] && grep -q "pr merge" "$1/gh"' _ "$LP/busy" "$R"
+reviewed calm 31 MERGE=1 FAKE_RED_ONCE=1
+check "a preflight red on a quiet machine goes to a repair" \
+  sh -c 'grep -qx "Add the work" "$1/rework" && grep -qx "rework 1" "$2/summary.txt" && [ ! -e "$2/1-work/preflight-busy.log" ]' \
+  _ "$LP/calm" "$R"
 
 echo 'echo red >red.txt; git add red.txt; git commit -qm Red; echo pr >"$OUT/outcome"; echo t >"$OUT/body.md"' >"$LP/rework-red"
 reviewed redfix 25 MERGE=1 FAKE_VERDICTS="fix pass" FAKE_REWORK="$LP/rework-red" FAKE_RED=Red
@@ -602,6 +651,25 @@ planned empty FAKE_TICKETS="$LP/covered.json"
 check "an empty list starts the planner too" test "$(wc -l <"$LP/empty/plans")" -eq 1
 planned wait FAKE_TICKETS="$LP/waiting.json"
 check "but not while a pull request waits for its merge" test ! -s "$LP/wait/plans"
+
+# A guarded path that "What comes" only cites, and "What stays out" keeps out, asks for no change
+# of the maintainer's (#163 and #164 waited for it). The path counts whole: tools/loop/plan.md
+# kept out does not keep tools/loop/run.sh out.
+PG=$FIX/planguard; rm -rf "$PG"; mkdir -p "$PG/t"
+# guard_case <n> <what comes> <what stays out>
+guard_case() {
+  printf '# Guard case number %s\n\n## Source\nThe files runtime/hle/svc_handles.cpp at the reference commit, and the line.\n\n## What comes\nThe address arbiter: create, signal and wait. %s\n\n## What stays out\nEvery other kernel call. %s\n\n## Done when\n`sh tests/run.sh guest` is green with no skipped tests.\n' \
+    "$1" "$2" "$3" >"$PG/t/$1.md"
+}
+guard_case 1 'Per `AGENTS.md`, a number says where it was measured.' 'No change to `AGENTS.md` or `tools/loop/`.'
+guard_case 2 'Also edit tools/loop/run.sh.' 'No change to tools/loop/plan.md.'
+guard_case 3 'Also edit `tools/preflight.sh`.' 'Nothing else.'
+echo '[]' >"$PG/tickets.json"
+python3 -I tools/loop/plan-check.py "$PG/t" "$PG/tickets.json" >"$PG/out.json" 2>"$PG/err.txt"
+check "a guarded path cited in What comes and kept out in What stays out does not wait for the maintainer" \
+  sh -c 'jq -e "select(.file == 1) | .guarded == false" "$1" >/dev/null' _ "$PG/out.json"
+check "but one kept out under another name of the same folder does, and so does one not kept out" \
+  sh -c 'jq -e "select(.file == 2) | .guarded" "$1" >/dev/null && jq -e "select(.file == 3) | .guarded" "$1" >/dev/null' _ "$PG/out.json"
 
 echo 'echo 17 >"$OUT/covered"; mkdir -p "$OUT/tickets"; ln -s /etc/passwd "$OUT/tickets/1.md"' >"$LP/plan-bad"
 planned badplan FAKE_TICKETS="$LP/open.json" FAKE_PLAN="$LP/plan-bad"

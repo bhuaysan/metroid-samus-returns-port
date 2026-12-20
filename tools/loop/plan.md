@@ -42,8 +42,13 @@ holds here. Its steps 4 and 5 do not: you ask nobody, and the driver
 publishes. Its template does not either: yours is below, and it names files.
 
 A ticket is one session's work: one module with its tests, not a whole
-service family. Prefer a row of the map; split it when it is large. Each has
-this form, in English:
+service family. Prefer a row of the map; split it when it is large: more than
+about 2,500 lines of change, tests included. Count the reference files a
+ticket names with `wc -l` and write the sum in "What comes". Split a larger
+row by groups of files that build and test on their own, each ticket with its
+own "Done when", the later ones blocked by the earlier. Reviewers checked
+pull requests up to about 2,500 lines in time; those of 5,400 and 8,900 lines
+(#177, #178) ran out of it. Each has this form, in English:
 
     # <title>
 
