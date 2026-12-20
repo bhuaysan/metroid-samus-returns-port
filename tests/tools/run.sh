@@ -219,7 +219,11 @@ fi
 # the host build runs before all present areas/the mapped areas and the guard, its failure is a
 # failed gate, and the verdict names no area that is not present.
 PF=$FIX/preflight; rm -rf "$PF"; mkdir -p "$PF/tools" "$PF/tests" "$PF/stub"
-cp tools/preflight.sh tools/test-areas.sh "$PF/tools/"
+cp tools/preflight.sh tools/test-areas.sh tools/jobs.sh "$PF/tools/"
+# The compile jobs are pinned (tools/jobs.sh's default depends on the machine's free memory), and
+# the nice value is the one each case sets.
+saved_jobs=${MSR_JOBS-unset}
+export MSR_JOBS=3
 cat >"$PF/tests/run.sh" <<'STUB'
 #!/bin/sh
 set -eu
@@ -251,7 +255,7 @@ chmod +x "$PF/tests/run.sh" "$PF/tools/guard-repo.sh" "$PF/stub/cmake"
 expect 0 "preflight full stage builds, then runs the present areas and the guard" \
   env PATH="$PF/stub:$PATH" PF_LOG="$PF/log" sh "$PF/tools/preflight.sh"
 case "$LAST_OUT" in
-  *"ok:   build (build)"*"ok:   fixture tests"*"ok:   repository guard"*"time  full stage: "*"PREFLIGHT: PASS"*)
+  *"ok:   build (build, 3 jobs)"*"ok:   fixture tests"*"ok:   repository guard"*"time  full stage: "*"PREFLIGHT: PASS"*)
     if printf '%s\n' "$LAST_OUT" | grep -Eq 'romtool|pica|builder|guest|boundary|app|APK|ROM stage'; then
       echo "FAIL: preflight names an area that is not present: $LAST_OUT"; fail=1
     else
@@ -259,18 +263,18 @@ case "$LAST_OUT" in
     fi ;;
   *) echo "FAIL: preflight full stage: $LAST_OUT"; fail=1 ;;
 esac
-want=$(printf 'cmake:-B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo\ncmake:--build build --parallel\ntests:\nguard')
+want=$(printf 'cmake:-B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo\ncmake:--build build --parallel 3\ntests:\nguard')
 [ "$(cat "$PF/log")" = "$want" ] || { echo "FAIL: preflight full stage order: $(cat "$PF/log" | tr '\n' ';')"; fail=1; }
 printf 'tools/guard-repo.sh\n' >"$PF/paths"
 : >"$PF/log"
 expect 0 "preflight --fast builds, then runs the mapped areas and the guard" \
   env PATH="$PF/stub:$PATH" PF_LOG="$PF/log" FAST_PATHS="$PF/paths" sh "$PF/tools/preflight.sh" --fast
 case "$LAST_OUT" in
-  *"ok:   build (build)"*"ok:   fixture tests, areas: $ALLA"*"ok:   repository guard"*"time  fast stage: "*"PREFLIGHT: PASS"*)
+  *"ok:   build (build, 3 jobs)"*"ok:   fixture tests, areas: $ALLA"*"ok:   repository guard"*"time  fast stage: "*"PREFLIGHT: PASS"*)
     echo "ok:   preflight's fast stage configures no cache twice and takes its areas from the change" ;;
   *) echo "FAIL: preflight --fast: $LAST_OUT"; fail=1 ;;
 esac
-want=$(printf 'cmake:--build build --parallel\ntests:%s\nguard' "$ALLA")
+want=$(printf 'cmake:--build build --parallel 3\ntests:%s\nguard' "$ALLA")
 [ "$(cat "$PF/log")" = "$want" ] || { echo "FAIL: preflight --fast order: $(cat "$PF/log" | tr '\n' ';')"; fail=1; }
 # --since: the areas of what a branch changed, committed or not.
 git -C "$PF" init -q -b main
@@ -283,7 +287,7 @@ echo b >"$PF/runtime/guest/b.cpp"; git -C "$PF" add runtime
 : >"$PF/log"
 expect 0 "preflight --since runs the areas a branch touches" \
   env PATH="$PF/stub:$PATH" PF_LOG="$PF/log" sh "$PF/tools/preflight.sh" --since HEAD~1
-want=$(printf 'cmake:--build build --parallel\ntests:pica guest tools\nguard')
+want=$(printf 'cmake:--build build --parallel 3\ntests:pica guest tools\nguard')
 [ "$(cat "$PF/log")" = "$want" ] || { echo "FAIL: preflight --since ran: $(cat "$PF/log" | tr '\n' ';')"; fail=1; }
 case "$LAST_OUT" in
   *"PREFLIGHT: PASS (skipped: test areas romtool boundary loop"*) echo "ok:   and names the areas it did not run" ;;
@@ -320,11 +324,96 @@ case "$LAST_OUT" in
 esac
 [ "$(cat "$PF/log")" = "cmake:-B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo" ] ||
   { echo "FAIL: preflight ran further gates after configure failed: $(cat "$PF/log" | tr '\n' ';')"; fail=1; }
+# The priority: the preflight starts itself again under nice -n MSR_NICE (10 without it); its
+# programs inherit it, the time line names it, and a wrong value is refused by name. The stub
+# cmake prints its own nice value, compared with a run that keeps the priority.
+cat >"$PF/stub/cmake" <<'STUB'
+#!/bin/sh
+case "${1:-}" in
+  -B) mkdir -p "$2"; : >"$2/CMakeCache.txt" ;;
+  --build) printf 'nice:%s\n' "$(nice)" >>"${PF_LOG:?}" ;;
+esac
+exit 0
+STUB
+: >"$PF/log"
+expect 0 "preflight with MSR_NICE=0 keeps its priority" \
+  env -u MSR_NICED PATH="$PF/stub:$PATH" PF_LOG="$PF/log" MSR_NICE=0 sh "$PF/tools/preflight.sh"
+base=$(sed -n 's/^nice://p' "$PF/log")
+case "$LAST_OUT" in
+  *"time  full stage: "*"; 3 jobs, nice 0)"*) echo "ok:   the time line names 3 jobs and nice 0" ;;
+  *) echo "FAIL: preflight MSR_NICE=0 time line: $LAST_OUT"; fail=1 ;;
+esac
+: >"$PF/log"
+expect 0 "preflight lowers its priority by MSR_NICE" \
+  env -u MSR_NICED PATH="$PF/stub:$PATH" PF_LOG="$PF/log" MSR_NICE=4 sh "$PF/tools/preflight.sh"
+want=$((base + 4)); [ "$want" -le 19 ] || want=19
+if [ "$(sed -n 's/^nice://p' "$PF/log")" = "$want" ]; then
+  case "$LAST_OUT" in
+    *"; 3 jobs, nice 4)"*) echo "ok:   the build runs 4 nice steps lower ($base -> $want) and the time line says so" ;;
+    *) echo "FAIL: preflight MSR_NICE=4 time line: $LAST_OUT"; fail=1 ;;
+  esac
+else
+  echo "FAIL: preflight MSR_NICE=4: the build ran at nice $(sed -n 's/^nice://p' "$PF/log"), want $want"; fail=1
+fi
+: >"$PF/log"
+expect 0 "preflight without MSR_NICE lowers its priority by 10" \
+  env -u MSR_NICED -u MSR_NICE PATH="$PF/stub:$PATH" PF_LOG="$PF/log" sh "$PF/tools/preflight.sh"
+want=$((base + 10)); [ "$want" -le 19 ] || want=19
+[ "$(sed -n 's/^nice://p' "$PF/log")" = "$want" ] &&
+  printf '%s\n' "$LAST_OUT" | grep -q '; 3 jobs, nice 10)$' &&
+  echo "ok:   the default is nice 10" ||
+  { echo "FAIL: preflight default nice: $(cat "$PF/log" | tr '\n' ';') $LAST_OUT"; fail=1; }
+for bad in x 20 -1; do
+  expect 2 "preflight refuses MSR_NICE=$bad" env -u MSR_NICED MSR_NICE="$bad" sh "$PF/tools/preflight.sh"
+  case "$LAST_OUT" in
+    "preflight: MSR_NICE must be a number from 0 to 19, not '$bad'") ;;
+    *) echo "FAIL: preflight MSR_NICE=$bad: $LAST_OUT"; fail=1 ;;
+  esac
+done
+expect 2 "preflight refuses MSR_JOBS=0 before it builds" \
+  env PATH="$PF/stub:$PATH" PF_LOG="$PF/log" MSR_JOBS=0 sh "$PF/tools/preflight.sh"
+case "$LAST_OUT" in
+  *"jobs: MSR_JOBS must be a positive number, not '0'"*) echo "ok:   preflight names a wrong MSR_JOBS and stops" ;;
+  *) echo "FAIL: preflight MSR_JOBS=0: $LAST_OUT"; fail=1 ;;
+esac
+if [ "$saved_jobs" = unset ]; then unset MSR_JOBS; else MSR_JOBS=$saved_jobs; fi
 expect 2 "preflight refuses an unknown argument" sh tools/preflight.sh --bogus
 case "$LAST_OUT" in
   "usage: sh tools/preflight.sh [--fast | --since <commit>]") echo "ok:   preflight names its usage and exits 2 on a wrong argument" ;;
   *) echo "FAIL: preflight wrong argument: $LAST_OUT"; fail=1 ;;
 esac
+
+# (5b) tools/jobs.sh: MSR_JOBS as given, a wrong one refused by name; without it half the cores,
+# no more than one job per 512 MiB of MemAvailable (a stand-in meminfo), at least 1.
+cores=$(nproc)
+half=$((cores / 2)); [ "$half" -ge 1 ] || half=1
+JM=$FIX/jobs-meminfo; rm -rf "$JM"; mkdir -p "$JM"
+printf 'MemTotal:       32000000 kB\nMemAvailable:   %s kB\n' 1048576 >"$JM/two"
+printf 'MemTotal:       32000000 kB\nMemAvailable:   %s kB\n' 100000 >"$JM/tiny"
+printf 'MemTotal:       32000000 kB\nMemAvailable:   %s kB\n' 1073741824 >"$JM/lots"
+jobs_is() { # jobs_is <label> <want> <env...>
+  label=$1; want=$2; shift 2
+  got=$(env "$@" sh tools/jobs.sh 2>&1) && [ "$got" = "$want" ] &&
+    echo "ok:   jobs.sh: $label ($got)" || { echo "FAIL: jobs.sh: $label: got '$got', want $want"; fail=1; }
+}
+jobs_is "MSR_JOBS=5 as given" 5 MSR_JOBS=5
+jobs_is "2 GiB free allow 2 jobs" "$([ "$half" -lt 2 ] && echo "$half" || echo 2)" -u MSR_JOBS MSR_MEMINFO="$JM/two"
+jobs_is "under 512 MiB free still 1 job" 1 -u MSR_JOBS MSR_MEMINFO="$JM/tiny"
+jobs_is "plenty of memory: half the cores" "$half" -u MSR_JOBS MSR_MEMINFO="$JM/lots"
+jobs_is "no meminfo: half the cores" "$half" -u MSR_JOBS MSR_MEMINFO="$JM/missing"
+for bad in 0 x 2x 07 ""; do
+  expect 2 "jobs.sh refuses MSR_JOBS='$bad'" env MSR_JOBS="$bad" sh tools/jobs.sh
+  [ "$LAST_OUT" = "jobs: MSR_JOBS must be a positive number, not '$bad'" ] ||
+    { echo "FAIL: jobs.sh MSR_JOBS='$bad' said: $LAST_OUT"; fail=1; }
+done
+# The builds of the gate take their number from it, none from nproc alone.
+if grep -q 'xargs -P "$JOBS"' tests/guest/build.sh && grep -q 'tools/jobs.sh' tests/guest/build.sh &&
+   grep -q '^jobs=${MSR_JOBS:-$(sh "$here/tools/jobs.sh")}$' tools/linux/build.sh &&
+   grep -q 'cmake --build "$BUILD" --parallel "$jobs"' tools/preflight.sh; then
+  echo "ok:   preflight, tests/guest/build.sh and tools/linux/build.sh take their jobs from tools/jobs.sh"
+else
+  echo "FAIL: a build of the gate does not take its jobs from tools/jobs.sh"; fail=1
+fi
 
 # (6) fetch-reference: only https URLs on the allow-list, no redirect to another host, saved
 # pages under private/reference/, one SOURCES.md line per URL. A stand-in named curl in PATH

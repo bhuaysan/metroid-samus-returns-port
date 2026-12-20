@@ -14,7 +14,7 @@
 #   sh tools/linux/build.sh --check          exit 3 when the image is missing (the gate's skip)
 # The image is localhost/msr-linux-arm64:12 (tools/linux/Containerfile); podman runs the arm64
 # container through the host's qemu-aarch64 binfmt.
-# MSR_LINUX_IMAGE names another image; MSR_JOBS sets the compile jobs (default: nproc, at most 4).
+# MSR_LINUX_IMAGE names another image; MSR_JOBS sets the compile jobs (default: tools/jobs.sh, at most 4).
 set -eu
 IMAGE=${MSR_LINUX_IMAGE:-localhost/msr-linux-arm64:12}
 here=$(cd "$(dirname "$0")/../.." && pwd)
@@ -33,7 +33,7 @@ case "$out" in
   *) outdir="$here/$out" ;;
 esac
 mkdir -p "$outdir"
-jobs=${MSR_JOBS:-$(nproc)}
+jobs=${MSR_JOBS:-$(sh "$here/tools/jobs.sh")}
 case "$jobs" in ''|*[!0-9]*|0) jobs=1 ;; esac
 [ "$jobs" -le 4 ] || jobs=4
 # The sources the APK's library has (app/build.sh) without Android's: the core, runtime/pica and
