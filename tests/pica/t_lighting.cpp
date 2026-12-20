@@ -1,7 +1,9 @@
 // The fragment lighting's registers (runtime/pica/lighting.h) on values we wrote: with lighting
 // on, a combiner that reads source 1 (the fragment primary colour) is let
 // through only when lighting_check() finds each enabled light ambient, or directional with a
-// diffuse colour, and nothing else enabled but the D0 table; each other setting stops at its
+// diffuse colour, and nothing enabled that changes the colours read: the D0 table, D1/RB/RG/RR
+// where source 2 is not read or every enabled light's specular1 is 0, and shadow, spot light or
+// distance attenuation on a light whose four colours are 0; each other setting stops at its
 // register with its reason. Let through, source 1's ambient part is the sum of the global and
 // the enabled lights' ambient colours, clamped, alpha 1, and its lights the directional ones
 // with a diffuse colour (lighting_setup()), in combiner_config()'s Combiner; per fragment, the
@@ -122,11 +124,11 @@ int main() {
       {0x1C4, kConfig1 & ~(1u << 10), 0x1C4, kSpot},           // light 2's spot light
       {0x1C4, kConfig1 & ~(1u << 29), 0x1C4, kAtten},          // light 5's attenuation
       {0x1C4, kConfig1 & ~(1u << 16), pica::kNumRegs, kPrimary},  // D0: specular only
-      {0x1C4, kConfig1 & ~(1u << 17), 0x1C4, kLut},            // D1
+      {0x1C4, kConfig1 & ~(1u << 17), pica::kNumRegs, kPrimary},  // D1: specular1 0
       {0x1C4, kConfig1 & ~(1u << 19), 0x1C4, kLut},            // FR
-      {0x1C4, kConfig1 & ~(1u << 20), 0x1C4, kLut},            // RB
-      {0x1C4, kConfig1 & ~(1u << 21), 0x1C4, kLut},            // RG
-      {0x1C4, kConfig1 & ~(1u << 22), 0x1C4, kLut},            // RR
+      {0x1C4, kConfig1 & ~(1u << 20), pica::kNumRegs, kPrimary},  // RB: specular1 0
+      {0x1C4, kConfig1 & ~(1u << 21), pica::kNumRegs, kPrimary},  // RG: specular1 0
+      {0x1C4, kConfig1 & ~(1u << 22), pica::kNumRegs, kPrimary},  // RR: specular1 0
       {0x1C4, kConfig1 & ~(1u << 18), 0x1C4, kUnlisted},       // bit 18 not "0x1"
       {0x1C4, kConfig1 | 1u << 23, 0x1C4, kUnlisted},          // bit 23
       {0x1C0, 0x01004010 | 1u << 8, 0x1C0, kUnlisted},         // LIGHTING_AMBIENT bit 8
@@ -195,7 +197,7 @@ int main() {
         {kL5 + 5, 0, pica::kNumRegs, pica::kNumRegs, kPrimary},      // no direction: L^ = 0
         {kL5 + 9, 3, kL5 + 9, kL5 + 9, kTwoSided},
         {0x1D4, 0, 0x1D4, pica::kNumRegs, kUnlisted},
-        {0x1C4, kConfig1 & ~(1u << 17), 0x1C4, 0x1C4, kLut},         // D1
+        {0x1C4, kConfig1 & ~(1u << 17), pica::kNumRegs, pica::kNumRegs, kPrimary},  // D1: specular1 0
     };
     for (uint32_t pass = 0; pass < 2; ++pass)
       for (uint32_t n = 0; n < sizeof spec / sizeof *spec; ++n) {
@@ -239,6 +241,47 @@ int main() {
     pica::Combiner c;
     CHECK(pica::combiner_config(h, &c) == pica::kNumRegs && c.lit &&
           c.lit_shape == pica::kLitSecondary && (c.sources >> pica::kSrcFragSecondary & 1));
+  }
+  // D1, RB, RG and RR (CONFIG1 bits 17, 20-22): each stops only where source 2 is read and an
+  // enabled light's specular1 colour is not 0. Off, each LUT reads 1.0 and scales only
+  // specular1, so a term of 0 or a secondary colour not read is unchanged. FR (bit 19) still
+  // stops.
+  for (const uint32_t bit : {17u, 20u, 21u, 22u}) {
+    const struct {
+      uint32_t stage, specular1, want;
+    } cases[] = {
+        {0x0E300E32, 0, pica::kNumRegs},           // source 2 read, specular1 0
+        {0x0E300E32, 0x01004010, 0x1C4},           // source 2 read, specular1 on
+        {0x0E300E31, 0x01004010, pica::kNumRegs},  // source 1 only, specular1 on
+    };
+    for (const auto& t : cases) {
+      pica::Gpu g;
+      base(g);
+      set(g, 0x0C0, t.stage);
+      set(g, 0x1C4, kConfig1 & ~(1u << bit));
+      if (t.specular1 != 0) set(g, kL2 + 1, t.specular1);
+      pica::Combiner c;
+      const uint32_t got = pica::combiner_config(g, &c);
+      const bool ok = got == t.want &&
+                      (t.want == pica::kNumRegs
+                           ? c.stop_why == nullptr
+                           : c.stop_why != nullptr && strcmp(c.stop_why, kLut) == 0);
+      if (!ok)
+        printf("table bit %u stage 0x%08X specular1 0x%08X: 0x%03X %s\n", bit, t.stage,
+               t.specular1, got, c.stop_why ? c.stop_why : "-");
+      CHECK(ok);
+    }
+  }
+  // All four together on a disabled light's specular1: the enabled lights' specular1 is 0, so
+  // the tables are not read.
+  {
+    pica::Gpu g;
+    base(g);
+    set(g, 0x0C0, 0x0E300E32);
+    set(g, 0x1C4, kConfig1 & ~0x00720000u);
+    set(g, kL3 + 1, 0x01004010);
+    pica::Combiner c;
+    CHECK(pica::combiner_config(g, &c) == pica::kNumRegs && c.stop_why == nullptr);
   }
   // What source 2 hands on (lighting_setup()): the shape, the lights with a specular colour in
   // the permutation's order with their specular0 and specular1 colours and geometric factor
@@ -417,7 +460,7 @@ int main() {
         {0x1D4, 0x101, 0x1D4, kUnlisted},                      // 1 in bits 0-1, bit 8 set
         {kL5 + 5, 0x80003C00, kL5 + 5, kUnlisted},             // Z bit 31
         {0x1C4, kConfig1 & ~(1u << 16), pica::kNumRegs, kPrimary},  // D0 enabled
-        {0x1C4, kConfig1 & ~(1u << 17), 0x1C4, kLut},               // D1 enabled
+        {0x1C4, kConfig1 & ~(1u << 17), pica::kNumRegs, kPrimary},  // D1 with specular1 0
         {kL5 + 9, 3, kL5 + 9, kTwoSided},
     };
     for (uint32_t n = 0; n < sizeof lit / sizeof *lit; ++n) {

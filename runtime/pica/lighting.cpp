@@ -75,8 +75,9 @@ bool lighting_on(const Gpu& g) { return g.reg(0x08F) == 1 && g.reg(0x1C6) == 0; 
 //         without a bump map changes with them.
 //   0x1C4 CONFIG1: for an enabled light, its shadow (bit id), spot light (8 + id) or distance
 //         attenuation (24 + id) enabled ("0 = enabled, 1 = disabled"); a lookup table other than
-//         D0 enabled (17 D1, 19 FR, 20 RB, 21 RG, 22 RR; D0, bit 16, below); bit 18 other than
-//         "0x1"; bit 23 (unlisted).
+//         D0 enabled (17 D1, 19 FR, 20 RB, 21 RG, 22 RR; D0, bit 16, below): FR always stops,
+//         D1 and the reflection tables RB, RG, RR only where source 2 is read and an enabled
+//         light's specular1 colour is not 0 (below); bit 18 other than "0x1"; bit 23 (unlisted).
 //   With source 2 read and the D0 table used (d0_used()): LUTINPUT_SELECT (0x1D1) bits 0-2 other
 //   than 0-3 (4 "-L . P", the spot direction, and 5 "cos phi", the tangent's, are not
 //   implemented; 6 and 7 are on no page), LUTINPUT_SCALE (0x1D2) bits 0-2 4 or 5 (on no page).
@@ -97,11 +98,14 @@ bool lighting_on(const Gpu& g) { return g.reg(0x08F) == 1 && g.reg(0x1C6) == 0; 
 // secondary colour is each light's specular0 x D0 plus specular1 x D1 x the reflection tables,
 // with no ambient; flips if a 3DS frame shows otherwise. So D0 (CONFIG1 bit 16) may be on with
 // only source 1 read; with source 2 read it is evaluated (lighting_colours()). D1 and the
-// reflection tables stop when enabled: off, each "reads as the constant 1.0" ("its value will
-// always read a constant 1.0", CONFIG0, 3dbrew), so specular1 enters the secondary colour
-// unscaled. Clamp highlights (CONFIG0 bit 27) and the geometric factors (LIGHTi_CONFIG bits 2-3)
-// are let through; the pages name them and no more. ASSUMPTION: they act only on the secondary
-// colour, as lighting_colours() has them; flips if a 3DS frame shows them in the primary colour.
+// reflection tables stop when enabled unless source 2 is not read or every enabled light's
+// specular1 is 0: off, each "reads as the constant 1.0" ("its value will always read a constant
+// 1.0", CONFIG0, 3dbrew), so specular1 enters the secondary colour unscaled; with specular1 0,
+// or source 2 not read, such a table scales no term that reaches a colour (the ASSUMPTION here
+// that it scales only specular1). Clamp highlights (CONFIG0 bit 27) and the geometric factors
+// (LIGHTi_CONFIG bits 2-3) are let through; the pages name them and no more. ASSUMPTION: they
+// act only on the secondary colour, as lighting_colours() has them; flips if a 3DS frame shows
+// them in the primary colour.
 //
 // Register 0x1D4 is on no page with a name (gbatek lists it among the undocumented registers:
 // "R/W=0FFFFF03h", "0-1 UNKNOWN", "8-31 UNKNOWN"). ASSUMPTION: 0x1D4 = 1 leaves the lighting as
@@ -154,7 +158,11 @@ uint32_t lighting_check(const Gpu& g, bool primary, bool secondary, const char**
     *why = "enables distance attenuation: not implemented";
     return 0x1C4;
   }
-  if ((c1 & 0x007A0000u) != 0x007A0000u) {
+  bool any_specular1 = false;  // an enabled light's specular1 colour is not 0
+  for (uint32_t id = 0; id < 8; ++id)
+    if ((ids >> id & 1) != 0 && g.reg(light_reg(id) + 1) != 0) any_specular1 = true;
+  if ((c1 & 0x00080000u) == 0 ||
+      ((c1 & 0x00720000u) != 0x00720000u && secondary && any_specular1)) {
     *why = "enables a lookup table: not implemented";
     return 0x1C4;
   }
