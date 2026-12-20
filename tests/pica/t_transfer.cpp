@@ -1,6 +1,7 @@
-// DisplayTransfer (runtime/pica/transfer.h) on buffers we filled by hand: the three
-// kinds (plain, crop, 2x1 downscale), each pixel checked against gbatek's own
-// "Swizzled texture, 1 tile" table rather than pica::tiled_index, and every kind it refuses.
+// DisplayTransfer (runtime/pica/transfer.h) on buffers we filled by hand: the three RGBA8 to RGB8
+// kinds (plain, crop, 2x1 downscale) and tiled to linear RGBA4 to RGBA4, each pixel checked
+// against gbatek's own "Swizzled texture, 1 tile" table rather than pica::tiled_index, and every
+// kind it refuses.
 #include "pica_test.h"
 #include "transfer.h"
 
@@ -16,6 +17,7 @@ constexpr uint8_t kTile[64] = {
 
 constexpr uint32_t kW = 128, kH = 16;
 uint8_t in[kW * kH * 4], out[kW * kH * 3];
+uint8_t in4[kW * kH * 2], out4[kW * kH * 2];
 
 // Input pixel (x, y): bytes A, B, G, R = 0x77, x * 4 + y, y * 3, x (all mod 256), at tile
 // (x / 8, y / 8) in rows of tiles, position i in it.
@@ -74,6 +76,39 @@ int main() {
       CHECK(o[0] == b / 2 && o[1] == uint8_t(y * 3) && o[2] == uint8_t(2 * x));
     }
   CHECK(out[64 * kH * 3] == 0);
+
+  // Tiled to linear RGBA4 to RGBA4 (flags 0x4400, input and output format 4): each pixel's two
+  // bytes move unchanged from their 8x8 tile to the linear buffer (3dbrew GPU/External Registers,
+  // "Tiled to linear", "Framebuffer color formats").
+  for (uint32_t y = 0; y < kH; ++y)
+    for (uint32_t x = 0; x < kW; ++x) {
+      uint32_t i = 0;
+      while (kTile[i] != (y % 8) * 8 + x % 8) ++i;
+      uint8_t* p = in4 + 2 * (((y / 8) * (kW / 8) + x / 8) * 64 + i);
+      p[0] = uint8_t(x * 13 + y * 7), p[1] = uint8_t(0xA0 ^ (x * 3 + y * 11));
+    }
+  memset(out4, 0xCC, sizeof out4);
+  CHECK(sizes(kW, kH, kW, kH, 0x4400, &nin, &nout) && nin == kW * kH * 2 &&
+        nout == kW * kH * 2);
+  pica::display_transfer({kW, kH, kW, kH, 0x4400}, in4, out4);
+  for (uint32_t y = 0; y < kH; ++y)
+    for (uint32_t x = 0; x < kW; ++x) {
+      const uint8_t* o = out4 + 2 * (y * kW + x);
+      CHECK(o[0] == uint8_t(x * 13 + y * 7) && o[1] == uint8_t(0xA0 ^ (x * 3 + y * 11)));
+    }
+
+  // The 16-bit size rules: first axis a multiple of 8 pixels and >= 64, second a multiple of 8
+  // and >= 16, both unchanged in the output; 72 is accepted, 56 and 8 are refused.
+  CHECK(sizes(64, 16, 64, 16, 0x4400, &nin, &nout) && nin == 64 * 16 * 2 &&
+        nout == 64 * 16 * 2);
+  CHECK(sizes(72, 16, 72, 16, 0x4400, &nin, &nout));
+  const uint32_t refused4[][5] = {
+      {56, 16, 56, 16, 0x4400},     {kW, 8, kW, 8, 0x4400},       {68, 16, 68, 16, 0x4400},
+      {kW, 20, kW, 20, 0x4400},     {kW, kH, 64, kH, 0x4400},     {kW, kH, kW, kH, 0x4401},
+      {kW, kH, kW, kH, 0x4404},     {kW, kH, kW, kH, 0x01004400}, {kW, kH, kW, kH, 0x4500},
+      {kW, kH, kW, kH, 0x5400},     {kW, kH, kW, kH, 0x2400},     {kW, kH, kW, kH, 0x0400},
+      {kW, kH, kW, kH, 0x4000},     {4096, kH, 4096, kH, 0x4400}};
+  for (const auto& r : refused4) CHECK(!sizes(r[0], r[1], r[2], r[3], r[4], &nin, &nout));
 
   // Refused: other formats, flip, linear->tiled, TextureCopy, tiled->tiled, 32x32 blocks, 2x2 or
   // invalid downscale, crop with downscale, unequal sizes without crop, a crop that changes the
