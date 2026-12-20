@@ -12,6 +12,18 @@ else
   echo "FAIL: tests/guest/title_table.cpp:"; cat "$FIX/title_table.txt"; fail=1
 fi
 
+# tools/azahar-svctrace.py needs gdb and Azahar; tests/guest/svctrace-check.py drives it with a
+# stand-in for gdb's module: the leaf SendSyncRequest wrapper (docs/titles/msr.md section 14)
+# with the command buffer in a register and at [sp, #4], two threads at once, the ARM site + 8
+# path, and a [sp, #4] that is not a command buffer stopped by name.
+rm -rf "$FIX/svctrace"; mkdir -p "$FIX/svctrace"
+if python3 tests/guest/svctrace-check.py "$FIX/svctrace" >"$FIX/svctrace.txt" 2>&1 &&
+   [ "$(cat "$FIX/svctrace.txt")" = "SVCTRACE CHECK: PASS 2 cases" ]; then
+  echo "ok:   azahar-svctrace reads the leaf wrapper's requests and replies, per thread, and stops by name without a buffer"
+else
+  echo "FAIL: tests/guest/svctrace-check.py:"; cat "$FIX/svctrace.txt"; fail=1
+fi
+
 GUEST_NDK=${ANDROID_NDK:-$HOME/Tools/android-sdk/ndk/27.2.12479018}
 if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
    command -v qemu-arm >/dev/null 2>&1 && unshare -Urpf true 2>/dev/null; then
