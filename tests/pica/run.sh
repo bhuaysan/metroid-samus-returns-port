@@ -260,6 +260,23 @@ else
   echo "FAIL: pica-replay screens (exit $rc, compares $ct $cb):"
   cat "$FIX/rec-screens.got" "$FIX/rec-top.txt" "$FIX/rec-bottom.txt" | sed 's/^/      /'; fail=1
 fi
+# GSP's load at a VBlank pair (FBLOAD): the same transfers with both flags clear in every FBINFO
+# and the screens loaded by the FBLOAD before the frame's end: the same images as 'screens'.
+rm -rf "$FIX/rec-fbload"
+genfix "$FIX/rec-fbload" python3 tests/pica/make-capture.py "$FIX/rec-fbload" fbload >"$FIX/rec-fbload.want"
+set +e
+"$PR" replay "$FIX/rec-fbload" 1 "$FIX/rec-fbload/top.png" "$FIX/rec-fbload/bottom.png" \
+  >"$FIX/rec-fbload.got" 2>&1; rc=$?
+"$PR" compare "$FIX/rec-fbload/top.png" "$FIX/rec-fbload/want-top.png" 0 >"$FIX/rec-fbload-top.txt" 2>&1; ct=$?
+"$PR" compare "$FIX/rec-fbload/bottom.png" "$FIX/rec-fbload/want-bottom.png" 0 >"$FIX/rec-fbload-bottom.txt" 2>&1; cb=$?
+set -e
+if [ "$rc" -eq 0 ] && cmp -s "$FIX/rec-fbload.want" "$FIX/rec-fbload.got" && [ "$ct" -eq 0 ] &&
+   [ "$cb" -eq 0 ] && [ "$(tail -n 1 "$FIX/rec-fbload.got")" = "pica: END after 4 frames" ]; then
+  echo "ok:   pica-replay loads the screens from an FBLOAD, not from an FBINFO with the flags clear"
+else
+  echo "FAIL: pica-replay fbload (exit $rc, compares $ct $cb):"
+  cat "$FIX/rec-fbload.got" "$FIX/rec-fbload-top.txt" "$FIX/rec-fbload-bottom.txt" | sed 's/^/      /'; fail=1
+fi
 # Native resolution (runtime/pica/replay/targets.h, native_screens; PICA_REPLAY_NATIVE=1): the same
 # recording's screens, from memory (no buffer is drawn), as presented: 640x384 and 640x480, each
 # the 1x golden taken up nearest (tests/pica/png-upscale.py checks every pixel on its own).

@@ -39,6 +39,11 @@ constexpr uint32_t kSharedSize = 0x1000;
 // (3dbrew "GSP Shared Memory", GX Command Queue).
 constexpr uint32_t kQueue = 0x800, kQueueEntries = 15;
 
+// Client 0's framebuffer info: the top screen's 0x40 bytes at +0x200, the bottom's at +0x240,
+// each a header (byte 0 the entry index, byte 1 the flags) and two entries (3dbrew "GSP Shared
+// Memory", Framebuffer Info).
+constexpr uint32_t kFbInfo = 0x200;
+
 // Client 0's interrupt queue, at +0: byte 0 the index of the oldest unread entry, byte 1 the
 // count, byte 3 flags (bit 0 skip PDC), the list of interrupt ids at +0xC, 0x34 entries
 // (3dbrew "GSP Shared Memory", Interrupt Queue). A new id goes after the unread ones, then the
@@ -400,6 +405,25 @@ void gx_process_command_list(const uint32_t* entry) {
   gsp_raise_interrupt(kInterruptP3D);
 }
 
+// GSP loads the framebuffer info at each VBlank pair: every screen whose flag (header byte 1
+// bit 0) is set is loaded, and then "it sets flag to value 0" (3dbrew "GSP Shared Memory",
+// https://www.3dbrew.org/wiki/GSP_Shared_Memory, Framebuffer Info Header). The page says GSP
+// loads it "once the GPU finishes processing GX commands 3 or 4"; this port loads it at VBlank,
+// as measured in Azahar (unchanged, Old 3DS mode, GDB stub): the game sets both flags after its
+// frame-0 DisplayTransfer, and at its next GX command both are 0 again, with no interrupt but
+// VBlank delivered and no GX command enqueued in between (breakpoints on the game's interrupt
+// callbacks 0x001a03ac, 0x001a03b0, 0x001a03a8, 0x001a02dc, 0x001bf208 and on its enqueue
+// 0x001ae170). The game needs it: 0x0015982c waits for its VBlank counter to change and then
+// again while the flag is set. The capture records the info before the flags are cleared
+// (FBLOAD); only the flags change here.
+void load_framebuffer_info() {
+  uint8_t* info = reinterpret_cast<uint8_t*>(g_shared->b) + kFbInfo;
+  if ((info[1] & 1) == 0 && (info[0x41] & 1) == 0) return;
+  capture_framebuffer_load();
+  for (uint32_t screen = 0; screen < 2; ++screen)
+    if ((info[0x40 * screen + 1] & 1) != 0) info[0x40 * screen + 1] = 0;
+}
+
 }  // namespace
 
 // Queue pending GX completions or a VBlank pair for the game when no guest thread can run
@@ -429,6 +453,7 @@ KObject* gsp_vblank(bool* pair) {
     return g_interrupt_event;
   }
   if ((list[3] & 1) != 0) return nullptr;
+  load_framebuffer_info();
   const uint8_t ids[2] = {kInterruptPdc0, kInterruptPdc1};
   for (const uint8_t id : ids) {
     if (list[0] >= kInterruptEntries || list[1] >= kInterruptPdcEntries)
