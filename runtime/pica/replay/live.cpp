@@ -287,7 +287,7 @@ int main(int argc, char** argv) {
     }
     if (stop_after >= 0 && k == uint32_t(stop_after)) {
       // The guest fills the ring and waits on it; then the stop must wake it at once.
-      while (boundary::load(c.frame_seq) - k < boundary::kFrameSlots && boundary::load(c.run_state) != boundary::kStopped) {
+      while (boundary::load(c.part_seq) - boundary::load(c.part_done) < boundary::kFrameSlots && boundary::load(c.run_state) != boundary::kStopped) {
         struct timespec t = {0, 1000000};
         nanosleep(&t, nullptr);
       }

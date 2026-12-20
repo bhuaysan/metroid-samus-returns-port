@@ -6,8 +6,8 @@
 // While the ring is full the guest waits for the app (back-pressure). The app asking to stop
 // ends the run with "guest: END the app asked to stop after <n> frames" (exit 5); the app found
 // gone at a wait's timeout (its lock released) ends it with "guest: END the app is gone after
-// <n> frames" (exit 6); a frame larger than a slot stops by name (exit 3). Every end of the
-// process is written to the control page (run_state, exit_code). Without --capture and
+// <n> frames" (exit 6); a frame larger than a slot goes in parts (boundary.h, "Parts"). Every
+// end of the process is written to the control page (run_state, exit_code). Without --capture and
 // --boundary every function here returns at once and nothing else in the process changes.
 //
 // What the GPU can read is VRAM and the linear heap. VRAM is written only by GSP's RequestDMA
@@ -336,7 +336,7 @@ void publish() {
     for (;;) {
       const uint32_t seen = boundary::load(c.app_signal);
       if (boundary::load(c.app_request) == boundary::kStop ||
-          g_frame - boundary::load(c.frame_done) < boundary::kFrameSlots ||
+          boundary::load(c.part_seq) - boundary::load(c.part_done) < boundary::kFrameSlots ||
           !boundary::wait(c.app_signal, seen, c.wait_ms))
         break;
     }
@@ -353,11 +353,6 @@ void publish() {
     case boundary::Publish::kGone:
       snprintf(line, sizeof line, "guest: END the app is gone after %u frames", g_frame);
       return boundary_end(6, line);
-    case boundary::Publish::kTooBig:
-      snprintf(line, sizeof line,
-               "guest: STOP boundary: frame %u is %u bytes, a slot holds %u", g_frame, g_used,
-               boundary::kFrameSlotBytes - boundary::kSlotHeaderBytes);
-      return boundary_end(3, line);
   }
 }
 

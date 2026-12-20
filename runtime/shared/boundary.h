@@ -16,7 +16,7 @@
 // change of run_state or app_request would change no frame counter, and a wake sent between the
 // waiter's check and its FUTEX_WAIT would be lost. So here the futex words are event counters
 // (guest_signal, app_signal), bumped after every change the other side waits for, and the frame
-// counters (frame_seq, frame_done) are plain words beside them.
+// and part counters (frame_seq, frame_done, part_seq, part_done) are plain words beside them.
 //
 // Liveness. A waiter that times out counts it (guest_timeouts, app_timeouts; a test fails on any)
 // and checks that the other side still exists. The app holds an exclusive flock(2) on the file for
@@ -47,7 +47,10 @@
 // more words in the input sample, the device's accumulated turn angles (0x118-0x123), for aiming
 // by motion. See "Motion" below. Version 10 adds three more words in the input sample, the
 // device's gravity (0x124-0x12f), so that the game's accelerometer correction keeps its "up"
-// true. See "Motion" below.
+// true. See "Motion" below. Version 11 lets a frame record larger than a slot cross the ring in
+// parts: the slots are counted by part_seq (guest, 0x034) and part_done (app, 0x038), each slot
+// header names its part, the frame's number of parts and the record's whole size (0x10-0x1b),
+// and the app joins the parts of such a frame in a buffer of its own. See "Parts" below.
 #ifndef RUNTIME_SHARED_BOUNDARY_H
 #define RUNTIME_SHARED_BOUNDARY_H
 
@@ -57,6 +60,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>  // rename
+#include <stdlib.h>  // realloc, free: the app's joined frame
 #include <string.h>
 #include <sys/file.h>
 #include <sys/mman.h>
@@ -77,17 +81,19 @@ namespace boundary {
 constexpr uint32_t kMagic = 0x52444E42u;  // the bytes "BNDR" in file order
 // 2: the input block; 3: stick, latch; 4: the audio ring; 5: app_event; 6: app_mark;
 // 7: a slot's publish_ns; 8: savestates, first_frame and the state words; 9: the gyroscope's
-// angles in the input sample; 10: the gravity in the input sample
-constexpr uint32_t kLayoutVersion = 10;
+// angles in the input sample; 10: the gravity in the input sample; 11: frames in parts
+constexpr uint32_t kLayoutVersion = 11;
 constexpr uint32_t kPage = 0x1000;
 // The ring: one slot the guest writes, one the app renders, one ready.
 constexpr uint32_t kFrameSlots = 3;
-// One slot holds the largest frame record measured so far with headroom: 7.2 MB, frame 2 of the
-// real program (docs/pica-capture.md, "Size": the first heap comparison records everything the
-// game put there), 373 KB at the 95th percentile, 42 KB at the median. 8 MiB takes the 7.2 MB
-// frame with 16 % to spare. A larger frame is refused by name (publish(), kTooBig), never cut.
+// One slot holds one part of a frame record ("Parts" below). This title's frames over 1800
+// frames (host, issue #185, --frames 1800 --capture): 152 bytes at the median and the 95th
+// percentile, 10,017,328 bytes frame 0, 16,780,696 bytes frame 99 (a flush of the whole linear
+// heap); a later area load may record more. No slot size bounds a frame, so a frame larger than
+// a slot goes in parts, and 8 MiB stays: every other frame fits one slot and is read in place.
 constexpr uint32_t kFrameSlotBytes = 8u << 20;
 constexpr uint32_t kSlotHeaderBytes = 0x40;
+constexpr uint32_t kPartBytes = kFrameSlotBytes - kSlotHeaderBytes;   // a part's most bytes
 // The audio ring ("Audio" below): after the frame slots, so that they and the input block do not
 // move. One entry is one audio frame of the DSP: "160 samples per audio frame"
 // (docs/reference/DSP Memory Region - 3dbrew.html) at "32728Hz" (docs/reference/Hardware -
@@ -126,9 +132,11 @@ struct Control {              // offset 0, one page
   uint32_t wait_ms;           // 0x020 app: the timeout of every wait, both sides
   uint32_t guest_timeouts;    // 0x024 guest: waits that ended by their timeout
   uint32_t app_timeouts;      // 0x028 app: waits that ended by their timeout
-  uint32_t frame_seq;         // 0x02c guest: frames published (frame k is in slot k % 3)
+  uint32_t frame_seq;         // 0x02c guest: frames whose every part is published
   uint32_t frame_done;        // 0x030 app: frames it has finished reading
-  uint8_t pad0[0x040 - 0x034];
+  uint32_t part_seq;          // 0x034 guest: parts published (part p is in slot p % 3)
+  uint32_t part_done;         // 0x038 app: parts whose slot it has given back
+  uint8_t pad0[0x040 - 0x03c];
   uint32_t guest_signal;      // 0x040 guest; futex word the app waits on: +1 after each publish
                               //       and each change of run_state
   uint8_t pad1[0x080 - 0x044];
@@ -205,11 +213,14 @@ struct Control {              // offset 0, one page
 };
 
 struct SlotHeader {           // at the start of each slot
-  uint32_t seq;               // 0x00 guest: the frame this slot holds (frame k: k)
-  uint32_t bytes_used;        // 0x04 guest: the frame record's size, at kSlotHeaderBytes
-  uint64_t publish_ns;        // 0x08 guest: CLOCK_MONOTONIC ns when publish() made the frame
+  uint32_t seq;               // 0x00 guest: the frame this slot holds a part of (frame k: k)
+  uint32_t bytes_used;        // 0x04 guest: the part's size, at kSlotHeaderBytes
+  uint64_t publish_ns;        // 0x08 guest: CLOCK_MONOTONIC ns when publish() made the part
                               //       readable (one clock for both processes)
-  uint8_t pad[kSlotHeaderBytes - 0x10];
+  uint32_t part;              // 0x10 guest: which part of the frame, from 0
+  uint32_t parts;             // 0x14 guest: the frame's number of parts
+  uint32_t frame_bytes;       // 0x18 guest: the frame record's whole size
+  uint8_t pad[kSlotHeaderBytes - 0x1c];
 };
 
 static_assert(offsetof(Control, magic) == 0x000 && offsetof(Control, layout_version) == 0x004);
@@ -218,7 +229,8 @@ static_assert(offsetof(Control, frame_slot_bytes) == 0x010 && offsetof(Control, 
 static_assert(offsetof(Control, exit_code) == 0x018 && offsetof(Control, app_request) == 0x01c);
 static_assert(offsetof(Control, wait_ms) == 0x020 && offsetof(Control, guest_timeouts) == 0x024);
 static_assert(offsetof(Control, app_timeouts) == 0x028 && offsetof(Control, frame_seq) == 0x02c);
-static_assert(offsetof(Control, frame_done) == 0x030);
+static_assert(offsetof(Control, frame_done) == 0x030 && offsetof(Control, part_seq) == 0x034 &&
+              offsetof(Control, part_done) == 0x038);
 static_assert(offsetof(Control, guest_signal) == 0x040 && offsetof(Control, app_signal) == 0x080);
 static_assert(offsetof(Control, input_seq) == 0x100 && offsetof(Control, input_pad) == 0x104);
 static_assert(offsetof(Control, input_touch_xy) == 0x108 &&
@@ -247,7 +259,8 @@ static_assert(kAudioRingOffset % kPage == 0 && kAudioRingBytes % kPage == 0 && k
 static_assert(kAudioHighWater >= 1 && kAudioHighWater <= kAudioRingFrames);
 static_assert(sizeof(Control) == kPage);
 static_assert(offsetof(SlotHeader, seq) == 0 && offsetof(SlotHeader, bytes_used) == 4);
-static_assert(offsetof(SlotHeader, publish_ns) == 8);
+static_assert(offsetof(SlotHeader, publish_ns) == 8 && offsetof(SlotHeader, part) == 0x10 &&
+              offsetof(SlotHeader, parts) == 0x14 && offsetof(SlotHeader, frame_bytes) == 0x18);
 static_assert(sizeof(SlotHeader) == kSlotHeaderBytes);
 static_assert(kFrameSlotBytes % kPage == 0 && kFileBytes % kPage == 0);
 // The words are accessed with the compilers' __atomic builtins (GCC and Clang, all three
@@ -255,14 +268,37 @@ static_assert(kFrameSlotBytes % kPage == 0 && kFileBytes % kPage == 0);
 static_assert(__atomic_always_lock_free(sizeof(uint32_t), 0));
 
 // --- the mapped file --------------------------------------------------------------------------
+// The app's buffer for a frame in parts ("Parts" below): owned by its Map, freed with it, never
+// copied (a copy would free it twice).
+struct Joined {
+  uint8_t* bytes = nullptr;
+  uint32_t capacity = 0;
+  Joined() = default;
+  Joined(const Joined&) = delete;
+  Joined& operator=(const Joined&) = delete;
+  Joined(Joined&& o) noexcept : bytes(o.bytes), capacity(o.capacity) { o.bytes = nullptr, o.capacity = 0; }
+  Joined& operator=(Joined&& o) noexcept {
+    if (this != &o) free(bytes), bytes = o.bytes, capacity = o.capacity, o.bytes = nullptr, o.capacity = 0;
+    return *this;
+  }
+  ~Joined() { free(bytes); }
+};
+
 struct Map {
   Control* control = nullptr;
   uint8_t* base = nullptr;  // the whole file
   int fd = -1;
+  // The app's side of "Parts" below, in this process only.
+  Joined joined;            // the parts of a frame larger than a slot, joined
+  uint32_t joined_parts = 0;  // parts of the frame being joined copied so far (0: none open)
+  uint32_t joined_bytes = 0;  // its whole size, from its first part
+  bool in_slot = false;     // the frame next() returned last is read in its slot: done() frees it
+  uint64_t got_ns = 0;      // the publish time of the frame next() returned last (its last part)
 };
 
-inline uint8_t* slot(const Map& m, uint32_t k) {
-  return m.base + kPage + (k % kFrameSlots) * kFrameSlotBytes;
+// The slot of part p (parts, not frames, go round the ring: "Parts" below).
+inline uint8_t* slot(const Map& m, uint32_t p) {
+  return m.base + kPage + (p % kFrameSlots) * kFrameSlotBytes;
 }
 
 inline uint32_t load(const uint32_t& word) { return __atomic_load_n(&word, __ATOMIC_ACQUIRE); }
@@ -668,6 +704,10 @@ inline bool create(const char* path, uint32_t wait_ms, Map* m, const char** why,
   c.first_frame = first_frame;
   c.frame_seq = first_frame;
   c.frame_done = first_frame;
+  c.part_seq = 0;
+  c.part_done = 0;
+  m->joined_parts = 0;
+  m->in_slot = false;
   store(c.magic, kMagic);
   return true;
 }
@@ -680,53 +720,113 @@ inline bool renderer_ask_open(const Control& c) {
   return (load(c.renderer_ask) >> 8) != (__atomic_load_n(&c.renderer_done, __ATOMIC_RELAXED) >> 8);
 }
 
-// Waits for frame `k` (the next the app has not read): kFrame with the slot's record in
-// *record and its size in *size, checked against k (the slot's seq and the record's own frame
-// number and size, docs/pica-capture.md); kStopped when the guest has ended and published no
-// frame k; kTimeout after one wait ended by its timeout (counted), so the caller can check that
-// the guest process is alive and call again. A slot whose header does not name frame k, or whose
-// record does not, is a broken protocol: *why says so and kStopped is returned with *bad set.
+// Parts. A frame record of more than kPartBytes is published in parts of kPartBytes, the last
+// holding the rest; each part takes the next slot of the ring as a frame of one part does, so
+// the ring counts parts (part_seq, part_done) and frames apart (frame_seq, frame_done). The guest
+// waits for a free slot before each part; the app copies each part of such a frame into its own
+// buffer (Map::joined) and gives the slot back at once, so a frame of any size crosses three
+// slots. A frame of one part is read in its slot, as before layout version 11, and its slot is
+// given back by done(). The guest stores frame_seq = k + 1 before the part_seq of frame k's last
+// part (both release): an app that has read that part also sees the frame counted.
+//
+// Waits for frame `k` (the next the app has not read): kFrame with the frame's record in
+// *record and its size in *size, checked against k (each part's slot header: frame, part, number
+// of parts and whole size; the first part's record header: its own frame number and size);
+// kStopped when the guest has ended and published no whole frame k (a frame cut by the guest's
+// end is not returned); kTimeout after one wait ended by its timeout (counted), so the caller can
+// check that the guest process is alive and call again (the parts joined so far are kept). A slot
+// that does not hold the part its sequence numbers name is a broken protocol: *why says so and
+// kStopped is returned with *bad set; so is a frame the app cannot hold, and a call before
+// done() of the frame read last. The record stays valid until done(m, k).
 inline Next next(Map& m, uint32_t k, const uint8_t** record, uint32_t* size, bool* bad,
                  const char** why) {
   Control& c = *m.control;
   *bad = false;
+  if (m.in_slot) {   // that frame's slot is the next part's place in the ring: done() first
+    *bad = true;
+    *why = "next() before done() of the frame read in its slot";
+    return Next::kStopped;
+  }
   for (;;) {
     const uint32_t seen = load(c.guest_signal);
-    // run_state before frame_seq: the guest stores its last frame_seq
+    // run_state before part_seq: the guest stores its last part_seq
     // and then run_state, both with release order, so a reader that sees kStopped here also sees
-    // the last frame below. Loaded in the other order, a publish and a stop falling between the
+    // the last part below. Loaded in the other order, a publish and a stop falling between the
     // two loads ended the read one frame short with no error.
     const bool stopped = load(c.run_state) == kStopped;
     BOUNDARY_BETWEEN_LOADS();
-    const uint32_t ahead = load(c.frame_seq) - k;  // differences: a wrap does no harm
+    const uint32_t p = __atomic_load_n(&c.part_done, __ATOMIC_RELAXED);  // the app's own word
+    const uint32_t ahead = load(c.part_seq) - p;  // differences: a wrap does no harm
     if (ahead >= 1 && ahead <= kFrameSlots) {
       // Each field of the slot is read once from shared memory, then checked and used as read.
-      const uint8_t* s = slot(m, k);
+      const uint8_t* s = slot(m, p);
       const uint8_t* r = s + kSlotHeaderBytes;
-      uint32_t seq, used, magic, number, bytes;
+      uint32_t seq, used, part, parts, total;
+      uint64_t ns;
       memcpy(&seq, s, 4);
       memcpy(&used, s + 4, 4);
-      memcpy(&magic, r, 4);
-      memcpy(&number, r + 4, 4);
-      memcpy(&bytes, r + 8, 4);
-      if (seq != k || used < 16 || used > kFrameSlotBytes - kSlotHeaderBytes ||
-          magic != 0x4D415246u || number != k || bytes != used) {
+      memcpy(&ns, s + 8, 8);
+      memcpy(&part, s + 0x10, 4);
+      memcpy(&parts, s + 0x14, 4);
+      memcpy(&total, s + 0x18, 4);
+      bool ok = seq == k && total >= 16 && parts == (total - 1) / kPartBytes + 1 &&
+                part == m.joined_parts && part < parts &&
+                used == (part + 1 < parts ? kPartBytes : total - part * kPartBytes) &&
+                (part == 0 || total == m.joined_bytes);
+      if (ok && part == 0) {
+        uint32_t magic, number, bytes;
+        memcpy(&magic, r, 4);
+        memcpy(&number, r + 4, 4);
+        memcpy(&bytes, r + 8, 4);
+        ok = magic == 0x4D415246u && number == k && bytes == total;
+      }
+      if (!ok) {
         *bad = true;
-        *why = "a slot does not hold the frame its sequence number names";
+        *why = "a slot does not hold the part of the frame its sequence numbers name";
         return Next::kStopped;
       }
-      *record = r;
-      *size = used;
-      return Next::kFrame;
+      if (parts == 1) {
+        m.in_slot = true;
+        m.got_ns = ns;
+        *record = r;
+        *size = used;
+        return Next::kFrame;
+      }
+      if (part == 0 && m.joined.capacity < total) {
+        uint8_t* grown = static_cast<uint8_t*>(realloc(m.joined.bytes, total));
+        if (grown == nullptr) {
+          *bad = true;
+          *why = "the app cannot hold a frame this large (out of memory)";
+          return Next::kStopped;
+        }
+        m.joined.bytes = grown;
+        m.joined.capacity = total;
+      }
+      if (part == 0) m.joined_bytes = total;
+      memcpy(m.joined.bytes + size_t(part) * kPartBytes, r, used);
+      ++m.joined_parts;
+      store(c.part_done, p + 1);  // release: the part is copied before its slot is free
+      signal(c.app_signal);
+      if (m.joined_parts == parts) {
+        m.joined_parts = 0;
+        m.in_slot = false;
+        m.got_ns = ns;
+        *record = m.joined.bytes;
+        *size = total;
+        return Next::kFrame;
+      }
+      continue;
     }
     if (ahead != 0) {
       *bad = true;
-      *why = "frame_seq is behind the frames read or more than the ring ahead of them";
+      *why = "part_seq is behind the parts read or more than the ring ahead of them";
       return Next::kStopped;
     }
     // The guest publishes nothing more until its ask is answered (ask_renderer below); once the
-    // app asked it to stop, the stop ends the ask and the app waits for the end instead.
-    if (!stopped && renderer_ask_open(c) && load(c.app_request) != kStop) return Next::kAsk;
+    // app asked it to stop, the stop ends the ask and the app waits for the end instead. It asks
+    // only between frames, never between two parts of one.
+    if (!stopped && m.joined_parts == 0 && renderer_ask_open(c) && load(c.app_request) != kStop)
+      return Next::kAsk;
     if (stopped) return Next::kStopped;
     if (!wait(c.guest_signal, seen, c.wait_ms)) {
       store(c.app_timeouts, c.app_timeouts + 1);
@@ -735,16 +835,20 @@ inline Next next(Map& m, uint32_t k, const uint8_t** record, uint32_t* size, boo
   }
 }
 
-// When the guest published frame `k` (CLOCK_MONOTONIC ns, SlotHeader::publish_ns), read
-// between next()'s kFrame for k and done(m, k), while the slot is the app's.
+// When the guest published frame `k` (CLOCK_MONOTONIC ns, SlotHeader::publish_ns of its last
+// part), read between next()'s kFrame for k and done(m, k).
 inline uint64_t published_ns(const Map& m, uint32_t k) {
-  uint64_t t;
-  memcpy(&t, slot(m, k) + offsetof(SlotHeader, publish_ns), sizeof t);
-  return t;
+  (void)k;
+  return m.got_ns;
 }
 
-// The app has finished reading frame `k`: its slot is free again.
+// The app has finished reading frame `k`: its slot is free again (a frame in parts gave its
+// slots back as they were read).
 inline void done(Map& m, uint32_t k) {
+  if (m.in_slot) {
+    store(m.control->part_done, __atomic_load_n(&m.control->part_done, __ATOMIC_RELAXED) + 1);
+    m.in_slot = false;
+  }
   store(m.control->frame_done, k + 1);
   signal(m.control->app_signal);
 }
@@ -795,36 +899,46 @@ inline void set_state(Map& m, uint32_t state, int32_t code) {
   signal(m.control->guest_signal);
 }
 
-enum class Publish { kOk, kStop, kGone, kTooBig };
+enum class Publish { kOk, kStop, kGone };
 
-// Publishes frame k (the frame record `record` of `size` bytes, k frames published before it).
-// While the ring is full it waits for the app (back-pressure: the guest waits on it only when the
-// ring is full, which paces a guest that runs ahead); kStop when
-// the app asked the guest to end, kGone when a wait timed out and the app has died, kTooBig when
-// the record does not fit a slot. Nothing is published in those cases.
+// Publishes frame k (the frame record `record` of `size` bytes, k frames published before it), in
+// parts when it is larger than a slot ("Parts" above). While the ring is full it waits for the app
+// (back-pressure: the guest waits on it only when the ring is full, which paces a guest that runs
+// ahead); kStop when the app asked the guest to end, kGone when a wait timed out and the app has
+// died. Those end the publish before the next part: a frame cut there is never counted in
+// frame_seq, and the app does not return it.
 inline Publish publish(Map& m, uint32_t k, const void* record, uint32_t size) {
   Control& c = *m.control;
-  if (size > kFrameSlotBytes - kSlotHeaderBytes) return Publish::kTooBig;
-  for (;;) {
-    const uint32_t seen = load(c.app_signal);
-    if (load(c.app_request) == kStop) return Publish::kStop;
-    if (k - load(c.frame_done) < kFrameSlots) break;
-    if (!wait(c.app_signal, seen, c.wait_ms)) {
-      store(c.guest_timeouts, c.guest_timeouts + 1);
-      if (app_gone(m)) return Publish::kGone;
+  const uint8_t* bytes = static_cast<const uint8_t*>(record);
+  const uint32_t parts = size == 0 ? 1 : (size - 1) / kPartBytes + 1;
+  for (uint32_t i = 0; i < parts; ++i) {
+    const uint32_t p = __atomic_load_n(&c.part_seq, __ATOMIC_RELAXED);  // the guest's own word
+    for (;;) {
+      const uint32_t seen = load(c.app_signal);
+      if (load(c.app_request) == kStop) return Publish::kStop;
+      if (p - load(c.part_done) < kFrameSlots) break;
+      if (!wait(c.app_signal, seen, c.wait_ms)) {
+        store(c.guest_timeouts, c.guest_timeouts + 1);
+        if (app_gone(m)) return Publish::kGone;
+      }
     }
+    const uint32_t at = i * kPartBytes, n = i + 1 < parts ? kPartBytes : size - at;
+    uint8_t* s = slot(m, p);
+    SlotHeader* h = reinterpret_cast<SlotHeader*>(s);
+    memcpy(s + kSlotHeaderBytes, bytes + at, n);
+    h->seq = k;
+    h->bytes_used = n;
+    h->part = i;
+    h->parts = parts;
+    h->frame_bytes = size;
+    // The time it becomes readable, after the copy and any wait for a free slot.
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    h->publish_ns = uint64_t(now.tv_sec) * 1000000000ull + uint64_t(now.tv_nsec);
+    if (i + 1 == parts) store(c.frame_seq, k + 1);   // before the last part's count ("Parts")
+    store(c.part_seq, p + 1);  // release: the slot's bytes are visible before the count
+    signal(c.guest_signal);
   }
-  uint8_t* s = slot(m, k);
-  SlotHeader* h = reinterpret_cast<SlotHeader*>(s);
-  memcpy(s + kSlotHeaderBytes, record, size);
-  h->seq = k;
-  h->bytes_used = size;
-  // The time it becomes readable, after the copy and any wait for a free slot.
-  struct timespec now;
-  clock_gettime(CLOCK_MONOTONIC, &now);
-  h->publish_ns = uint64_t(now.tv_sec) * 1000000000ull + uint64_t(now.tv_nsec);
-  store(c.frame_seq, k + 1);  // release: the slot's bytes are visible before the count
-  signal(c.guest_signal);
   return Publish::kOk;
 }
 

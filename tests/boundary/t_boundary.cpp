@@ -10,8 +10,13 @@
 //   state      the guest's end (run_state) wakes an app that waits for a frame, at once;
 //   gone       the app dies while the guest waits: the guest's wait times out and it sees the
 //              app gone (its lock released) — the guest's defined behaviour, then it ends;
-//   refuse     a file of another layout is refused at attach, a frame larger than a slot is
-//              refused by publish.
+//   refuse     a file of another layout is refused at attach;
+//   parts      frames of one part and of several (a slot's size, 4 bytes more, 2.5 slots, more
+//              parts than the ring has slots) cross between two processes byte for byte, the app
+//              slow so the guest waits between parts; the counters end where the parts say;
+//   torn       a slot whose part number is not the next one is refused by name;
+//   cut        the app's stop while the guest waits between two parts ends the publish: the app
+//              gets no frame, and frame_seq does not count it.
 // In "frames" every frame's publish time (published_ns) is the guest's, after the app's start and
 // no later than the app's receive, in order. "waited" checks that a frame's publish time is taken
 // after publish()'s wait for a free slot; "refuse" also refuses a file of layout version 6.
@@ -309,10 +314,154 @@ void refuse() {
   m.control->frame_slot_bytes = kFrameSlotBytes;
   Map ok;
   CHECK(attach(g_path, &ok, &why));
-  static uint8_t big[kFrameSlotBytes];
-  CHECK(publish(ok, 0, big, kFrameSlotBytes - kSlotHeaderBytes + 4) == Publish::kTooBig);
-  CHECK(publish(ok, 0, big, kFrameSlotBytes - kSlotHeaderBytes) == Publish::kOk);
-  CHECK(m.control->frame_seq == 1);
+  static uint8_t big[kPartBytes];   // a slot's most: one part
+  CHECK(publish(ok, 0, big, kPartBytes) == Publish::kOk);
+  CHECK(m.control->frame_seq == 1 && m.control->part_seq == 1);
+  munmap(m.base, kFileBytes);
+  close(m.fd);
+}
+
+// Frame k of `size` bytes for "parts": the record header, then bytes only k and their place make.
+void make_big(uint32_t k, uint32_t size, uint8_t* out) {
+  const uint32_t head[4] = {0x4D415246u, k, size, 0};
+  memcpy(out, head, 16);
+  uint32_t x = k * 0x9E3779B9u + 7;
+  for (uint32_t i = 16; i < size; ++i) {
+    x ^= x << 13, x ^= x >> 17, x ^= x << 5;
+    out[i] = uint8_t(x);
+  }
+}
+
+constexpr uint32_t kBigSizes[] = {16, kPartBytes, kPartBytes + 4, kPartBytes * 2 + kPartBytes / 2,
+                                  40, kPartBytes * 4 + 8, 16};
+constexpr uint32_t kBigFrames = sizeof kBigSizes / sizeof kBigSizes[0];
+
+[[noreturn]] void guest_parts() {
+  Map m;
+  const char* why;
+  if (!attach(g_path, &m, &why)) {
+    printf("FAIL parts guest attach: %s\n", why);
+    _exit(1);
+  }
+  set_state(m, kRunning, 0);
+  uint8_t* frame = static_cast<uint8_t*>(malloc(kPartBytes * 4 + 8));
+  for (uint32_t k = 0; k < kBigFrames; ++k) {
+    make_big(k, kBigSizes[k], frame);
+    if (publish(m, k, frame, kBigSizes[k]) != Publish::kOk) {
+      printf("FAIL parts guest publish %u\n", k);
+      _exit(1);
+    }
+  }
+  set_state(m, kStopped, 4);
+  _exit(0);
+}
+
+void parts() {
+  Map m;
+  const char* why;
+  CHECK(create(g_path, 2000, &m, &why));
+  const pid_t guest = fork();
+  if (guest == 0) guest_parts();
+  uint8_t* want = static_cast<uint8_t*>(malloc(kPartBytes * 4 + 8));
+  uint32_t k = 0, bad_payload = 0, bad_time = 0, all_parts = 0;
+  uint64_t last_pub = 0;
+  bool bad = false;
+  for (;;) {
+    const uint8_t* record;
+    uint32_t size;
+    const Next r = next(m, k, &record, &size, &bad, &why);
+    if (r == Next::kTimeout) continue;  // counted in app_timeouts, checked below
+    if (r == Next::kStopped) {
+      if (bad) request_stop(m);
+      break;
+    }
+    if (k >= kBigFrames) { ++bad_payload; break; }
+    make_big(k, kBigSizes[k], want);
+    if (size != kBigSizes[k] || memcmp(record, want, size) != 0) ++bad_payload;
+    // One part is read in its slot; a frame in parts is the app's own copy.
+    const bool in_ring = record >= m.base && record < m.base + kFileBytes;
+    if (in_ring != (size <= kPartBytes)) ++bad_payload;
+    const uint64_t pub = published_ns(m, k);
+    if (pub < last_pub) ++bad_time;
+    last_pub = pub;
+    all_parts += (size - 1) / kPartBytes + 1;
+    sleep_us(20000);  // the guest fills the ring and waits for this app between parts
+    done(m, k);
+    ++k;
+  }
+  int status = 0;
+  waitpid(guest, &status, 0);
+  const Control& c = *m.control;
+  printf("parts: %u frames read, %u parts, %u bad payloads, %u bad publish times, timeouts "
+         "guest %u app %u\n", k, all_parts, bad_payload, bad_time, c.guest_timeouts, c.app_timeouts);
+  if (bad) printf("FAIL parts: %s\n", why);
+  CHECK(!bad && k == kBigFrames && bad_payload == 0 && bad_time == 0 && all_parts == 14);
+  CHECK(c.part_seq == all_parts && c.part_done == all_parts && c.frame_seq == kBigFrames &&
+        c.frame_done == kBigFrames);
+  CHECK(c.guest_timeouts == 0 && c.app_timeouts == 0);
+  CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0 && c.exit_code == 4);
+  free(want);
+  munmap(m.base, kFileBytes);
+  close(m.fd);
+}
+
+// "torn": a frame of two parts whose second slot names part 0 again is refused by name.
+void torn() {
+  Map m, g;
+  const char* why;
+  CHECK(create(g_path, 2000, &m, &why));
+  CHECK(attach(g_path, &g, &why));
+  uint8_t* frame = static_cast<uint8_t*>(malloc(kPartBytes + 64));
+  make_big(0, kPartBytes + 64, frame);
+  CHECK(publish(g, 0, frame, kPartBytes + 64) == Publish::kOk && m.control->part_seq == 2);
+  reinterpret_cast<SlotHeader*>(slot(m, 1))->part = 0;
+  const uint8_t* record;
+  uint32_t size;
+  bool bad = false;
+  CHECK(next(m, 0, &record, &size, &bad, &why) == Next::kStopped && bad &&
+        strcmp(why, "a slot does not hold the part of the frame its sequence numbers name") == 0);
+  free(frame);
+  munmap(g.base, kFileBytes);
+  close(g.fd);
+  munmap(m.base, kFileBytes);
+  close(m.fd);
+}
+
+// "cut": the guest publishes a frame of five parts; the app reads none, so the guest waits after
+// the third. The app's stop ends that wait: publish returns kStop, the guest ends (exit 5), the
+// app reads the three parts there are and gets kStopped, not a frame and not a fault.
+void cut() {
+  Map m;
+  const char* why;
+  CHECK(create(g_path, 2000, &m, &why));
+  const pid_t guest = fork();
+  if (guest == 0) {
+    Map g;
+    if (!attach(g_path, &g, &why)) _exit(1);
+    set_state(g, kRunning, 0);
+    const uint32_t size = kPartBytes * 4 + 8;
+    uint8_t* frame = static_cast<uint8_t*>(malloc(size));
+    make_big(0, size, frame);
+    const Publish r = publish(g, 0, frame, size);
+    set_state(g, kStopped, 5);
+    _exit(r == Publish::kStop ? 0 : 1);
+  }
+  while (load(m.control->part_seq) < kFrameSlots) sleep_us(1000);
+  sleep_us(50000);
+  request_stop(m);
+  const uint8_t* record;
+  uint32_t size;
+  bool bad = false;
+  Next r;
+  while ((r = next(m, 0, &record, &size, &bad, &why)) == Next::kTimeout) {
+  }
+  int status = 0;
+  waitpid(guest, &status, 0);
+  const Control& c = *m.control;
+  printf("cut: next %d, bad %d, parts published %u read %u, frames %u\n", int(r), int(bad),
+         c.part_seq, c.part_done, c.frame_seq);
+  CHECK(r == Next::kStopped && !bad && c.part_seq == 3 && c.part_done == 3 && c.frame_seq == 0);
+  CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0 && c.exit_code == 5);
   munmap(m.base, kFileBytes);
   close(m.fd);
 }
@@ -332,6 +481,9 @@ int main(int argc, char** argv) {
   state();
   gone();
   refuse();
+  parts();
+  torn();
+  cut();
   unlink(g_path);
   if (g_fail != 0) return 1;
   printf("PASS boundary\n");

@@ -43,6 +43,7 @@ int main(int argc, char** argv) {
   bool bad;
   g_armed = true;
   const boundary::Next r0 = boundary::next(g_app, 0, &record, &size, &bad, &why);
+  if (r0 == boundary::Next::kFrame) boundary::done(g_app, 0);   // as the app does
   const boundary::Next r1 = boundary::next(g_app, 1, &record, &size, &bad, &why);
   printf("order: frame 0 -> %d, frame 1 -> %d (0 frame, 1 stopped), frame_seq %u\n", int(r0),
          int(r1), g_app.control->frame_seq);
