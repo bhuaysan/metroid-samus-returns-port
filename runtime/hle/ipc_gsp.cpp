@@ -320,9 +320,10 @@ void gx_display_transfer(const uint32_t* entry) {
     // should be the same ... and width/2 must also follow alignment constraints" (GPU/External
     // Registers, Tiled to linear).
     // ASSUMPTION: width alignment is checked in pixels, the stricter reading; the page says
-    // "aligned to 16 bytes when doing RGB8 transfers" and "aligned to 8 bytes" otherwise; flips
-    // if the game sends a width that is a multiple of 8 pixels but not 16 in an RGB8 transfer;
-    // the tiled->tiled branch above reads its "64 bytes" the same way.
+    // "aligned to 16 bytes when doing RGB8 transfers" and "aligned to 8 bytes" otherwise for
+    // tiled->linear, and "aligned to 64 bytes when doing RGB8/RGBA8 transfers" for tiled->tiled;
+    // flips if the game sends a tiled->linear RGB8 width that is a multiple of 8 pixels but not
+    // 16, or a tiled->tiled RGBA8 width that is a multiple of 16 pixels but not 64.
     const uint32_t align = in_fmt == 1 || out_fmt == 1 ? 16 : 8;
     const uint32_t scale = flags >> 24 & 3;
     if (scale == 3 || (scale != 0 && (in_w != out_w || in_h != out_h || in_w / 2 % align != 0)) ||

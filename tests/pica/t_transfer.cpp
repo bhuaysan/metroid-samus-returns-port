@@ -148,7 +148,8 @@ int main() {
   for (uint32_t i = (kW / 2) * (kH2 / 2) * 4; i < sizeof out22; ++i) CHECK(out22[i] == 0xCC);
 
   // Refused tiled-to-tiled: no downscale, 2x1, other formats, bit 16, flip, crop, unequal
-  // dimensions, and sizes or widths the page and its alignment rule out.
+  // dimensions, and sizes the page's minima and the alignment reading in
+  // runtime/hle/ipc_gsp.cpp rule out.
   const uint32_t refused22[][5] = {
       {kW, kH2, kW, kH2, 0x0020},     {kW, kH2, kW, kH2, 0x01000020},
       {kW, kH2, kW, kH2, 0x02000000}, {kW, kH2, kW, kH2, 0x02000021},
