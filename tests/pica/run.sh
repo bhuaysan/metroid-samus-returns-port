@@ -111,6 +111,7 @@ nrep=0; brep=""; kinds=""
 for case in "end|0|pica: END after 4 frames" \
             "draw|3|pica: STOP COLOR_OPERATION (0x100) frame 2" \
             "depthmap-mode|3|pica: STOP DEPTHMAP_MODE (0x06D) frame 2" \
+            "wrap4|3|pica: STOP TEXUNIT0_PARAM (0x083) frame 2" \
             "transfer|3|pica: STOP GX DisplayTransfer 64x16 to 64x16 flags 0x00001001 frame 1" \
             "fbinfo|3|pica: STOP FBINFO top format 0x00000122 frame 1" \
             "texcopy|0|pica: END after 4 frames" \
@@ -156,8 +157,8 @@ for kind in $kinds; do
     brep="$brep $kind"; cat "$FIX/rec-$kind.bad" 2>/dev/null || echo "      $kind: no result"
   fi
 done
-if [ "$nrep" -eq 25 ]; then
-  echo "ok:   pica-replay replays 25 synthetic recordings: five ENDs, thirteen named STOPs, seven named FAILs"
+if [ "$nrep" -eq 26 ]; then
+  echo "ok:   pica-replay replays 26 synthetic recordings: five ENDs, fourteen named STOPs, seven named FAILs"
 else
   echo "FAIL: pica-replay replay:$brep"; fail=1
 fi
@@ -480,6 +481,42 @@ else
   echo "FAIL: pica-replay textured-texcopy (exit $rc, compare $cb):"
   cat "$FIX/rec-textured-tc.got" "$FIX/rec-tex-tc-b.txt" | sed 's/^/      /'; fail=1
 fi
+# Clamp to border (wrap 1) on S, clamp to edge on T: a quad whose texture coordinates run
+# -0.5..1.5 over the top screen's buffer with nearest filters and BORDER_COLOR 0x081 non-zero;
+# the top screen at the end of frame 3 equals, at tolerance 0, make-capture.py's own sampler
+# (outside [0, 1) on S is the border colour, T clamps to its edge texel). The same picture on
+# the shader fallback path (PICA_GL_NO_BORDER_CLAMP=1, no GL CLAMP_TO_BORDER); wrap 4 stops at
+# TEXUNIT0_PARAM in the replays block.
+{ ( fail=0  # job border
+rm -rf "$FIX/rec-border"
+genfix "$FIX/rec-border" python3 tests/pica/make-capture.py "$FIX/rec-border" border >"$FIX/rec-border.want"
+set +e
+"$PR" replay "$FIX/rec-border" 3 "$FIX/rec-border/top.png" "$FIX/rec-border/bottom.png" >"$FIX/rec-border.got" 2>&1; rc=$?
+"$PR" compare "$FIX/rec-border/top.png" "$FIX/rec-border/want-top.png" 0 >"$FIX/rec-border-cmp.txt" 2>&1; cb=$?
+set -e
+if [ "$rc" -eq 0 ] && grep -v '^pica-replay: memory ' "$FIX/rec-border.got" | cmp -s "$FIX/rec-border.want" - &&
+   [ "$cb" -eq 0 ] && grep -qx 'pica-replay: SAME max difference 0 (tolerance 0)' "$FIX/rec-border-cmp.txt" &&
+   [ "$(tail -n 1 "$FIX/rec-border.got")" = "pica: END after 4 frames" ]; then
+  echo "ok:   pica-replay draws clamp to border on S and clamp to edge on T like the synthetic golden"
+else
+  echo "FAIL: pica-replay border (exit $rc, compare $cb):"
+  cat "$FIX/rec-border.got" "$FIX/rec-border-cmp.txt" | sed 's/^/      /'; fail=1
+fi
+# The shader fallback when the context has no GL CLAMP_TO_BORDER (the same recording, the same
+# output paths, the same golden at tolerance 0).
+set +e
+PICA_GL_NO_BORDER_CLAMP=1 "$PR" replay "$FIX/rec-border" 3 "$FIX/rec-border/top.png" "$FIX/rec-border/bottom.png" >"$FIX/rec-border-nb.got" 2>&1; nrc=$?
+"$PR" compare "$FIX/rec-border/top.png" "$FIX/rec-border/want-top.png" 0 >"$FIX/rec-border-nb-cmp.txt" 2>&1; ncb=$?
+set -e
+if [ "$nrc" -eq 0 ] && grep -v '^pica-replay: memory ' "$FIX/rec-border-nb.got" | cmp -s "$FIX/rec-border.want" - &&
+   [ "$ncb" -eq 0 ] && grep -qx 'pica-replay: SAME max difference 0 (tolerance 0)' "$FIX/rec-border-nb-cmp.txt" &&
+   [ "$(tail -n 1 "$FIX/rec-border-nb.got")" = "pica: END after 4 frames" ]; then
+  echo "ok:   pica-replay draws clamp to border through the fragment shader when GL has no border clamp"
+else
+  echo "FAIL: pica-replay border fallback (exit $nrc, compare $ncb):"
+  cat "$FIX/rec-border-nb.got" "$FIX/rec-border-nb-cmp.txt" | sed 's/^/      /'; fail=1
+fi
+exit "$fail" ) >"$J/border.out" 2>&1 && echo 0 >"$J/border.rc.tmp" || echo $? >"$J/border.rc.tmp"; mv "$J/border.rc.tmp" "$J/border.rc"; } &
 # The fragment operations: seven overlapping triangles with the depth test and write, four kinds
 # of blend with BLEND_COLOR, the alpha test keeping one triangle and discarding another (whose
 # depth would hide a later one), and the colour write mask; the bottom screen at the end of frame
@@ -700,11 +737,11 @@ rm -rf "$FIX/rec-mask"
 genfix "$FIX/rec-mask" python3 tests/pica/make-capture.py "$FIX/rec-mask" mask >"$FIX/rec-mask.want"
 exit "$fail" ) >"$J/mask.out" 2>&1 && echo 0 >"$J/mask.rc.tmp" || echo $? >"$J/mask.rc.tmp"; mv "$J/mask.rc.tmp" "$J/mask.rc"; } &
 { ( fail=0; pj_need fragment equation mask textured orient  # job changes
-for case in "rec-fragment|7 draws, changed: pass 1 target 1 program 3 texture 1 format 1 uniform 7 state 6; none 0, mergeable 0, same arrays 0; masks 60:3 64:2 20:1 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 7 sampler0 0 sampler1 0 sampler2 0 bias 0 fog-colour 0 fog-lut 0 alpha-ref 2 tag-value 2 tag-map 0 buffer 0 lit 0 light 0 spec 0 lut-d0 0; instances 0 in 0 calls" \
-            "rec-equation|8 draws, changed: pass 1 target 1 program 1 texture 1 format 1 uniform 8 state 7; none 0, mergeable 0, same arrays 0; masks 60:6 20:1 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 8 sampler0 0 sampler1 0 sampler2 0 bias 0 fog-colour 0 fog-lut 0 alpha-ref 0 tag-value 1 tag-map 0 buffer 0 lit 0 light 0 spec 0 lut-d0 0; instances 0 in 0 calls" \
-            "rec-mask|3 draws, changed: pass 1 target 1 program 1 texture 1 format 1 uniform 1 state 3; none 0, mergeable 0, same arrays 0; masks 40:2 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 1 sampler0 0 sampler1 0 sampler2 0 bias 0 fog-colour 0 fog-lut 0 alpha-ref 0 tag-value 1 tag-map 0 buffer 0 lit 0 light 0 spec 0 lut-d0 0; instances 0 in 0 calls" \
-            "rec-textured|13 draws, changed: pass 1 target 1 program 4 texture 13 format 1 uniform 3 state 2; none 0, mergeable 0, same arrays 0; masks 08:8 2C:2 0C:1 48:1 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 0 sampler0 2 sampler1 0 sampler2 1 bias 3 fog-colour 0 fog-lut 0 alpha-ref 0 tag-value 3 tag-map 0 buffer 0 lit 0 light 0 spec 0 lut-d0 0; instances 0 in 0 calls" \
-            "rec-orient|3 draws, changed: pass 1 target 1 program 1 texture 1 format 1 uniform 1 state 1; none 2, mergeable 2, same arrays 2; masks 00:2 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 0 sampler0 1 sampler1 0 sampler2 0 bias 1 fog-colour 0 fog-lut 0 alpha-ref 0 tag-value 1 tag-map 0 buffer 0 lit 0 light 0 spec 0 lut-d0 0; instances 0 in 0 calls"; do
+for case in "rec-fragment|7 draws, changed: pass 1 target 1 program 3 texture 1 format 1 uniform 7 state 6; none 0, mergeable 0, same arrays 0; masks 60:3 64:2 20:1 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 7 sampler0 0 sampler1 0 sampler2 0 bias 0 border 0 border-axes 0 fog-colour 0 fog-lut 0 alpha-ref 2 tag-value 2 tag-map 0 buffer 0 lit 0 light 0 spec 0 lut-d0 0; instances 0 in 0 calls" \
+            "rec-equation|8 draws, changed: pass 1 target 1 program 1 texture 1 format 1 uniform 8 state 7; none 0, mergeable 0, same arrays 0; masks 60:6 20:1 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 8 sampler0 0 sampler1 0 sampler2 0 bias 0 border 0 border-axes 0 fog-colour 0 fog-lut 0 alpha-ref 0 tag-value 1 tag-map 0 buffer 0 lit 0 light 0 spec 0 lut-d0 0; instances 0 in 0 calls" \
+            "rec-mask|3 draws, changed: pass 1 target 1 program 1 texture 1 format 1 uniform 1 state 3; none 0, mergeable 0, same arrays 0; masks 40:2 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 1 sampler0 0 sampler1 0 sampler2 0 bias 0 border 0 border-axes 0 fog-colour 0 fog-lut 0 alpha-ref 0 tag-value 1 tag-map 0 buffer 0 lit 0 light 0 spec 0 lut-d0 0; instances 0 in 0 calls" \
+            "rec-textured|13 draws, changed: pass 1 target 1 program 4 texture 13 format 1 uniform 3 state 2; none 0, mergeable 0, same arrays 0; masks 08:8 2C:2 0C:1 48:1 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 0 sampler0 2 sampler1 0 sampler2 1 bias 3 border 3 border-axes 3 fog-colour 0 fog-lut 0 alpha-ref 0 tag-value 3 tag-map 0 buffer 0 lit 0 light 0 spec 0 lut-d0 0; instances 0 in 0 calls" \
+            "rec-orient|3 draws, changed: pass 1 target 1 program 1 texture 1 format 1 uniform 1 state 1; none 2, mergeable 2, same arrays 2; masks 00:2 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 0 sampler0 1 sampler1 0 sampler2 0 bias 1 border 1 border-axes 1 fog-colour 0 fog-lut 0 alpha-ref 0 tag-value 1 tag-map 0 buffer 0 lit 0 light 0 spec 0 lut-d0 0; instances 0 in 0 calls"; do
   rec=${case%%|*}; want="pica-replay: frames 0-3: draws ${case#*|}"
   # The counts are the separable programs' (a pipeline object, one uniform record per stage
   # program); the default's linked programs keep one record per pair, so a draw after a program
@@ -1069,6 +1106,7 @@ pj_join combiner
 pj_join cull
 pj_join textured
 pj_join textured-tc
+pj_join border
 pj_join fragment
 pj_join w-buffer
 pj_join repeats

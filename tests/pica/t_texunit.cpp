@@ -1,6 +1,8 @@
-// The texture units' registers (runtime/pica/texunit.h) on register values: the decoded setup,
-// the LOD bias as a fixed1.4.8 two's complement number, every stop in its order and on each
-// unit's own registers, the coordinates each unit reads, and the GLSL text of pica_texture<N>().
+// The texture units' registers (runtime/pica/texunit.h) on register values: the decoded setup
+// (the border colour of each unit too), the wraps 0-3 accepted including clamp to border on
+// either axis and wrap 4 still stopping, the LOD bias as a fixed1.4.8 two's complement number,
+// every stop in its order and on each unit's own registers, the coordinates each unit reads, and
+// the GLSL text of pica_texture<N>().
 #include <string.h>
 
 #include "texture.h"
@@ -53,6 +55,9 @@ int main() {
                          pica::texture_bytes(pica::kTexETC1, 32, 64));
     CHECK(t.mag_linear && t.min_linear && t.mip_linear);
     CHECK(t.wrap_s == pica::kWrapRepeat && t.wrap_t == pica::kWrapRepeat);
+    // BORDER_COLOR bits 0-7 R, 8-15 G, 16-23 B, 24-31 A (3dbrew GPUREG_TEXUNITi_BORDER_COLOR).
+    CHECK(t.border_colour[0] == 0.0f && t.border_colour[1] == 0.0f &&
+          t.border_colour[2] == 0.0f && t.border_colour[3] == 1.0f);
     // Nearest filters, mirrored S, clamp-to-edge T, one level, an RGB565 texture in FCRAM.
     put(g, pica::texunit_reg(n, 2), 0x00003000);
     put(g, pica::texunit_reg(n, 3), 0);
@@ -62,6 +67,23 @@ int main() {
     CHECK(!t.mag_linear && !t.min_linear && !t.mip_linear && t.levels == 1 && t.bias == 0.0f);
     CHECK(t.wrap_s == pica::kWrapMirror && t.wrap_t == pica::kWrapEdge && t.addr == 0x2090EC80);
     CHECK(t.bytes == 128 * 256 * 2);
+    // BORDER_COLOR of each unit (0x081, 0x091, 0x099): R in bits 0-7, G 8-15, B 16-23, A 24-31.
+    put(g, pica::texunit_reg(n, 0), 0x80C0E0A0u);
+    CHECK(pica::texunit_config(g, n, &t) == pica::kNumRegs);
+    CHECK(t.border_colour[0] == 0xA0 / 255.0f && t.border_colour[1] == 0xE0 / 255.0f &&
+          t.border_colour[2] == 0xC0 / 255.0f && t.border_colour[3] == 0x80 / 255.0f);
+    // Wrap 1 is clamp to border, on S and T each by its own field; wrap 0 is clamp to edge.
+    const uint32_t border_wraps[4][3] = {
+        {0x00001000, pica::kWrapBorder, pica::kWrapEdge},
+        {0x00000100, pica::kWrapEdge, pica::kWrapBorder},
+        {0x00001100, pica::kWrapBorder, pica::kWrapBorder},
+        {0x00000000, pica::kWrapEdge, pica::kWrapEdge}};
+    for (const auto& w : border_wraps) {
+      put(g, pica::texunit_reg(n, 2), w[0]);
+      CHECK(pica::texunit_config(g, n, &t) == pica::kNumRegs);
+      CHECK(t.border_colour[0] == 0xA0 / 255.0f && t.border_colour[3] == 0x80 / 255.0f);
+      CHECK(t.wrap_s == w[1] && t.wrap_t == w[2]);
+    }
     // Wraps 6 and 7 are repeat, S and T each by its own field: 0x00007700 (S = T = 7), then
     // S 6 with T mirrored, S mirrored with T 7.
     const uint32_t wraps[3][3] = {{0x00007700, pica::kWrapRepeat, pica::kWrapRepeat},
@@ -160,11 +182,10 @@ int main() {
         {0x092, 128u << 16 | 260, 0x092},   // a height not a multiple of 8
         {0x092, 2048u << 16 | 256, 0x092},  // bit 27, beyond the width
         {0x092, 128u << 16 | 0x0900, 0x092},  // bit 11
-        {0x093, 0x01002126, 0x093},  // wrap T clamp to border
-        {0x093, 0x01004226, 0x093},  // wrap S 4: low side repeats, high side clamps to edge; stops
+        {0x093, 0x01004226, 0x093},  // wrap S 4 still stops (low repeat, high edge in the note)
         {0x093, 0x01002526, 0x093},  // wrap T 5: low side repeat, high side border
         {0x093, 0x01005226, 0x093},  // wrap S 5
-        {0x093, 0x01002426, 0x093},  // wrap T 4
+        {0x093, 0x01002426, 0x093},  // wrap T 4 still stops
         {0x093, 0x01102226, 0x093},  // bit 20: shadow on unit 0, unknown on 1
         {0x093, 0x11002226, 0x093},  // bit 28: the type (2D is 0)
         {0x093, 0x01002206, 0x093},  // the ETC1 field 0 for an ETC1 texture
@@ -222,13 +243,25 @@ int main() {
     CHECK(pica::texunit_glsl(c, v, 5, text, sizeof text));
     const char* want =
         "uniform float pica_bias[3];\n"
+        "uniform vec4 pica_border[3];\n"
+        "uniform int pica_border_axes;\n"
         "uniform sampler2D pica_sampler0;\n"
         "vec4 pica_texture0() {\n"
-        "  return texture(pica_sampler0, vec2(pica_o1.z, pica_o1.w), pica_bias[0]);\n"
+        "  vec2 pica_uv = vec2(pica_o1.z, pica_o1.w);\n"
+        "  if ((pica_border_axes & 1) != 0 && (pica_uv.x < 0.0 || pica_uv.x >= 1.0))\n"
+        "    return pica_border[0];\n"
+        "  if ((pica_border_axes & 2) != 0 && (pica_uv.y < 0.0 || pica_uv.y >= 1.0))\n"
+        "    return pica_border[0];\n"
+        "  return texture(pica_sampler0, pica_uv, pica_bias[0]);\n"
         "}\n"
         "uniform sampler2D pica_sampler2;\n"
         "vec4 pica_texture2() {\n"
-        "  return texture(pica_sampler2, vec2(pica_o4.x, pica_o4.y), pica_bias[2]);\n"
+        "  vec2 pica_uv = vec2(pica_o4.x, pica_o4.y);\n"
+        "  if ((pica_border_axes & 16) != 0 && (pica_uv.x < 0.0 || pica_uv.x >= 1.0))\n"
+        "    return pica_border[2];\n"
+        "  if ((pica_border_axes & 32) != 0 && (pica_uv.y < 0.0 || pica_uv.y >= 1.0))\n"
+        "    return pica_border[2];\n"
+        "  return texture(pica_sampler2, pica_uv, pica_bias[2]);\n"
         "}\n";
     if (strcmp(text, want) != 0) printf("%s", text);
     CHECK(strcmp(text, want) == 0);

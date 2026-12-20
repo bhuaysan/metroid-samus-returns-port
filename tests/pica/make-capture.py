@@ -38,6 +38,13 @@ linear heap after applying every MEMORY record in order, then the last line.
              with a MEMORY record and one with a DisplayTransfer and draws both again; also writes
              DIR/want-bottom.png as computed here (texels decoded here, t = 0 the last row in
              memory), compared like triangle's
+  border     the same as end, and frame 2 draws an 8x8 RGBA8 texture over the top screen's
+             240x400 buffer with texture coordinates -0.5 to 1.5 on both axes: clamp to border
+             on S, clamp to edge on T, nearest filters and a non-zero border colour (0x081);
+             frame 3 transfers the top screen to the linear heap. DIR/want-top.png is computed
+             by this file's own sampler (border outside [0, 1) on S, edge texel on T)
+  wrap4      the same as border with S wrap 4: the draw stops at TEXUNIT0_PARAM (0x083) in
+             frame 2
   fragment   the same as triangle, with seven overlapping triangles in constant colours that
              exercise the fragment operations: the depth test and write, blending with the blend
              factors and BLEND_COLOR, the alpha test keeping and discarding a triangle, the colour
@@ -983,6 +990,95 @@ def tex_frames(kind):
     return f2, f3
 
 
+# The 'border' recording: one 8x8 RGBA8 texture at BORDER_TEX drawn over the top screen's
+# 240x400 buffer with texture coordinates -0.5..1.5 on both axes, S clamp to border (wrap 1),
+# T clamp to edge (wrap 0), nearest filters and the non-zero border colour BORDER_COLOR in
+# GPUREG_TEXUNIT0_BORDER_COLOR (0x081, bytes R, G, B, A). 'wrap4' is the same with S wrap 4,
+# which stops at TEXUNIT0_PARAM.
+BORDER_TEX = VRAM + 0x300000
+BORDER_W = 8
+BORDER_COLOR = (0xE0, 0x40, 0x20, 0xFF)
+
+
+def border_pixel(x, y):
+    """Texel (x, y) of 'border': each channel made up here and distinct from BORDER_COLOR."""
+    return (16 * x + 8, 16 * y + 4, 16 * (x ^ y) + 2, 0xFF)
+
+
+def border_texture():
+    return tiled_rgba8(BORDER_W, BORDER_W, border_pixel)
+
+
+def border_vertices():
+    """Four vertices of the top screen's full 240x400 quad: position x4 (v0) and texture
+    coordinate x4 (u, v, u, v) in v1, texture coordinates -0.5 at 0 to 1.5 at 240 or 400."""
+    verts = b''
+    for cx, cy, u, v in ((0, 0, -0.5, -0.5), (240, 0, 1.5, -0.5),
+                         (0, 400, -0.5, 1.5), (240, 400, 1.5, 1.5)):
+        verts += struct.pack('<8f', cx / 120 - 1, cy / 200 - 1, -0.5, 1, u, v, u, v)
+    return verts
+
+
+def border_frames(kind):
+    """Frames 2 and 3 of 'border' and 'wrap4'."""
+    L, V = LINEAR, VRAM
+    fb = words(*[0xFB000000 | i for i in range(32)])
+    setup = []
+    for reg, value in TEX_BASE:
+        if reg in (0x11E, 0x06E):  # top screen: 240x400
+            value = 1 << 24 | 399 << 12 | 240
+        elif reg == 0x11D:
+            value = physical(TOP_IN) >> 3
+        elif reg == 0x041:
+            value = f24(120)
+        elif reg == 0x043:
+            value = f24(200)
+        setup.append((reg, value))
+    wrap_s = 4 if kind == 'wrap4' else 1
+    border_value = (BORDER_COLOR[0] | BORDER_COLOR[1] << 8 | BORDER_COLOR[2] << 16 |
+                    BORDER_COLOR[3] << 24)
+    setup += [(0x080, 0x00011001), (0x081, border_value),
+              (0x082, BORDER_W << 16 | BORDER_W), (0x083, wrap_s << 12),
+              (0x084, 0), (0x085, physical(BORDER_TEX) >> 3), (0x08E, 0),
+              (0x0C0, 0x00030003), (0x0C1, 0), (0x0C2, 0),
+              (0x227, 0x88000500), (0x25F, 1), (0x22F, 1), (0x231, 1), (0x111, 1)]
+    lst = words(*[w for reg, value in setup for w in (value, 0x000F0000 | reg)], *FIN)
+    idx = struct.pack('<6H', 0, 1, 2, 1, 3, 2)
+    info = words(0x100, 0, TOP_OUT, TOP_OUT, 0x2D0, 0x121, 0, 0, *[0] * 8,
+                 0x100, 0, BOTTOM_OUT, 0, 0x2D0, 0x101, 0, 0, *[0] * 8)
+    f2 = [ranged(MEMORY, TOP_IN, tiled(240, 400, lambda x, y: (0x10, 0x20, 0x30))),
+          ranged(MEMORY, BOTTOM_IN, tiled(240, 320, lambda x, y: (0x10, 0x20, 0x30))),
+          ranged(MEMORY, BORDER_TEX, border_texture()),
+          ranged(MEMORY, V + 0x4000, border_vertices()),
+          ranged(MEMORY, L + 0x500, idx),
+          gx(0x01000105, L + 0x600, len(lst)), ranged(MEMORY, L + 0x600, lst),
+          gx(0x01000101, L + 0x600, len(lst)), ranged(LIST, L + 0x600, lst),
+          (FBINFO, fb)]
+    f3 = [gx(0x01000103, TOP_IN, TOP_OUT, 400 << 16 | 240, 400 << 16 | 240, 0x1000),
+          (FBINFO, info),
+          gx(0x01000103, BOTTOM_IN, BOTTOM_OUT, 320 << 16 | 240, 320 << 16 | 240, 0x1000),
+          (FBINFO, info), (FBINFO, info)]
+    return f2, f3
+
+
+def border_rasterize(vram):
+    """The quad of 'border' into the top buffer, apart from runtime/pica: nearest sampling at
+    each pixel centre, S wrap 1 (border outside [0, 1)), T wrap 0 (clamp to edge), memory row
+    399 - y; the texture's GL t = 0 is memory row 15."""
+    top = TOP_IN - VRAM
+    for y in range(400):
+        for x in range(240):
+            u = -0.5 + (x + 0.5) * 2.0 / 240
+            v = -0.5 + (y + 0.5) * 2.0 / 400
+            if u < 0.0 or u >= 1.0:
+                c = BORDER_COLOR
+            else:
+                vc = min(max(v, 0.0), 0.999999)
+                c = border_pixel(int(u * BORDER_W), BORDER_W - 1 - int(vc * BORDER_W))
+            o = top + 4 * tiled_index(x, 399 - y, 240)
+            vram[o:o + 4] = bytes((c[3], c[2], c[1], c[0]))
+
+
 # The draws of 'fragment', into the same buffers as 'triangle' with the depth buffer read and
 # written (D24S8 at 0x18200000, all zero: depth 0) and the depth map off (depth = -z / w).
 # Stage 0 replaces with its constant, stages 1-5 pass it on. Each draw: its three
@@ -1421,6 +1517,8 @@ def frames(kind):
         f2, f3 = orient_frames()
     if kind == 'combiner':
         f2, f3 = combiner_frames()
+    if kind in ('border', 'wrap4'):
+        f2, f3 = border_frames(kind)
     return [f0, f1, f2, f3]
 
 
@@ -1619,11 +1717,15 @@ def expected(fr, kind, directory):
                 orient_rasterize(vram)
             elif t == LIST and kind == 'combiner' and k == 2:
                 combiner_rasterize(vram)
+            elif t == LIST and kind == 'border' and k == 2:
+                border_rasterize(vram)
+            elif t == LIST and kind == 'wrap4' and k == 2:
+                last = 'pica: STOP TEXUNIT0_PARAM (0x083) frame 2'
             if last.startswith('pica: STOP'):
                 break
         if last.startswith('pica: STOP'):
             break
-        if (kind, k) in (('screens', 1), ('crop-height', 1), ('fbload', 1), ('screens-ab', 1), ('triangle', 3), ('cull', 3), ('textured', 3), ('textured-texcopy', 3), ('fragment', 3), ('combiner', 3), ('w-buffer', 3), ('fog', 3), ('w-buffer-fog', 3), ('orient', 3)):
+        if (kind, k) in (('screens', 1), ('crop-height', 1), ('fbload', 1), ('screens-ab', 1), ('triangle', 3), ('cull', 3), ('textured', 3), ('textured-texcopy', 3), ('border', 3), ('fragment', 3), ('combiner', 3), ('w-buffer', 3), ('fog', 3), ('w-buffer-fog', 3), ('orient', 3)):
             if kind == 'screens-ab':
                 screen_mem = vram
                 at_list = (('top', TOP_AB_LEFT, 400), ('bottom', BOTTOM_AB, 320))
@@ -1639,7 +1741,7 @@ def expected(fr, kind, directory):
                 shots += 'pica-replay: wrote %s %dx240\n' % (os.path.join(directory, name + '.png'), rows)
     # texcopy-alpha: its draws reach memory at the end, in GL's pixels (and without the first
     # triangle's alpha): the memory line is not computed.
-    if kind in ('triangle', 'cull', 'textured', 'textured-texcopy', 'fragment', 'combiner',
+    if kind in ('triangle', 'cull', 'textured', 'textured-texcopy', 'border', 'fragment', 'combiner',
                 'w-buffer', 'fog', 'w-buffer-fog', 'texcopy-alpha'):
         return shots + last + '\n'
     return shots + 'pica-replay: memory VRAM crc32 %08X linear heap crc32 %08X\n%s\n' % (
@@ -1647,7 +1749,7 @@ def expected(fr, kind, directory):
 
 
 def main(argv):
-    kinds = ('end', 'draw', 'triangle', 'cull', 'textured', 'fragment', 'combiner', 'w-buffer', 'depthmap-mode',
+    kinds = ('end', 'draw', 'triangle', 'cull', 'textured', 'border', 'wrap4', 'fragment', 'combiner', 'w-buffer', 'depthmap-mode',
              'mask', 'equation', 'repeats', 'fog', 'w-buffer-fog', 'orient', 'transfer', 'rgba4',
              'rgba8x2', 'screens',
              'crop-height', 'fbinfo', 'fbload', 'screens-ab', 'fbinfo-dma3-linear', 'fbinfo-ab-bottom',

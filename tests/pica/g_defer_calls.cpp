@@ -130,6 +130,7 @@ void reset() {
   glActiveTexture(GL_TEXTURE0);
   glSamplerParameteri(sampler, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_LINEAR);
   glSamplerParameterf(sampler, GL_TEXTURE_MIN_LOD, -1000);
+  glSamplerParameterfv(sampler, GL_TEXTURE_BORDER_COLOR, zero);
   glBindBuffer(GL_ARRAY_BUFFER, 0);
   glBindBufferBase(GL_UNIFORM_BUFFER, 2, 0);
   glBindBuffer(GL_UNIFORM_BUFFER, 0);
@@ -182,6 +183,7 @@ State snap() {
   glActiveTexture(GLenum(active));
   glGetSamplerParameteriv(sampler, GL_TEXTURE_MIN_FILTER, i++);
   glGetSamplerParameterfv(sampler, GL_TEXTURE_MIN_LOD, f++);
+  glGetSamplerParameterfv(sampler, GL_TEXTURE_BORDER_COLOR, f), f += 4;
   glGetIntegeri_v(GL_UNIFORM_BUFFER_BINDING, 2, i++);
   GLint64 range[2] = {};
   glGetInteger64i_v(GL_UNIFORM_BUFFER_START, 2, &range[0]);
@@ -232,6 +234,7 @@ const float kThree[3] = {0.5f, 1.5f, 2.5f};
 const GLint kSeven = 7;
 const float kTwo[2] = {3.5f, 4.5f};
 const float kOne = 9.25f;
+const float kBorder[4] = {0.25f, 0.5f, 0.75f, 1.0f};
 
 const Case kCases[] = {
     {"enable", [](calls::Log& l) { l.enable(GL_CULL_FACE); }, false},
@@ -271,6 +274,9 @@ const Case kCases[] = {
     {"sampler_parameteri", [](calls::Log& l) { l.sampler_parameteri(sampler, GL_TEXTURE_MIN_FILTER, GL_LINEAR); },
      false},
     {"sampler_parameterf", [](calls::Log& l) { l.sampler_parameterf(sampler, GL_TEXTURE_MIN_LOD, 2.5f); },
+     false},
+    {"sampler_parameterfv",
+     [](calls::Log& l) { l.sampler_parameterfv(sampler, GL_TEXTURE_BORDER_COLOR, kBorder); },
      false},
     {"bind_buffer", [](calls::Log& l) { l.bind_buffer(GL_ARRAY_BUFFER, buffer[0]); }, false},
     {"bind_buffer_range",

@@ -1,9 +1,10 @@
 // The replay's textures through pipeline::Pipeline (runtime/pica/replay/pipeline.h) in a
 // headless GLES 3.2 context, on an 8x8 RGBA8 texture we wrote: a textured draw samples the rows
 // uploaded so that GL's t = 0 is the last row in memory, the texture units' GLSL is made again
-// when its inputs change, wrap values 6 and 7 repeat each axis, a memory write through the
-// pipeline drops the decoded texture, and each stop of a texture read and of the blend is named
-// in the register's order.
+// when its inputs change, wrap values 6 and 7 repeat each axis, clamp to border samples the
+// border colour on S and a border colour change between draws changes it, a memory write through
+// the pipeline drops the decoded texture, and each stop of a texture read and of the blend is
+// named in the register's order.
 #include <GLES3/gl32.h>
 
 #include <unistd.h>
@@ -145,6 +146,55 @@ int main() {
         if (wrong != 0) printf("PARAM 0x%08X: %u pixels wrong\n", param, wrong);
         CHECK(wrong == 0);
       }
+      memcpy(mem(0x18010200), quad, sizeof quad);
+    }
+    // Clamp to border on S (wrap 1, 0x00001000) and clamp to edge on T: the same wide quad's
+    // left half has u < 0, which returns the border colour; the right half is inside [0, 1) and
+    // samples the texture. The colour is BORDER_COLOR (0x081, bits 0-7 R, 8-15 G, 16-23 B,
+    // 24-31 A); changing it between draws updates the pixels and counts as sampler state.
+    {
+      const float wide[4][8] = {{-1, -1, -0.5f, 1, -1, -1, 0, 1}, {1, -1, -0.5f, 1, 1, -1, 0, 1},
+                                {1, 1, -0.5f, 1, 1, 1, 0, 1}, {-1, 1, -0.5f, 1, -1, 1, 0, 1}};
+      memcpy(mem(0x18010200), wide, sizeof wide);
+      pica::Gpu h;
+      draw(h, p);
+      CHECK(h.status().stop == pica::Stop::kNone);
+      put(h, 0x083, 0x00001000);
+      put(h, 0x081, 0x802040E0);  // R E0, G 40, B 20, A 80
+      put(h, 0x25F, 1);
+      put(h, 0x22F, 1);
+      CHECK(h.status().stop == pica::Stop::kNone);
+      glReadPixels(0, 0, 16, 16, GL_RGBA, GL_UNSIGNED_BYTE, px);
+      uint8_t right[4] = {};
+      uint32_t wrong = 0;
+      for (uint32_t y = 0; y < 16; ++y)
+        for (uint32_t x = 0; x < 16; ++x) {
+          const uint8_t* q = px + 4 * (16 * y + x);
+          if (x < 8) {
+            wrong += q[0] != 0xE0 || q[1] != 0x40 || q[2] != 0x20 || q[3] != 0x80;
+          } else if (y == 8 && x == 8) {
+            memcpy(right, q, 4);
+          }
+        }
+      CHECK(wrong == 0);
+      const uint32_t made = p.programs().size();
+      const uint32_t before = p.textures().sampler_calls();
+      put(h, 0x081, 0x40C08020);  // R 20, G 80, B C0, A 40
+      put(h, 0x25F, 1);
+      put(h, 0x22F, 1);
+      CHECK(h.status().stop == pica::Stop::kNone && p.programs().size() == made);
+      CHECK(p.textures().sampler_calls() == before + 1);
+      glReadPixels(0, 0, 16, 16, GL_RGBA, GL_UNSIGNED_BYTE, px);
+      wrong = 0;
+      for (uint32_t y = 0; y < 16; ++y)
+        for (uint32_t x = 0; x < 16; ++x) {
+          const uint8_t* q = px + 4 * (16 * y + x);
+          if (x < 8)
+            wrong += q[0] != 0x20 || q[1] != 0x80 || q[2] != 0xC0 || q[3] != 0x40;
+          else if (y == 8 && x == 8)
+            wrong += memcmp(q, right, 4) != 0;
+        }
+      CHECK(wrong == 0);
       memcpy(mem(0x18010200), quad, sizeof quad);
     }
     // A MEMORY-like write through the pipeline drops it; the next draw decodes again.
