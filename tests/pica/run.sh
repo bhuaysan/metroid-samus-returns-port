@@ -403,10 +403,12 @@ exit "$fail" ) >"$J/triangle.out" 2>&1 && echo 0 >"$J/triangle.rc.tmp" || echo $
 { ( fail=0  # job combiner
 # Stage 0 Previous (source 15) reads source value 3, texture 0 (runtime/pica/combiner.cpp,
 # 3dbrew "Using Previous (15) as a source in the first TEV stage returns the value of source
-# 3", measured in Azahar): three 16x16 quads, alpha Replace of Previous with unit 0 on (texture
-# 0's alpha), both halves Previous with unit 0 off ((0, 0, 0, 0)) and RGB Modulate of Previous
-# and the constant; the bottom screen at the end of frame 3 equals, at tolerance 0, the golden
-# tests/pica/make-capture.py's own combiner computes (itself hand-checked by combiner_self_check).
+# 3"): three 16x16 quads, alpha Replace of Previous with unit 0 on (texture 0's alpha;
+# measured in Azahar), both halves Previous with unit 0 off ((0, 0, 0, 0) like source 3 by the
+# disabled-texture assumption in runtime/pica/combiner.h, not measured) and RGB Modulate of
+# Previous and the constant; the bottom screen at the end of frame 3 equals, at tolerance 0,
+# the golden tests/pica/make-capture.py's own combiner computes (itself hand-checked by
+# combiner_self_check).
 rm -rf "$FIX/rec-combiner"
 genfix "$FIX/rec-combiner" python3 tests/pica/make-capture.py "$FIX/rec-combiner" combiner >"$FIX/rec-combiner.want"
 set +e

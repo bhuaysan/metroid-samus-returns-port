@@ -184,9 +184,9 @@ void lit_reads(const Gpu& g, bool reads[2]) {
 // with that half's operand: 3dbrew's "Using Previous (15) as a source in the first TEV stage
 // returns the value of source 3" is read as source value 3, and measured in Azahar (unchanged,
 // Old 3DS mode, GDB stub): stage 0 alpha Replace of Previous with texture unit 0 on equals
-// texture 0's alpha, and with unit 0 off reads (0, 0, 0, 0) like source 3. ASSUMPTION: the RGB
-// half follows the same rule as the alpha half measured here; flips if a 3DS frame with Previous
-// in stage 0's RGB differs from Azahar's.
+// texture 0's alpha. With unit 0 off it reads (0, 0, 0, 0) like source 3, by the disabled-unit
+// assumption above, not measured. ASSUMPTION: the RGB half follows the same rule as the alpha
+// half measured here; flips if a 3DS frame with Previous in stage 0's RGB differs from Azahar's.
 uint32_t combiner_config(const Gpu& g, Combiner* c) {
   memset(c, 0, sizeof *c);
   // Lighting off is LIGHTING_ENABLE1 (0x1C6) = 1, whatever 0x08F holds; then sources 1 and 2

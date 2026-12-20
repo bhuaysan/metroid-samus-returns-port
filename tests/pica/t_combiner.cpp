@@ -124,9 +124,10 @@ int main() {
   // Source 15 (Previous) in stage 0 reads source value 3 (texture 0), in both halves and with
   // that half's operand (3dbrew: "Using Previous (15) as a source in the first TEV stage returns
   // the value of source 3", read as source value 3; measured in Azahar: stage 0 alpha Replace
-  // of Previous with texture 0 on equals texture 0's alpha, and with unit 0 off is (0, 0, 0,
-  // 0)). ASSUMPTION: the RGB half follows the same rule as the alpha half measured here; flips
-  // if a 3DS frame with Previous in stage 0's RGB differs from Azahar's.
+  // of Previous with texture 0 on equals texture 0's alpha; with unit 0 off it reads (0, 0, 0,
+  // 0) like source 3 by the disabled-texture assumption in runtime/pica/combiner.h, not
+  // measured). ASSUMPTION: the RGB half follows the same rule as the alpha half measured here;
+  // flips if a 3DS frame with Previous in stage 0's RGB differs from Azahar's.
   {
     // Alpha Replace of Previous, RGB Replace of the constant 0xFF8040E0 (R E0, G 40, B 80, A
     // FF), source 15 first, then source 14: the texture's alpha.
