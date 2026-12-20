@@ -420,6 +420,8 @@ mkdir -p "$T/fs_missing" && cp "$SRC" "$T/fs_missing/guest.bin" && mkdir -p "$T/
 judge fs_missing "an open save file not among its save files" "an open save file (FSFILE) is not in the state's savedata/"
 mkdir -p "$T/fs_badname" && cp -R "$T/fs/." "$T/fs_badname/" && : >"$T/fs_badname/savedata/a b"
 judge fs_badname "a save file named 'a b'" "the state's savedata/ holds something OpenFile could not have made"
+mkdir -p "$T/fs_nested_dir" && cp -R "$T/fs/." "$T/fs_nested_dir/" && mkdir -p "$T/fs_nested_dir/savedata/sav/deeper"
+judge fs_nested_dir "a directory inside a save directory" "the state's savedata/ holds something OpenFile could not have made"
 # A --save-dir that already holds a save file: the load would mix the two; nothing is copied.
 mkdir -p "$T/fs_full.sd/savedata" && echo keep >"$T/fs_full.sd/savedata/other.bin" && cp -R "$T/fs/." "$T/fs_full/"
 judge fs_full "a --save-dir holding a save file" "--save-dir's savedata/ holds files"

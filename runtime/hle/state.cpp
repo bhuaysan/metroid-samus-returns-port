@@ -386,14 +386,29 @@ bool write_files(const char* dir, uint32_t frame, uint64_t* stored, char* why, s
   return true;
 }
 
-// Every entry of a directory that holds only files (a state's savedata/), then the directory.
+// Every entry of a directory that holds files and one directory level (a state's savedata/),
+// then the directory.
 void remove_files(const char* dir) {
   if (DIR* d = opendir(dir)) {
     while (const dirent* e = readdir(d)) {
       if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
       char path[4500];
       snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
-      unlink(path);
+      struct stat st;
+      if (lstat(path, &st) == 0 && S_ISDIR(st.st_mode)) {
+        if (DIR* sub = opendir(path)) {
+          while (const dirent* se = readdir(sub)) {
+            if (strcmp(se->d_name, ".") == 0 || strcmp(se->d_name, "..") == 0) continue;
+            char file[4600];
+            snprintf(file, sizeof file, "%s/%s", path, se->d_name);
+            unlink(file);
+          }
+          closedir(sub);
+        }
+        rmdir(path);
+      } else {
+        unlink(path);
+      }
     }
     closedir(d);
   }
@@ -529,10 +544,10 @@ bool copy_file(const char* from, const char* to) {
   return ok;
 }
 
-// The save files of the archive (one host file per guest file in <save-dir>/savedata/), copied
-// into <dir>/savedata/ when the archive's directory exists (OpenArchive made it). Only regular
-// files with names OpenFile admits are there in a run of the game; anything else is the host's
-// and refuses the save by name.
+// The save files and one directory level of the archive (in <save-dir>/savedata/), copied into
+// <dir>/savedata/ when the archive's directory exists (OpenArchive made it). Only regular files
+// and directories with names OpenFile admits, with regular files inside those directories, are
+// there in a run of the game; anything else is the host's and refuses the save by name.
 bool copy_save_out(const char* dir, char* why, size_t size) {
   const char* from = fs_savedata_dir();
   DIR* d = opendir(from);
@@ -561,12 +576,57 @@ bool copy_save_out(const char* dir, char* why, size_t size) {
     snprintf(a, sizeof a, "%s/%s", from, e->d_name);
     snprintf(b, sizeof b, "%s/%s", to, e->d_name);
     struct stat st;
-    if (strlen(e->d_name) > 254 || !fs_save_name_ok(name) || lstat(a, &st) != 0 || !S_ISREG(st.st_mode)) {
+    if (!fs_save_name_ok(name) || lstat(a, &st) != 0 ||
+        (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode))) {
       snprintf(why, size, "fs:USER: %s is not a save file OpenFile could have made", a);
       ok = false;
-    } else if (!copy_file(a, b)) {
-      snprintf(why, size, "cannot copy %s to %s: %s", a, b, strerror(errno));
-      ok = false;
+    } else if (S_ISREG(st.st_mode)) {
+      if (!copy_file(a, b)) {
+        snprintf(why, size, "cannot copy %s to %s: %s", a, b, strerror(errno));
+        ok = false;
+      }
+    } else {
+      if (mkdir(b, 0755) != 0) {
+        snprintf(why, size, "cannot make %s: %s", b, strerror(errno));
+        ok = false;
+        continue;
+      }
+      DIR* sub = opendir(a);
+      if (sub == nullptr) {
+        snprintf(why, size, "fs:USER: cannot read %s: %s", a, strerror(errno));
+        ok = false;
+        continue;
+      }
+      bool sub_ok = true;
+      while (sub_ok) {
+        errno = 0;
+        const dirent* se = readdir(sub);
+        if (se == nullptr) {
+          if (errno != 0) {
+            snprintf(why, size, "fs:USER: cannot read %s: %s", a, strerror(errno));
+            sub_ok = false;
+          }
+          break;
+        }
+        if (strcmp(se->d_name, ".") == 0 || strcmp(se->d_name, "..") == 0) continue;
+        char subname[260], fa[4700], fb[4700];
+        const int sn = snprintf(subname, sizeof subname, "/%s/%s", e->d_name, se->d_name);
+        const int an = snprintf(fa, sizeof fa, "%s/%s", a, se->d_name);
+        const int bn = snprintf(fb, sizeof fb, "%s/%s", b, se->d_name);
+        struct stat fst;
+        if (sn < 0 || size_t(sn) >= sizeof subname || an < 0 || size_t(an) >= sizeof fa ||
+            bn < 0 || size_t(bn) >= sizeof fb || !fs_save_name_ok(subname) ||
+            lstat(fa, &fst) != 0 || !S_ISREG(fst.st_mode)) {
+          snprintf(why, size, "fs:USER: %s is not a save file OpenFile could have made",
+                   an >= 0 && size_t(an) < sizeof fa ? fa : a);
+          sub_ok = false;
+        } else if (!copy_file(fa, fb)) {
+          snprintf(why, size, "cannot copy %s to %s: %s", fa, fb, strerror(errno));
+          sub_ok = false;
+        }
+      }
+      closedir(sub);
+      if (!sub_ok) ok = false;
     }
   }
   closedir(d);
@@ -922,9 +982,10 @@ const char* check_records() {
 // saves: nothing in it is emptied, overwritten or copied over.
 bool g_live_saves = false;
 
-// A load's save files: <state>/savedata/ holds only files OpenFile could have made, every open
-// save file (FSFILE) among them; this run's <save-dir>/savedata/ is missing or empty, so that the
-// game finds exactly the files it had (a load never mixes them with others, nor overwrites one).
+// A load's save files: <state>/savedata/ holds only files and one directory level OpenFile could
+// have made, every open save file (FSFILE) among them; this run's <save-dir>/savedata/ is missing
+// or empty, so that the game finds exactly the files it had (a load never mixes them with
+// others, nor overwrites one).
 // Live (--state-saves live): --save-dir's files stay; every open save file is reopened there by
 // name (fs_state_load), so one opened for reading must be there, and none may be anything but a
 // regular file.
@@ -942,7 +1003,35 @@ const char* save_in_check(const char* dir) {
     snprintf(name, sizeof name, "/%s", e->d_name);
     snprintf(a, sizeof a, "%s/%s", from, e->d_name);
     struct stat st;
-    ok = ok && strlen(e->d_name) <= 254 && fs_save_name_ok(name) && lstat(a, &st) == 0 && S_ISREG(st.st_mode);
+    if (!fs_save_name_ok(name) || lstat(a, &st) != 0) {
+      ok = false;
+      continue;
+    }
+    if (S_ISREG(st.st_mode)) continue;
+    if (!S_ISDIR(st.st_mode)) {
+      ok = false;
+      continue;
+    }
+    DIR* sub = opendir(a);
+    if (sub == nullptr) {
+      ok = false;
+      continue;
+    }
+    while (true) {
+      const dirent* se = readdir(sub);
+      if (se == nullptr) break;
+      if (strcmp(se->d_name, ".") == 0 || strcmp(se->d_name, "..") == 0) continue;
+      char subname[260], fa[4700];
+      const int sn = snprintf(subname, sizeof subname, "/%s/%s", e->d_name, se->d_name);
+      const int an = snprintf(fa, sizeof fa, "%s/%s", a, se->d_name);
+      struct stat fst;
+      if (sn < 0 || size_t(sn) >= sizeof subname || an < 0 || size_t(an) >= sizeof fa ||
+          !fs_save_name_ok(subname) || lstat(fa, &fst) != 0 || !S_ISREG(fst.st_mode)) {
+        ok = false;
+        break;
+      }
+    }
+    closedir(sub);
   }
   if (d != nullptr) closedir(d);
   if (!ok) return "the state's savedata/ holds something OpenFile could not have made";
@@ -1004,7 +1093,35 @@ const char* save_in_copy(const char* dir) {
     char a[4600], b[4600];
     snprintf(a, sizeof a, "%s/%s", from, e->d_name);
     snprintf(b, sizeof b, "%s/%s", to, e->d_name);
-    if (!copy_file(a, b)) bad = fail("cannot copy a save file into --save-dir (%u)", uint32_t(errno));
+    struct stat st;
+    if (lstat(a, &st) != 0) {
+      bad = fail("cannot copy a save file into --save-dir (%u)", uint32_t(errno));
+    } else if (S_ISREG(st.st_mode)) {
+      if (!copy_file(a, b)) bad = fail("cannot copy a save file into --save-dir (%u)", uint32_t(errno));
+    } else if (S_ISDIR(st.st_mode)) {
+      if (mkdir(b, 0755) != 0) {
+        bad = fail("cannot copy a save file into --save-dir (%u)", uint32_t(errno));
+      } else {
+        DIR* sub = opendir(a);
+        if (sub == nullptr) {
+          bad = fail("cannot copy a save file into --save-dir (%u)", uint32_t(errno));
+        } else {
+          while (bad == nullptr) {
+            const dirent* se = readdir(sub);
+            if (se == nullptr) break;
+            if (strcmp(se->d_name, ".") == 0 || strcmp(se->d_name, "..") == 0) continue;
+            char fa[4700], fb[4700];
+            snprintf(fa, sizeof fa, "%s/%s", a, se->d_name);
+            snprintf(fb, sizeof fb, "%s/%s", b, se->d_name);
+            if (!copy_file(fa, fb))
+              bad = fail("cannot copy a save file into --save-dir (%u)", uint32_t(errno));
+          }
+          closedir(sub);
+        }
+      }
+    } else {
+      bad = "the state's savedata/ holds something OpenFile could not have made";
+    }
   }
   closedir(d);
   return bad;
