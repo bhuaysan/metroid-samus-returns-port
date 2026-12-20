@@ -258,8 +258,9 @@ int main(int argc, char** argv) {
     session_close(s);
   }
   // A draw the pipeline refuses by one of its own cases (Pipeline::refuse: lighting on with
-  // lookup table D1 enabled, g_lighting_draw) is left out with the hard stop's line; that case
-  // is forgotten, so a trigger right after it stops under its own name.
+  // lookup table D1 enabled while source 2 is read and specular1 is not 0, g_lighting_draw) is
+  // left out with the hard stop's line; that case is forgotten, so a trigger right after it
+  // stops under its own name.
   for (int player = 0; player < 2; ++player) {
     Session* s = session_open();
     if (player) session_leave_out_draws(s);
@@ -270,7 +271,7 @@ int main(int argc, char** argv) {
     l.w = draw_setup();
     const uint32_t lit[][2] = {
         {0x080, 0x00011001}, {0x064, 1}, {0x082, 8u << 16 | 8}, {0x083, 0}, {0x084, 0},
-        {0x08E, 0}, {0x085, 0x18040000 >> 3}, {0x0C0, 0x0EE30E31}, {0x0C2, 1}, {0x08F, 1},
+        {0x08E, 0}, {0x085, 0x18040000 >> 3}, {0x0C0, 0x0EE30E32}, {0x0C2, 1}, {0x08F, 1},
         {0x1C6, 0}, {0x1C0, 0}, {0x1C2, 1}, {0x1D9, 0x10}, {0x1C3, 0x80000400},
         {0x1C4, 0xFF7DFFFF}, {0x1D4, 1}};
     for (const auto& w : lit) l.put(w[0], w[1]);
@@ -279,6 +280,7 @@ int main(int argc, char** argv) {
     for (uint32_t id = 0; id < 2; ++id) {
       const uint32_t at = 0x140 + 0x10 * id;  // lighting.h light_reg
       l.put(at, 0x0FF3FCFF);
+      l.put(at + 1, 0x01004010);
       l.put(at + 3, 0x05A2208D);
       l.put(at + 9, 1);
       l.put(at + 5, 0x3C00);
