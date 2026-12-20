@@ -331,7 +331,7 @@ Cache::~Cache() {
 
 uint32_t Cache::get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t vs,
                     const char* textures, Program* program, uint8_t alpha_func,
-                    uint8_t count, vshader::Cache* vs_cache, bool linked) {
+                    uint8_t count, vshader::Cache* vs_cache, bool linked, bool w_buffer) {
   *program = {};
   // The key: 64-bit FNV-1a over the vertex shader, the stages, the sources read, the colour's
   // outputs when a stage reads it, the buffer inputs when a stage reads the buffer, the alpha
@@ -382,6 +382,7 @@ uint32_t Cache::get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t 
   }
   add(&text_hash, 8);
   if (linked) add(&linked, 1);  // only with the `linked` flag: every other key stays as it was
+  if (w_buffer) add(&w_buffer, 1);  // only in W-buffer mode: every Z-buffer key stays as it was
   for (uint32_t i = 0; i < n_; ++i) {
     if (entries_[i].key != key) continue;
     // With `linked`, an entry without a linked program is a pending pair's (no other is made).
@@ -393,7 +394,8 @@ uint32_t Cache::get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t 
   profile::Scope build(profile::kShader);
   if (vs_cache == nullptr) return 0x111;
   char* source;
-  const uint32_t stop = pica::combiner_glsl(c, v, textures, &source, alpha_func, count);
+  const uint32_t stop =
+      pica::combiner_glsl(c, v, textures, &source, alpha_func, count, w_buffer);
   if (stop != pica::kNumRegs) return stop;
   const bool binary = g_binary_dir[0] != '\0';
   // load_binary() consumes the errors its own calls raise, so one an earlier call of the draw

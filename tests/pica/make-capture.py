@@ -42,6 +42,13 @@ linear heap after applying every MEMORY record in order, then the last line.
              exercise the fragment operations: the depth test and write, blending with the blend
              factors and BLEND_COLOR, the alpha test keeping and discarding a triangle, the colour
              write mask; DIR/want-bottom.png as computed here
+  w-buffer   the same as end, and frame 2 draws two overlapping triangles into the top screen's
+             buffer in W-buffer mode (DEPTHMAP_MODE 0), their order under W different from Z;
+             frame 3 transfers both screens and loads the framebuffer info; also writes
+             DIR/want-top.png, the top screen as computed here with W-buffer depth, for
+             `pica-replay replay DIR 3 DIR/top.png DIR/bottom.png`
+  depthmap-mode
+             the same as draw, with DEPTHMAP_MODE 2: the draw stops at DEPTHMAP_MODE, by name
   fog        the same as triangle, with two quads in a combiner constant through fog mode 5: the
              top half of the bottom buffer without, the bottom half with Z flip, each with its
              depth running from 0 to 1 across the buffer's first axis, and a fog table of our own
@@ -402,6 +409,76 @@ def rasterize(vram, order=range(6), cull_ccw=False):
                     continue
                 c = const if t == 1 else [sum(w[i] * v[i][2][k] for i in range(3)) for k in range(4)]
                 o = BOTTOM_IN - VRAM + 4 * tiled_index(x, 319 - y, 240)
+                vram[o:o + 4] = bytes(min(255, int(c[k] * 255 + 0.5)) for k in (3, 2, 1, 0))
+
+
+# 'w-buffer': the two triangles of 'triangle' in the top screen's 240x400 buffer at TOP_IN
+# (physical 0x18010000; depth D24S8 at 0x18200000, initially zero), with DEPTHMAP_TRANSFORM_ENABLE
+# 1, SCALE -1, OFFSET 0.25 and DEPTHMAP_MODE 0 (W-buffer). Triangle 0 has clip-space w 1, triangle
+# 1 w 2 with its clip x and y doubled, so both cover the same window positions. Both have z -0.25:
+# under Z depth = scale * z / w + offset is 0.5 for triangle 0 and 0.375 for triangle 1; under W
+# depth = (scale * z / w + offset) * w = scale * z + offset * w is 0.5 and 0.75. Under depth test
+# Greater with write, triangle 1 (drawn second) fails only under Z. Triangle 0 shows the vertex
+# colours, triangle 1 TRI_CONSTANT.
+WBUF_Z, WBUF_OFFSET, WBUF_SCALE = -0.25, 0.25, -1.0
+
+
+def wbuffer_setup():
+    """TRI_SETUP changed to the top screen's 240x400 buffer, W-buffer mode, transform enabled with
+    scale -1 and offset 0.25, and depth test Greater with write."""
+    out = []
+    for reg, value in TRI_SETUP:
+        if reg == 0x11D:
+            value = physical(TOP_IN) >> 3
+        elif reg in (0x11E, 0x06E):
+            value = 1 << 24 | 399 << 12 | 240
+        elif reg == 0x043:
+            value = f24(200)
+        elif reg == 0x04C:
+            value = 1
+        elif reg == 0x06D:
+            value = 0
+        elif reg == 0x107:
+            value = 0x1F61
+        elif reg == 0x114 or reg == 0x115:
+            value = 2
+        out.append((reg, value))
+        if reg == 0x04C:
+            out += [(0x04D, f24(WBUF_SCALE)), (0x04E, f24(WBUF_OFFSET))]
+    return out
+
+
+def wbuffer_rasterize(vram):
+    """The two triangles of 'w-buffer' into TOP_IN in `vram`, apart from runtime/pica: per pixel
+    centre inside a triangle (as rasterize()), depth under W = scale * z + offset * w (constant
+    per triangle: z and w are the same at all three vertices), depth test Greater against 0 and
+    write, and the colour (triangle 0's vertices interpolated linearly, w 1; triangle 1 the
+    constant). Window row y is memory row 399 - y."""
+    const = [(TRI_CONSTANT >> s & 0xFF) / 255 for s in (0, 8, 16, 24)]
+    depth = [[0.0] * 240 for _ in range(400)]
+    for t in range(2):
+        w = 1.0 if t == 0 else 2.0
+        d = WBUF_SCALE * WBUF_Z + WBUF_OFFSET * w
+        v = [(int(8 * x), int(8 * y), (r, g, b, 1.0))
+             for x, y, r, g, b in TRI_VERTICES[3 * t:3 * t + 3]]
+        area = (v[1][0] - v[0][0]) * (v[2][1] - v[0][1]) - (v[2][0] - v[0][0]) * (v[1][1] - v[0][1])
+        for y in range(400):
+            for x in range(240):
+                px, py = 8 * x + 4, 8 * y + 4
+                bary = []
+                for i in range(3):
+                    a, b = v[(i + 1) % 3], v[(i + 2) % 3]
+                    e = (b[0] - a[0]) * (py - a[1]) - (b[1] - a[1]) * (px - a[0])
+                    assert e != 0, (t, x, y)
+                    bary.append(e / area)
+                if min(bary) < 0:
+                    continue
+                if not d > depth[y][x]:
+                    continue
+                depth[y][x] = d
+                c = const if t == 1 else [sum(bary[i] * v[i][2][k] for i in range(3))
+                                          for k in range(4)]
+                o = TOP_IN - VRAM + 4 * tiled_index(x, 399 - y, 240)
                 vram[o:o + 4] = bytes(min(255, int(c[k] * 255 + 0.5)) for k in (3, 2, 1, 0))
 
 
@@ -953,6 +1030,9 @@ def frames(kind):
     list_b = words(0x11, 0x803F0041, 0x22, 0x33, 0x44, 0, *FIN)
     if kind == 'draw':
         list_b = words(*[w for reg, value in DRAW for w in (value, 0x000F0000 | reg)], *FIN)
+    if kind == 'depthmap-mode':  # DRAW with DEPTHMAP_MODE 2: its draw stops at 0x06D
+        list_b = words(*[w for reg, value in DRAW
+                         for w in (2 if reg == 0x06D else value, 0x000F0000 | reg)], *FIN)
     fb = words(*[0xFB000000 | i for i in range(32)])
     f0 = [ranged(MEMORY, L + 0x80, counter(0x21, 1)),               # FlushDataCache, odd size
           gx(0x01000100, L, V + 0x100, 0x40, 0, 0, 0, 1),            # RequestDMA
@@ -1073,6 +1153,28 @@ def frames(kind):
             f3 = [ranged(MEMORY, L + 0x3000, counter(0x1000, 11)),
                   gx(0x01000104, L + 0x3000, BOTTOM_IN, 0x1000, 0, 0, 0x8), (FBINFO, info),
                   (FBINFO, info)]
+    if kind == 'w-buffer':
+        setup = wbuffer_setup()
+        tri = words(*[w for reg, value in setup for w in (value, 0x000F0000 | reg)], *FIN)
+        verts = b''.join(struct.pack('<8f', (x / 120 - 1) * (1 if i < 3 else 2),
+                                     (y / 200 - 1) * (1 if i < 3 else 2), WBUF_Z,
+                                     1 if i < 3 else 2, r, g, b, 1)
+                         for i, (x, y, r, g, b) in enumerate(TRI_VERTICES))
+        indices = words(0x00010000, 0x00030002, 0x00050004, 0)
+        f2 = [ranged(MEMORY, TOP_IN, tiled(240, 400, lambda x, y: (0x10, 0x20, 0x30))),
+              ranged(MEMORY, V + 0x4000, verts),
+              ranged(MEMORY, L + 0x500, indices),
+              gx(0x01000105, L + 0x600, len(tri)),
+              ranged(MEMORY, L + 0x600, tri),
+              gx(0x01000101, L + 0x600, len(tri)),
+              ranged(LIST, L + 0x600, tri),
+              (FBINFO, fb)]
+        info = words(0x100, 0, TOP_OUT, TOP_OUT, 0x2D0, 0x121, 0, 0, *[0] * 8,
+                     0x100, 0, BOTTOM_OUT, 0, 0x2D0, 0x101, 0, 0, *[0] * 8)
+        f3 = [gx(0x01000103, TOP_IN, TOP_OUT, 400 << 16 | 240, 400 << 16 | 240, 0x1000),
+              (FBINFO, info),
+              gx(0x01000103, BOTTOM_IN, BOTTOM_OUT, 320 << 16 | 240, 320 << 16 | 240, 0x1000),
+              (FBINFO, info), (FBINFO, info)]
     if kind in ('textured', 'textured-texcopy'):
         f2, f3 = tex_frames(kind)
     if kind == 'orient':
@@ -1253,6 +1355,8 @@ def expected(fr, kind, directory):
                     last = line
             elif t == LIST and kind == 'draw' and k == 2:
                 last = 'pica: STOP COLOR_OPERATION (0x100) frame 2'
+            elif t == LIST and kind == 'depthmap-mode' and k == 2:
+                last = 'pica: STOP DEPTHMAP_MODE (0x06D) frame 2'
             elif t == LIST and kind == 'after-invalidate' and k == 2:
                 last = 'pica: STOP FRAMEBUFFER_INVALIDATE (0x110) after draws that follow a FLUSH frame 2'
             elif t == LIST and kind == 'triangle' and k == 2:
@@ -1261,6 +1365,8 @@ def expected(fr, kind, directory):
                 rasterize(vram, CULL_ORDER, cull_ccw=True)
             elif t == LIST and kind == 'fragment' and k == 2:
                 fragment_raster(vram)
+            elif t == LIST and kind == 'w-buffer' and k == 2:
+                wbuffer_rasterize(vram)
             elif t == LIST and kind == 'fog' and k == 2:
                 fog_pixels(vram)
             elif t == LIST and kind in ('textured', 'textured-texcopy'):
@@ -1271,7 +1377,7 @@ def expected(fr, kind, directory):
                 break
         if last.startswith('pica: STOP'):
             break
-        if (kind, k) in (('screens', 1), ('crop-height', 1), ('fbload', 1), ('screens-ab', 1), ('triangle', 3), ('cull', 3), ('textured', 3), ('textured-texcopy', 3), ('fragment', 3), ('fog', 3), ('orient', 3)):
+        if (kind, k) in (('screens', 1), ('crop-height', 1), ('fbload', 1), ('screens-ab', 1), ('triangle', 3), ('cull', 3), ('textured', 3), ('textured-texcopy', 3), ('fragment', 3), ('w-buffer', 3), ('fog', 3), ('orient', 3)):
             if kind == 'screens-ab':
                 screen_mem = vram
                 at_list = (('top', TOP_AB_LEFT, 400), ('bottom', BOTTOM_AB, 320))
@@ -1287,7 +1393,7 @@ def expected(fr, kind, directory):
                 shots += 'pica-replay: wrote %s %dx240\n' % (os.path.join(directory, name + '.png'), rows)
     # texcopy-alpha: its draws reach memory at the end, in GL's pixels (and without the first
     # triangle's alpha): the memory line is not computed.
-    if kind in ('triangle', 'cull', 'textured', 'textured-texcopy', 'fragment', 'fog',
+    if kind in ('triangle', 'cull', 'textured', 'textured-texcopy', 'fragment', 'w-buffer', 'fog',
                 'texcopy-alpha'):
         return shots + last + '\n'
     return shots + 'pica-replay: memory VRAM crc32 %08X linear heap crc32 %08X\n%s\n' % (
@@ -1295,7 +1401,8 @@ def expected(fr, kind, directory):
 
 
 def main(argv):
-    kinds = ('end', 'draw', 'triangle', 'cull', 'textured', 'fragment', 'mask', 'equation', 'repeats', 'fog', 'orient', 'transfer', 'rgba4', 'rgba8x2', 'screens',
+    kinds = ('end', 'draw', 'triangle', 'cull', 'textured', 'fragment', 'w-buffer', 'depthmap-mode',
+             'mask', 'equation', 'repeats', 'fog', 'orient', 'transfer', 'rgba4', 'rgba8x2', 'screens',
              'crop-height', 'fbinfo', 'fbload', 'screens-ab', 'fbinfo-dma3-linear', 'fbinfo-ab-bottom',
              'texcopy', 'texcopy-flags', 'texcopy-fbinfo', 'texcopy-overlap', 'texcopy-alpha',
              'texcopy-into-drawn', 'textured-texcopy', 'outside', 'after-invalidate', 'after-read', 'bad-header',

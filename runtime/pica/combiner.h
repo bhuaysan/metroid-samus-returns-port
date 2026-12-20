@@ -118,12 +118,17 @@ uint32_t combiner_config(const Gpu& gpu, Combiner* c);
 // kCountFactorNonZero, when zero_factor(c) holds, a fragment whose other argument of that Modulate
 // is exactly 0.0 in R, G and B (the fragments whose colour could depend on sources 1 and 2; when
 // it does not hold, none).
+// With `w_buffer` the program writes `gl_FragDepth` from the position outputs that carry z and w
+// (`pica_o`, the varyings vsh_glsl() writes) as scale * z + offset * w, the W-buffer depth
+// (GPUREG_DEPTHMAP_MODE 0, 3dbrew GPU/Internal Registers), with `uniform vec2 pica_depth` the
+// depth scale and offset; without it the shader text is as it was for the Z-buffer path.
 // Returns kNumRegs, or SH_OUTMAP_O0 (0x050) when a stage reads the primary colour and `v` does
 // not map all four of its components, or when c.lit_light holds a light and not
 // combiner_lit_mapped().
 enum : uint8_t { kCountNone = 0, kCountTagged = 1, kCountFactorNonZero = 2 };
 uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textures,
-                       char** source, uint8_t alpha_func = 1, uint8_t count = kCountNone);
+                       char** source, uint8_t alpha_func = 1, uint8_t count = kCountNone,
+                       bool w_buffer = false);
 
 // Whether the result's colour channels depend on sources 1 and 2 (c.unknown_rgb, its alpha not:
 // !c.unknown_alpha) only as one factor of a product: stage s, the first stage that reads source

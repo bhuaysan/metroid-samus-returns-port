@@ -110,6 +110,7 @@ exit "$fail" ) >"$J/clear.out" 2>&1 && echo 0 >"$J/clear.rc.tmp" || echo $? >"$J
 nrep=0; brep=""; kinds=""
 for case in "end|0|pica: END after 4 frames" \
             "draw|3|pica: STOP COLOR_OPERATION (0x100) frame 2" \
+            "depthmap-mode|3|pica: STOP DEPTHMAP_MODE (0x06D) frame 2" \
             "transfer|3|pica: STOP GX DisplayTransfer 64x16 to 64x16 flags 0x00001001 frame 1" \
             "fbinfo|3|pica: STOP FBINFO top format 0x00000122 frame 1" \
             "texcopy|0|pica: END after 4 frames" \
@@ -155,8 +156,8 @@ for kind in $kinds; do
     brep="$brep $kind"; cat "$FIX/rec-$kind.bad" 2>/dev/null || echo "      $kind: no result"
   fi
 done
-if [ "$nrep" -eq 24 ]; then
-  echo "ok:   pica-replay replays 24 synthetic recordings: five ENDs, twelve named STOPs, seven named FAILs"
+if [ "$nrep" -eq 25 ]; then
+  echo "ok:   pica-replay replays 25 synthetic recordings: five ENDs, thirteen named STOPs, seven named FAILs"
 else
   echo "FAIL: pica-replay replay:$brep"; fail=1
 fi
@@ -475,11 +476,36 @@ else
   echo "FAIL: pica-replay fragment (exit $rc, compare $cb):"
   cat "$FIX/rec-fragment.got" "$FIX/rec-frag-b.txt" | sed 's/^/      /'; fail=1
 fi
+exit "$fail" ) >"$J/fragment.out" 2>&1 && echo 0 >"$J/fragment.rc.tmp" || echo $? >"$J/fragment.rc.tmp"; mv "$J/fragment.rc.tmp" "$J/fragment.rc"; } &
+{ ( fail=0  # job w-buffer
+rm -rf "$FIX/rec-w-buffer"
+genfix "$FIX/rec-w-buffer" python3 tests/pica/make-capture.py "$FIX/rec-w-buffer" w-buffer >"$FIX/rec-w-buffer.want"
+# The W-buffer (DEPTHMAP_MODE 0) depth test: under Z-buffer triangle 1 (drawn second) has depth
+# 0.375 and fails the Greater test behind triangle 0's 0.5; under W-buffer its depth is 0.75 and
+# it passes, covering the overlap. The top screen at the end of frame 3 equals, within 2 per
+# channel, the one tests/pica/make-capture.py computes with W-buffer depth; the same with the
+# separable programs, where the fragment shader gets pica_depth on its own.
+set +e
+LIBGL_ALWAYS_SOFTWARE=1 "$PR" replay "$FIX/rec-w-buffer" 3 "$FIX/rec-w-buffer/top.png" "$FIX/rec-w-buffer/bottom.png" \
+  >"$FIX/rec-w-buffer.got" 2>&1; rc=$?
+"$PR" compare "$FIX/rec-w-buffer/top.png" "$FIX/rec-w-buffer/want-top.png" 2 >"$FIX/rec-w-b.txt" 2>&1; ct=$?
+LIBGL_ALWAYS_SOFTWARE=1 PICA_REPLAY_SEPARABLE=1 "$PR" replay "$FIX/rec-w-buffer" 3 \
+  "$FIX/rec-w-buffer/sep-top.png" "$FIX/rec-w-buffer/sep-bottom.png" >"$FIX/rec-w-buffer.sep.got" 2>&1; src=$?
+"$PR" compare "$FIX/rec-w-buffer/sep-top.png" "$FIX/rec-w-buffer/want-top.png" 2 >"$FIX/rec-w-b-sep.txt" 2>&1; ct2=$?
+set -e
+if [ "$rc" -eq 0 ] && grep -v '^pica-replay: memory ' "$FIX/rec-w-buffer.got" | cmp -s "$FIX/rec-w-buffer.want" - &&
+   [ "$ct" -eq 0 ] && [ "$(tail -n 1 "$FIX/rec-w-buffer.got")" = "pica: END after 4 frames" ] &&
+   [ "$src" -eq 0 ] && [ "$ct2" -eq 0 ] && [ "$(tail -n 1 "$FIX/rec-w-buffer.sep.got")" = "pica: END after 4 frames" ]; then
+  echo "ok:   pica-replay draws W-buffered triangles whose depth order differs from Z-buffer, like the synthetic golden"
+else
+  echo "FAIL: pica-replay w-buffer (exit $rc $src, compares $ct $ct2):"
+  cat "$FIX/rec-w-buffer.got" "$FIX/rec-w-b.txt" "$FIX/rec-w-buffer.sep.got" "$FIX/rec-w-b-sep.txt" | sed 's/^/      /'; fail=1
+fi
+exit "$fail" ) >"$J/w-buffer.out" 2>&1 && echo 0 >"$J/w-buffer.rc.tmp" || echo $? >"$J/w-buffer.rc.tmp"; mv "$J/w-buffer.rc.tmp" "$J/w-buffer.rc"; } &
 # The renderer's repeats (pipeline.h): five blended draws that differ only in the vertex
 # uniforms c20 and c21 (position and colour) are drawn as instances of one call, each with its
 # own uniforms and in order: the picture equals the synthetic golden within 2 per channel, and
 # the draw count shows the instances.
-exit "$fail" ) >"$J/fragment.out" 2>&1 && echo 0 >"$J/fragment.rc.tmp" || echo $? >"$J/fragment.rc.tmp"; mv "$J/fragment.rc.tmp" "$J/fragment.rc"; } &
 { ( fail=0  # job repeats
 rm -rf "$FIX/rec-repeats"
 genfix "$FIX/rec-repeats" python3 tests/pica/make-capture.py "$FIX/rec-repeats" repeats >"$FIX/rec-repeats.want"
@@ -658,25 +684,25 @@ done
 # The deferral (the default) and the direct path (PICA_REPLAY_DIRECT=1, bit 0 of the lever) draw the
 # same pictures: the digests of each frame are equal on the synthetic recordings.
 exit "$fail" ) >"$J/changes.out" 2>&1 && echo 0 >"$J/changes.rc.tmp" || echo $? >"$J/changes.rc.tmp"; mv "$J/changes.rc.tmp" "$J/changes.rc"; } &
-{ ( fail=0; pj_need fragment equation mask textured orient triangle  # job digest-direct
+{ ( fail=0; pj_need fragment equation mask textured orient triangle w-buffer  # job digest-direct
 same=1
-for rec in rec-fragment rec-equation rec-mask rec-textured rec-orient rec-triangle; do
+for rec in rec-fragment rec-equation rec-mask rec-textured rec-orient rec-triangle rec-w-buffer; do
   d0=$(LIBGL_ALWAYS_SOFTWARE=1 "$PR" digest "$FIX/$rec" 2>&1 | grep '^frame ')
   d1=$(PICA_REPLAY_DIRECT=1 LIBGL_ALWAYS_SOFTWARE=1 "$PR" digest "$FIX/$rec" 2>&1 | grep '^frame ')
   if [ -z "$d0" ] || [ "$d0" != "$d1" ]; then echo "FAIL: pica-replay digests of $rec differ between the deferral and PICA_REPLAY_DIRECT=1"; same=0; fail=1; fi
 done
-[ "$same" -eq 1 ] && echo "ok:   pica-replay's digests are equal on the deferral and the direct path (6 synthetic recordings)"
+[ "$same" -eq 1 ] && echo "ok:   pica-replay's digests are equal on the deferral and the direct path (7 synthetic recordings)"
 # The slots (the default) and the single held draw (PICA_REPLAY_SINGLE=1, bit 6 of the lever) draw
 # the same pictures on the synthetic recordings (no depth ties there).
 exit "$fail" ) >"$J/digest-direct.out" 2>&1 && echo 0 >"$J/digest-direct.rc.tmp" || echo $? >"$J/digest-direct.rc.tmp"; mv "$J/digest-direct.rc.tmp" "$J/digest-direct.rc"; } &
-{ ( fail=0; pj_need fragment equation mask textured orient triangle  # job digest-single
+{ ( fail=0; pj_need fragment equation mask textured orient triangle w-buffer  # job digest-single
 same=1
-for rec in rec-fragment rec-equation rec-mask rec-textured rec-orient rec-triangle; do
+for rec in rec-fragment rec-equation rec-mask rec-textured rec-orient rec-triangle rec-w-buffer; do
   d0=$(LIBGL_ALWAYS_SOFTWARE=1 "$PR" digest "$FIX/$rec" 2>&1 | grep '^frame ')
   d1=$(PICA_REPLAY_SINGLE=1 LIBGL_ALWAYS_SOFTWARE=1 "$PR" digest "$FIX/$rec" 2>&1 | grep '^frame ')
   if [ -z "$d0" ] || [ "$d0" != "$d1" ]; then echo "FAIL: pica-replay digests of $rec differ between the slots and PICA_REPLAY_SINGLE=1"; same=0; fail=1; fi
 done
-[ "$same" -eq 1 ] && echo "ok:   pica-replay's digests are equal on the slots and the single held draw (6 synthetic recordings)"
+[ "$same" -eq 1 ] && echo "ok:   pica-replay's digests are equal on the slots and the single held draw (7 synthetic recordings)"
 # The four 3.2 calls are made only through glcompat (the extensions' on 3.1). pipeline.cpp's
 # glCopyImageSubData is in a path no draw reaches (nothing sets Combiner::unknown_alpha), so no
 # test could tell its revert; this does.
@@ -693,16 +719,16 @@ fi
 # frame are equal, on the deferral and on the direct path (listed calls and GL's at once), on the
 # synthetic recordings.
 exit "$fail" ) >"$J/glcompat.out" 2>&1 && echo 0 >"$J/glcompat.rc.tmp" || echo $? >"$J/glcompat.rc.tmp"; mv "$J/glcompat.rc.tmp" "$J/glcompat.rc"; } &
-{ ( fail=0; pj_need fragment equation mask textured orient triangle texcopy-alpha  # job digest-es31
+{ ( fail=0; pj_need fragment equation mask textured orient triangle texcopy-alpha w-buffer  # job digest-es31
 same=1
-for rec in rec-fragment rec-equation rec-mask rec-textured rec-orient rec-triangle rec-texcopy-alpha; do
+for rec in rec-fragment rec-equation rec-mask rec-textured rec-orient rec-triangle rec-texcopy-alpha rec-w-buffer; do
   for lever in 0 1; do
     d0=$(PICA_REPLAY_DIRECT=$lever LIBGL_ALWAYS_SOFTWARE=1 "$PR" digest "$FIX/$rec" 2>&1 | grep '^frame ')
     d1=$(PICA_GL_ES31=1 PICA_REPLAY_DIRECT=$lever LIBGL_ALWAYS_SOFTWARE=1 "$PR" digest "$FIX/$rec" 2>&1 | grep '^frame ')
     if [ -z "$d0" ] || [ "$d0" != "$d1" ]; then echo "FAIL: pica-replay digests of $rec differ between ES 3.2 and PICA_GL_ES31=1 (PICA_REPLAY_DIRECT=$lever)"; same=0; fail=1; fi
   done
 done
-[ "$same" -eq 1 ] && echo "ok:   pica-replay's digests are equal on OpenGL ES 3.2 and 3.1 (7 synthetic recordings, deferral and direct)"
+[ "$same" -eq 1 ] && echo "ok:   pica-replay's digests are equal on OpenGL ES 3.2 and 3.1 (8 synthetic recordings, deferral and direct)"
 exit "$fail" ) >"$J/digest-es31.out" 2>&1 && echo 0 >"$J/digest-es31.rc.tmp" || echo $? >"$J/digest-es31.rc.tmp"; mv "$J/digest-es31.rc.tmp" "$J/digest-es31.rc"; } &
 { ( fail=0  # job png-upscale
 # png-upscale.py checks the integer nearest-neighbour rule of the load into a scaled buffer
@@ -990,6 +1016,7 @@ pj_join cull
 pj_join textured
 pj_join textured-tc
 pj_join fragment
+pj_join w-buffer
 pj_join repeats
 pj_join equation
 pj_join fog
