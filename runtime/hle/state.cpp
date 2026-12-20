@@ -544,6 +544,15 @@ bool copy_file(const char* from, const char* to) {
   return ok;
 }
 
+// fsync of a directory, so that the entries made or renamed in it are on disk too.
+bool sync_dir(const char* dir) {
+  const int fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (fd < 0) return false;
+  const bool ok = fsync(fd) == 0;
+  close(fd);
+  return ok;
+}
+
 // The save files and one directory level of the archive (in <save-dir>/savedata/), copied into
 // <dir>/savedata/ when the archive's directory exists (OpenArchive made it). Only regular files
 // and directories with names OpenFile admits, with regular files inside those directories, are
@@ -626,19 +635,15 @@ bool copy_save_out(const char* dir, char* why, size_t size) {
         }
       }
       closedir(sub);
-      if (!sub_ok) ok = false;
+      if (!sub_ok) {
+        ok = false;
+      } else if (!sync_dir(b)) {
+        snprintf(why, size, "cannot sync %s: %s", b, strerror(errno));
+        ok = false;
+      }
     }
   }
   closedir(d);
-  return ok;
-}
-
-// fsync of a directory, so that the entries made or renamed in it are on disk too.
-bool sync_dir(const char* dir) {
-  const int fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-  if (fd < 0) return false;
-  const bool ok = fsync(fd) == 0;
-  close(fd);
   return ok;
 }
 
