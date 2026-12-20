@@ -74,7 +74,8 @@ bool lighting_on(const Gpu& g) { return g.reg(0x08F) == 1 && g.reg(0x1C6) == 0; 
 //         let through. ASSUMPTION: they configure nothing then; flips if a 3DS frame of a draw
 //         without a bump map changes with them.
 //   0x1C4 CONFIG1: for an enabled light, its shadow (bit id), spot light (8 + id) or distance
-//         attenuation (24 + id) enabled ("0 = enabled, 1 = disabled"); a lookup table other than
+//         attenuation (24 + id) enabled ("0 = enabled, 1 = disabled"), unless its four colours
+//         (specular0, specular1, diffuse, ambient) are all 0 (below); a lookup table other than
 //         D0 enabled (17 D1, 19 FR, 20 RB, 21 RG, 22 RR; D0, bit 16, below): FR always stops,
 //         D1 and the reflection tables RB, RG, RR only where source 2 is read and an enabled
 //         light's specular1 colour is not 0 (below); bit 18 other than "0x1"; bit 23 (unlisted).
@@ -91,21 +92,25 @@ bool lighting_on(const Gpu& g) { return g.reg(0x08F) == 1 && g.reg(0x1C6) == 0; 
 //   NaN), all three components zero (no direction), or LIGHTi_Z bits 16-31 (unlisted: 3dbrew
 //   lists 0-15); register 0x1D4 other than 1 (below).
 // The light type of a light that adds nothing is let through: it decides only where the light
-// vector points, which no part of that light's colour then reads.
+// vector points, which no part of that light's colour then reads. For the same reason its
+// shadow, spot light and distance attenuation are let through when its four colours are all 0
+// (no term of that light is then scaled, and none is evaluated). ASSUMPTION: shadow, spot light
+// and distance attenuation only scale the light's own terms; flips if a 3DS frame shows a light
+// with four colours 0 changing a pixel.
 //
 // The split of the two colours: ASSUMPTION: the primary colour is the global ambient plus each
 // light's diffuse and ambient terms, with no specular term and no D0/D1/reflection LUT; the
 // secondary colour is each light's specular0 x D0 plus specular1 x D1 x the reflection tables,
 // with no ambient; flips if a 3DS frame shows otherwise. So D0 (CONFIG1 bit 16) may be on with
 // only source 1 read; with source 2 read it is evaluated (lighting_colours()). D1 and the
-// reflection tables stop when enabled unless source 2 is not read or every enabled light's
-// specular1 is 0: off, each "reads as the constant 1.0" ("its value will always read a constant
-// 1.0", CONFIG0, 3dbrew), so specular1 enters the secondary colour unscaled; with specular1 0,
-// or source 2 not read, such a table scales no term that reaches a colour (the ASSUMPTION here
-// that it scales only specular1). Clamp highlights (CONFIG0 bit 27) and the geometric factors
-// (LIGHTi_CONFIG bits 2-3) are let through; the pages name them and no more. ASSUMPTION: they
-// act only on the secondary colour, as lighting_colours() has them; flips if a 3DS frame shows
-// them in the primary colour.
+// reflection tables RB, RG, RR stop when enabled unless source 2 is not read or every enabled
+// light's specular1 is 0: off, each "reads as the constant 1.0" ("its value will always read a
+// constant 1.0", CONFIG0, 3dbrew), so specular1 enters the secondary colour unscaled; with
+// specular1 0, or source 2 not read, such a table is not evaluated and scales no term that
+// reaches a colour (the ASSUMPTION here that it scales only specular1). Clamp highlights
+// (CONFIG0 bit 27) and the geometric factors (LIGHTi_CONFIG bits 2-3) are let through; the
+// pages name them and no more. ASSUMPTION: they act only on the secondary colour, as
+// lighting_colours() has them; flips if a 3DS frame shows them in the primary colour.
 //
 // Register 0x1D4 is on no page with a name (gbatek lists it among the undocumented registers:
 // "R/W=0FFFFF03h", "0-1 UNKNOWN", "8-31 UNKNOWN"). ASSUMPTION: 0x1D4 = 1 leaves the lighting as
@@ -146,21 +151,28 @@ uint32_t lighting_check(const Gpu& g, bool primary, bool secondary, const char**
   if ((c0 >> 8 & 0xF) != 4 || (c0 >> 31) != 1 || (c0 & 0x0430F002u) != 0 || env == 7 || env > 8)
     return 0x1C3;
   const uint32_t c1 = g.reg(0x1C4);
-  if ((c1 & ids) != ids) {
+  // Bit id: enabled light id has any of its four colours nonzero; a light with all four 0 adds
+  // no term to either colour, so its shadow, spot light and distance attenuation scale only 0.
+  uint32_t coloured = 0;
+  bool any_specular1 = false;  // an enabled light's specular1 colour is not 0
+  for (uint32_t id = 0; id < 8; ++id) {
+    if ((ids >> id & 1) == 0) continue;
+    const uint32_t b = light_reg(id);
+    if ((g.reg(b) | g.reg(b + 1) | g.reg(b + 2) | g.reg(b + 3)) != 0) coloured |= 1u << id;
+    if (g.reg(b + 1) != 0) any_specular1 = true;
+  }
+  if ((c1 & coloured) != coloured) {
     *why = "enables a light's shadow: not implemented";
     return 0x1C4;
   }
-  if ((c1 >> 8 & ids) != ids) {
+  if ((c1 >> 8 & coloured) != coloured) {
     *why = "enables a spot light: not implemented";
     return 0x1C4;
   }
-  if ((c1 >> 24 & ids) != ids) {
+  if ((c1 >> 24 & coloured) != coloured) {
     *why = "enables distance attenuation: not implemented";
     return 0x1C4;
   }
-  bool any_specular1 = false;  // an enabled light's specular1 colour is not 0
-  for (uint32_t id = 0; id < 8; ++id)
-    if ((ids >> id & 1) != 0 && g.reg(light_reg(id) + 1) != 0) any_specular1 = true;
   if ((c1 & 0x00080000u) == 0 ||
       ((c1 & 0x00720000u) != 0x00720000u && secondary && any_specular1)) {
     *why = "enables a lookup table: not implemented";

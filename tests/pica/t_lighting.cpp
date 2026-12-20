@@ -242,9 +242,9 @@ int main() {
     CHECK(pica::combiner_config(h, &c) == pica::kNumRegs && c.lit &&
           c.lit_shape == pica::kLitSecondary && (c.sources >> pica::kSrcFragSecondary & 1));
   }
-  // D1, RB, RG and RR (CONFIG1 bits 17, 20-22): each stops only where source 2 is read and an
-  // enabled light's specular1 colour is not 0. Off, each LUT reads 1.0 and scales only
-  // specular1, so a term of 0 or a secondary colour not read is unchanged. FR (bit 19) still
+  // D1, RB, RG and RR (CONFIG1 bits 17, 20-22): each scales only specular1 (lighting.cpp's
+  // assumption), so it stops only where source 2 is read and an enabled light's specular1 is
+  // not 0; with a 0 specular1 or no source 2 read it cannot change a colour. FR (bit 19) still
   // stops.
   for (const uint32_t bit : {17u, 20u, 21u, 22u}) {
     const struct {
@@ -476,6 +476,68 @@ int main() {
                            : c.stop_why != nullptr && strcmp(c.stop_why, lit[n].why) == 0);
       if (!ok) printf("diffuse case %u: 0x%03X %s\n", n, got, c.stop_why ? c.stop_why : "-");
       CHECK(ok);
+    }
+  }
+  // A light whose four colours (specular0, specular1, diffuse, ambient) are all 0 adds no term:
+  // its shadow, spot light and distance attenuation then scale only 0 and pass. One colour other
+  // than 0 keeps the stop, as does a coloured enabled light beside a zero one.
+  {
+    const struct {
+      uint32_t id, bit;
+      const char* why;
+    } flags[] = {
+        {5, 5, kLightShadow},  // light 5's shadow
+        {2, 10, kSpot},        // light 2's spot light
+        {5, 29, kAtten},       // light 5's distance attenuation
+    };
+    for (const auto& f : flags) {
+      pica::Gpu g;
+      base(g);
+      for (uint32_t id : {2u, 5u}) {
+        const uint32_t b = pica::light_reg(id);
+        for (uint32_t k = 0; k < 4; ++k) set(g, b + k, 0);
+      }
+      set(g, 0x1C4, kConfig1 & ~(1u << f.bit));
+      pica::Combiner c;
+      const uint32_t got = pica::combiner_config(g, &c);
+      if (got != pica::kNumRegs)
+        printf("zero light flag bit %u: 0x%03X %s\n", f.bit, got, c.stop_why ? c.stop_why : "-");
+      CHECK(got == pica::kNumRegs && c.lit && c.stop_why == nullptr);
+    }
+    // Only the zero light's factor is let through: light 5's attenuation on, its colours 0,
+    // light 2 still coloured and its attenuation off; light 2's attenuation too stops.
+    {
+      pica::Gpu g;
+      base(g);
+      const uint32_t b = pica::light_reg(5);
+      for (uint32_t k = 0; k < 4; ++k) set(g, b + k, 0);
+      set(g, 0x1C4, kConfig1 & ~(1u << 29));
+      pica::Combiner c;
+      CHECK(pica::combiner_config(g, &c) == pica::kNumRegs && c.lit && c.stop_why == nullptr);
+      set(g, 0x1C4, kConfig1 & ~(1u << 29) & ~(1u << 26));
+      CHECK(pica::combiner_config(g, &c) == 0x1C4 && c.stop_why != nullptr &&
+            strcmp(c.stop_why, kAtten) == 0);
+    }
+    // Any one of the four colours other than 0 keeps the stop on every flag (source 1 read).
+    for (const auto& f : flags) {
+      for (uint32_t lit = 0; lit < 4; ++lit) {
+        pica::Gpu g;
+        base(g);
+        for (uint32_t id : {2u, 5u}) {
+          const uint32_t b = pica::light_reg(id);
+          for (uint32_t k = 0; k < 4; ++k) set(g, b + k, 0);
+        }
+        set(g, pica::light_reg(f.id) + lit, 0x01004010);
+        set(g, 0x1C4, kConfig1 & ~(1u << f.bit));
+        pica::Combiner c;
+        const uint32_t got = pica::combiner_config(g, &c);
+        const bool ok = got == 0x1C4 && c.stop_why != nullptr &&
+                        strcmp(c.stop_why, f.why) == 0;
+        if (!ok)
+          printf("coloured light flag bit %u colour %u: 0x%03X %s\n", f.bit, lit, got,
+                 c.stop_why ? c.stop_why : "-");
+        CHECK(ok);
+      }
     }
   }
   // The lights lighting_setup() hands on: those with a diffuse colour, in the permutation's
