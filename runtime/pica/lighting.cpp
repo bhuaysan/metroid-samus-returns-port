@@ -85,7 +85,7 @@ bool lighting_on(const Gpu& g) { return g.reg(0x08F) == 1 && g.reg(0x1C6) == 0; 
 //   0x1C4 CONFIG1: for an enabled light, its shadow (bit id), spot light (8 + id) or distance
 //         attenuation (24 + id) enabled ("0 = enabled, 1 = disabled"), unless it adds nothing
 //         (its four colours specular0, specular1, diffuse, ambient are all 0 and no Fresnel
-//         input reads its vector; below); a lookup table other than
+//         input reads its vector while source 1 is read; below); a lookup table other than
 //         D0 enabled (17 D1, 19 FR, 20 RB, 21 RG, 22 RR; D0, bit 16, below): D1 and the
 //         reflection tables RB, RG, RR only where source 2 is read and an enabled light's
 //         specular1 colour is not 0 (below); FR (bit 19 "Fresnel FR LUT disabled") stops when
@@ -103,20 +103,20 @@ bool lighting_on(const Gpu& g) { return g.reg(0x08F) == 1 && g.reg(0x1C6) == 0; 
 //   LIGHTi_CONFIG (of an enabled light): bit 1 "Two side diffuse", any bit above 3 (unlisted).
 //   Of an enabled light that adds a term to a colour the combiner reads (a diffuse colour not 0
 //   with source 1 read, a specular colour not 0 with source 2 read, or a light vector a Fresnel
-//   input reads; lighting_setup()): LIGHTi_CONFIG bit 0 "0 = positional light" stops for a
-//   light that adds a diffuse or specular term (its light vector depends on the fragment's
-//   position: not implemented for those terms); a positional light whose vector only a Fresnel
-//   input reads is implemented per fragment from the view vector (lighting_colours(), with the
-//   ASSUMPTION there). LIGHTi_XY or _Z with a component of exponent 31 (an infinity or NaN), all
-//   three components zero (no direction), or LIGHTi_Z bits 16-31 (unlisted: 3dbrew lists 0-15);
-//   register 0x1D4 other than 1 (below).
+//   input reads with source 1 read; lighting_setup()): LIGHTi_CONFIG bit 0 "0 = positional
+//   light" stops for a light that adds a diffuse or specular term (its light vector depends on
+//   the fragment's position: not implemented for those terms); a positional light whose vector
+//   only a Fresnel input reads with source 1 read is implemented per fragment from the view
+//   vector (lighting_colours(), with the ASSUMPTION there). LIGHTi_XY or _Z with a component of
+//   exponent 31 (an infinity or NaN), all three components zero (no direction), or LIGHTi_Z bits
+//   16-31 (unlisted: 3dbrew lists 0-15); register 0x1D4 other than 1 (below).
 // The light type of a light that adds nothing (its four colours are all 0 and no Fresnel input
-// reads its vector) is let through: it decides only where the light vector points, which no
-// part of that light's colour then reads. For the same reason its shadow, spot light and
-// distance attenuation are let through (no term of that light is then scaled, and none is
-// evaluated). ASSUMPTION: shadow, spot light and distance attenuation only scale the light's
+// reads its vector with source 1 read) is let through: it decides only where the light vector
+// points, which no part of that light's colour then reads. For the same reason its shadow, spot
+// light and distance attenuation are let through (no term of that light is then scaled, and none
+// is evaluated). ASSUMPTION: shadow, spot light and distance attenuation only scale the light's
 // own terms; flips if a 3DS frame shows a light with four colours 0 whose vector no Fresnel
-// input reads changing a pixel.
+// input reads with source 1 read changing a pixel.
 //
 // The split of the two colours: ASSUMPTION: the primary colour is the global ambient plus each
 // light's diffuse and ambient terms, with no specular term and no D0/D1/reflection LUT; the
@@ -177,11 +177,11 @@ uint32_t lighting_check(const Gpu& g, bool primary, bool secondary, const char**
     return 0x1C3;
   const uint32_t c1 = g.reg(0x1C4);
   const uint32_t fr_sel = g.reg(0x1D1) >> 12 & 7;
-  const bool fresnel_light = fresnel == 1 && (c1 & 0x00080000u) == 0 && fr_available(env) &&
-                             (fr_sel == 0 || fr_sel == 1 || fr_sel == 3);
+  const bool fresnel_light = primary && fresnel == 1 && (c1 & 0x00080000u) == 0 &&
+                             fr_available(env) && (fr_sel == 0 || fr_sel == 1 || fr_sel == 3);
   // Bit id: enabled light id adds a term (any of its four colours nonzero) or its vector is read
-  // by a Fresnel input (fresnel_light); a light with neither lets its shadow, spot light and
-  // distance attenuation through, scaling only 0.
+  // by a Fresnel input of the read primary colour (fresnel_light); a light with neither lets its
+  // shadow, spot light and distance attenuation through, scaling only 0.
   uint32_t affected = 0;
   bool any_specular1 = false;  // an enabled light's specular1 colour is not 0
   for (uint32_t id = 0; id < 8; ++id) {
@@ -287,9 +287,9 @@ float lit_fr_scale(uint32_t shape) {
 // 3dbrew, GPUREG_LIGHTING_AMBIENT: "the initial value of the fragment primary color before the
 // partial colors that correspond to each enabled light are added". A light's partial colour is
 // its ambient colour plus its diffuse term (lighting_colours()); a light whose four colours are
-// all 0 adds nothing to the RGB colours, though its vector can feed the FR term. Of a light that
-// adds a term, the other terms each carry a factor lighting_check() has made 1 (shadow, spot
-// light, distance attenuation off). The sum
+// all 0 adds nothing to the RGB colours, though with source 1 read its vector can feed the FR
+// term. Of a light that adds a term, the other terms each carry a factor lighting_check() has
+// made 1 (shadow, spot light, distance attenuation off). The sum
 // saturates per channel at 1.0 once, after every light; the ambients' sum is clamped here and
 // lighting_colours() clamps again after adding the diffuse terms, none negative: the result is
 // the clamp of the whole sum. Both colours' alpha is 1.0 with the fresnel selector 0. Each
@@ -312,8 +312,9 @@ float lit_fr_scale(uint32_t shape) {
 // ("3 FR", GPUREG_LIGHTING_LUT_INDEX, gbatek). The FR table's output is the primary alpha with
 // selector 1 and FR on when the environment configuration has FR (fr_available()); where it has
 // none, the table "will always read a constant 1.0" (gbatek GPUREG_LIGHTING_CONFIG0), so alpha
-// stays 1.0 unscaled. A positional light whose vector only a Fresnel input reads is stored as its
-// f16 position (light[2k] x, y, z; w = 1.0, else w = 0.0 for a normalized direction).
+// stays 1.0 unscaled. When source 1 is read, a positional light whose vector only a Fresnel input
+// reads is stored as its f16 position (light[2k] x, y, z; w = 1.0, else w = 0.0 for a normalized
+// direction).
 uint32_t lighting_setup(const Gpu& g, bool primary, bool secondary, float ambient[4],
                         float light[2 * kMaxLights][4], float spec[2 * kMaxLights][4],
                         float lut[256], float fr_lut[256]) {
@@ -478,9 +479,10 @@ float lighting_lut_at(const float lut[256], bool abs, float x) {
 // LUTINPUT_SCALE bits 12-14, gbatek), clamped to 0..1; where the environment configuration has
 // no FR table it reads 1.0 (lighting_setup()). With one light (lighting_check()), the FR input
 // uses that light's L for N . H and L . N (and H for N . H / V . H), and the normal N as D0.
-// A positional light whose vector only Fresnel reads (lighting_check()): 3dbrew GPU/Fragment
-// Lighting gives V pointing from X into the camera and L from X to the light source, and 3dbrew
-// GPU/Internal Registers gives LIGHTi_XY/_Z as the light position P for a positional light.
+// When source 1 is read, a positional light whose vector only Fresnel reads (lighting_check()):
+// 3dbrew GPU/Fragment Lighting gives V pointing from X into the camera and L from X to the light
+// source, and 3dbrew GPU/Internal Registers gives LIGHTi_XY/_Z as the light position P for a
+// positional light.
 // ASSUMPTION: the view output is the unnormalized eye-space vector from X to the camera at the
 // origin (so X = -view) and P is in the same eye space, hence L = P - X = P + view normalized
 // before use; flips if a 3DS frame of a positional light shows otherwise.

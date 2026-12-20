@@ -41,11 +41,12 @@ constexpr uint32_t kMaxLights = 8;
 // kLitScaleShift (0-3, 6, 7); kLitClamp, clamp highlights; kLitGeometric, some light's
 // geometric factor is on; kLitBump, the normal from a normal map (bump mode 1) of the texture
 // unit in bits kLitBumpUnitShift (0-2), kLitRenorm its z recomputed (CONFIG0 bit 30 clear);
-// kLitFresnel, the primary alpha is the Fresnel table at the selector1 input (else it stays
-// 1.0), its input selector (0-3) in bits kLitFrSelShift, kLitFrAbs its abs flag on (unsigned
-// indexing), its scale code in bits kLitFrScaleShift (0-3, 6, 7); kLitPositional, the single
-// light whose vector a Fresnel input reads is positional, so its light vector is computed from
-// the fragment's view position (lighting_colours()).
+// kLitFresnel, source 1 is read with Fresnel selector 1 and the primary alpha is the Fresnel
+// table at the selector1 input (else it stays 1.0), its input selector (0-3) in bits
+// kLitFrSelShift, kLitFrAbs its abs flag on (unsigned indexing), its scale code in bits
+// kLitFrScaleShift (0-3, 6, 7); kLitPositional, the single light whose vector a Fresnel input
+// reads is positional, so its light vector is computed from the fragment's view position
+// (lighting_colours()).
 enum : uint32_t {
   kLitPrimary = 1u << 0,
   kLitSecondary = 1u << 1,
@@ -74,7 +75,8 @@ float lit_scale(uint32_t shape);
 float lit_fr_scale(uint32_t shape);
 // Whether the fragment shader of `shape` reads the view vector (vertex output semantics
 // 0x12-0x14): the D0 input N . H, V . H or N . V, a geometric factor (through H), a Fresnel
-// input N . H, V . H or N . V, or a positional light whose light vector a Fresnel input reads.
+// input N . H, V . H or N . V (which requires source 1 read), or a positional light whose light
+// vector a Fresnel input reads.
 constexpr bool lit_needs_view(uint32_t shape) {
   if ((shape & kLitPositional) != 0) return true;
   if ((shape & kLitSecondary) != 0 &&

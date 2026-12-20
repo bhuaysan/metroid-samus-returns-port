@@ -961,6 +961,43 @@ int main() {
         }
       }
     }
+    // A draw that reads only source 2 does not read the FR term (the primary alpha): a
+    // zero-colour light whose vector would feed FR adds nothing, so its per-light factors and
+    // its unused vector pass as before.
+    {
+      const uint32_t bits[] = {2u, 10u, 26u};  // light 2 shadow, spot light, attenuation
+      for (uint32_t bit : bits) {
+        pica::Gpu g;
+        fr_base(g, 1, 3);  // FR available, input L . N
+        set(g, 0x0C0, 0x0E300E32);  // source 2 only
+        for (uint32_t k = 0; k < 4; ++k) set(g, pica::light_reg(2) + k, 0);
+        set(g, 0x1C4, (kConfig1 & ~(1u << 19)) & ~(1u << bit));
+        pica::Combiner c;
+        const uint32_t got = pica::combiner_config(g, &c);
+        if (got != pica::kNumRegs)
+          printf("FR source 2 zero light bit %u: 0x%03X %s\n", bit, got,
+                 c.stop_why ? c.stop_why : "-");
+        CHECK(got == pica::kNumRegs && c.stop_why == nullptr && c.lit);
+        CHECK((c.lit_shape & pica::kLitFresnel) == 0 && c.lit_light[1][3] == 0);
+      }
+      // The unused light's vector is not checked: Z upper bits, a non-finite component and
+      // 0x1D4 other than 1 all pass on that draw.
+      for (uint32_t n = 0; n < 3; ++n) {
+        pica::Gpu g;
+        fr_base(g, 1, 3);
+        set(g, 0x0C0, 0x0E300E32);
+        for (uint32_t k = 0; k < 4; ++k) set(g, pica::light_reg(2) + k, 0);
+        if (n == 0) set(g, pica::light_reg(2) + 5, 0x10000);
+        else if (n == 1) set(g, pica::light_reg(2) + 4, 0x7C00);
+        else set(g, 0x1D4, 0);
+        pica::Combiner c;
+        const uint32_t got = pica::combiner_config(g, &c);
+        if (got != pica::kNumRegs)
+          printf("FR source 2 zero light vector case %u: 0x%03X %s\n", n, got,
+                 c.stop_why ? c.stop_why : "-");
+        CHECK(got == pica::kNumRegs && c.stop_why == nullptr && c.lit);
+      }
+    }
     // A positional light with a diffuse colour still stops (unchanged): checked in the lit[]
     // table above. Both tables at once: environment configuration 3, D0 and FR on, source 2 and
     // source 1 read; D0 table 0 and FR table 3 are separate.
