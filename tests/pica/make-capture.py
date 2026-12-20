@@ -78,6 +78,17 @@ linear heap after applying every MEMORY record in order, then the last line.
   fbload     the same as screens, but every FBINFO has both flags clear (no screen is loaded
              there) and GSP's load at the VBlank pair, an FBLOAD with both flags set, comes
              before the frame's closing FBINFO: the same screens, the same want-*.png
+  screens-ab the top screen is in AB (3D) mode with DMA size 3 (format 0x321), its left and
+             right framebuffers are distinct and in VRAM, and the right one is filled with other
+             pixels; the bottom screen has DMA size 3 (format 0x301) and its framebuffer is in
+             VRAM. Also writes DIR/want-top.png (the left framebuffer) and DIR/want-bottom.png,
+             both at the end of frame 1
+  fbinfo-dma3-linear
+             the same as screens-ab, with the top framebuffer in the linear heap: DMA size 3
+             stops there by name
+  fbinfo-ab-bottom
+             the same as screens-ab, with the bottom screen in AB (format 0x121): AB on the
+             bottom screen stops by name
   texcopy    the same as end, and frame 1 sends two TextureCopy commands, each followed by the
              framebuffer info GSP loads: linear heap to VRAM with gaps (input lines of 0x50 bytes,
              gap 0x10, so the last line is cut; output lines of 0x40, gap 0x20, over bytes that
@@ -147,6 +158,7 @@ def ranged(kind, addr, data):
 
 TOP_IN, BOTTOM_IN = VRAM + 0x10000, VRAM + 0x100000
 TOP_OUT, CROP_OUT, BOTTOM_OUT = LINEAR + 0x100000, LINEAR + 0x200000, LINEAR + 0x300000
+TOP_AB_LEFT, TOP_AB_RIGHT, BOTTOM_AB = VRAM + 0x200000, VRAM + 0x300000, VRAM + 0x400000
 
 
 def tiled_index(x, y, w):
@@ -209,6 +221,28 @@ def screens_frame(kind):
             (FBINFO, shown),
             gx(0x01000103, BOTTOM_IN, BOTTOM_OUT, 320 << 16 | 240, 320 << 16 | 240, 0x1000),
             (FBINFO, shown)] + load + [(FBINFO, shown)]
+
+
+def screens_ab_frame(kind):
+    """Frame 1 of 'screens-ab' and its two stop kinds. For 'screens-ab' the top screen is in AB
+    with distinct left and right framebuffers and DMA size 3 in VRAM, and the bottom screen has
+    DMA size 3 in VRAM. 'fbinfo-dma3-linear' puts the top framebuffer in the linear heap;
+    'fbinfo-ab-bottom' puts the bottom screen in AB."""
+    top = tiled(480, 400, lambda x, y: ((x - (x & 1) + 2 * (x & 1)) & 0xFF, (3 * y) & 0xFF,
+                                        (4 * x + y) & 0xFF))
+    bottom = tiled(240, 320, lambda x, y: (x & 0xFF, y & 0xFF, (x ^ y) & 0xFF))
+    linear = kind == 'fbinfo-dma3-linear'
+    top_left = TOP_OUT if linear else TOP_AB_LEFT
+    top_right = top_left if linear else TOP_AB_RIGHT
+    bottom_format = 0x121 if kind == 'fbinfo-ab-bottom' else 0x301
+    info = words(0x100, 0, top_left, top_right, 0x2D0, 0x321, 0, 0, *[0] * 8,
+                 0x100, 0, BOTTOM_AB, 0, 0x2D0, bottom_format, 0, 0, *[0] * 8)
+    right = [] if linear else [ranged(MEMORY, TOP_AB_RIGHT, counter(0x46500, 23))]
+    return [ranged(MEMORY, TOP_IN, top), ranged(MEMORY, BOTTOM_IN, bottom)] + right + [
+            gx(0x01000103, TOP_IN, top_left, 400 << 16 | 480, 400 << 16 | 480, 0x01001000),
+            (FBINFO, info),
+            gx(0x01000103, BOTTOM_IN, BOTTOM_AB, 320 << 16 | 240, 320 << 16 | 240, 0x1000),
+            (FBINFO, info), (FBINFO, info)]
 
 
 TC_SRC, TC_DST, TC_BACK = LINEAR + 0x400000, VRAM + 0x200000, LINEAR + 0x500000
@@ -927,6 +961,8 @@ def frames(kind):
                  0x02000020), (FBINFO, fb), (FBINFO, fb)]
     if kind in ('screens', 'fbinfo', 'fbload'):
         f1 = screens_frame(kind)
+    if kind in ('screens-ab', 'fbinfo-dma3-linear', 'fbinfo-ab-bottom'):
+        f1 = screens_ab_frame(kind)
     if kind in ('texcopy', 'texcopy-flags', 'texcopy-fbinfo', 'texcopy-fbinfo'):
         f1 = texcopy_frame(kind)
     if kind == 'texcopy-overlap':  # output lines of 0x40, gap 0x20 from 0x380: 0x10 bytes shared
@@ -1107,6 +1143,31 @@ def write_png(path, width, height, raw):
                 chunk(b'IDAT', zlib.compress(raw, 0)) + chunk(b'IEND', b''))
 
 
+def fbinfo_stop(p, k):
+    """The STOP line load_screens' rules give for an FBINFO payload, or None."""
+    for i, screen in enumerate(('top', 'bottom')):
+        off = 0x40 * i
+        if not (p[off + 1] & 1):
+            continue
+        if p[off] > 1:
+            return 'pica: STOP FBINFO %s header 0x%08X frame %d' % (
+                screen, struct.unpack_from('<I', p, off)[0], k)
+        e = off + 4 + 0x1C * p[off]
+        left, right, stride, fmt = struct.unpack_from('<IIII', p, e + 4)
+        mode = (fmt >> 4) & 3
+        if ((fmt & ~0x337) != 0 or (fmt & 7) != 1 or not (mode == 0 or (i == 0 and mode == 2))):
+            return 'pica: STOP FBINFO %s format 0x%08X frame %d' % (screen, fmt, k)
+        if stride != 0x2D0:
+            return 'pica: STOP FBINFO %s stride 0x%X frame %d' % (screen, stride, k)
+        rows = 400 if i == 0 else 320
+        def in_vram(addr):
+            return VRAM <= addr and addr + stride * rows <= VRAM + VRAM_SIZE
+        if (fmt >> 8 & 3) == 3 and (
+                not in_vram(left) or (i == 0 and mode == 2 and not in_vram(right))):
+            return 'pica: STOP FBINFO %s format 0x%08X frame %d' % (screen, fmt, k)
+    return None
+
+
 def expected(fr, kind, directory):
     fails = {
         'bad-header': 'capture.bin: the header is not "PICACAP", version 1, first frame at 16',
@@ -1165,8 +1226,9 @@ def expected(fr, kind, directory):
                         w[3], w[4], w[5], w[6], k)
             elif t == FBINFO and pending:
                 pending = False
-                if p[1] & 1 and struct.unpack_from('<I', p, 20)[0] != 0x121:
-                    last = 'pica: STOP FBINFO top format 0x%08X frame %d' % (struct.unpack_from('<I', p, 20)[0], k)
+                line = fbinfo_stop(p, k)
+                if line is not None:
+                    last = line
             elif t == LIST and kind == 'draw' and k == 2:
                 last = 'pica: STOP COLOR_OPERATION (0x100) frame 2'
             elif t == LIST and kind == 'after-invalidate' and k == 2:
@@ -1187,9 +1249,17 @@ def expected(fr, kind, directory):
                 break
         if last.startswith('pica: STOP'):
             break
-        if (kind, k) in (('screens', 1), ('fbload', 1), ('triangle', 3), ('cull', 3), ('textured', 3), ('textured-texcopy', 3), ('fragment', 3), ('fog', 3), ('orient', 3)):
-            for name, at, rows in (('top', TOP_OUT, 400), ('bottom', BOTTOM_OUT, 320)):
-                png(os.path.join(directory, 'want-%s.png' % name), rows, linear, at - LINEAR)
+        if (kind, k) in (('screens', 1), ('fbload', 1), ('screens-ab', 1), ('triangle', 3), ('cull', 3), ('textured', 3), ('textured-texcopy', 3), ('fragment', 3), ('fog', 3), ('orient', 3)):
+            if kind == 'screens-ab':
+                screen_mem = vram
+                at_list = (('top', TOP_AB_LEFT, 400), ('bottom', BOTTOM_AB, 320))
+                offset = VRAM
+            else:
+                screen_mem = linear
+                at_list = (('top', TOP_OUT, 400), ('bottom', BOTTOM_OUT, 320))
+                offset = LINEAR
+            for name, at, rows in at_list:
+                png(os.path.join(directory, 'want-%s.png' % name), rows, screen_mem, at - offset)
                 if kind == 'orient' and name == 'bottom':
                     orient_golden(os.path.join(directory, 'want-bottom.png'))
                 shots += 'pica-replay: wrote %s %dx240\n' % (os.path.join(directory, name + '.png'), rows)
@@ -1204,7 +1274,8 @@ def expected(fr, kind, directory):
 
 def main(argv):
     kinds = ('end', 'draw', 'triangle', 'cull', 'textured', 'fragment', 'mask', 'equation', 'repeats', 'fog', 'orient', 'transfer', 'rgba4', 'rgba8x2', 'screens',
-             'fbinfo', 'fbload', 'texcopy', 'texcopy-flags', 'texcopy-fbinfo', 'texcopy-overlap', 'texcopy-alpha',
+             'fbinfo', 'fbload', 'screens-ab', 'fbinfo-dma3-linear', 'fbinfo-ab-bottom',
+             'texcopy', 'texcopy-flags', 'texcopy-fbinfo', 'texcopy-overlap', 'texcopy-alpha',
              'texcopy-into-drawn', 'textured-texcopy', 'outside', 'after-invalidate', 'after-read', 'bad-header',
              'bad-offset', 'bad-type', 'cut', 'bad-list', 'missing', 'memfill', 'memfill-missing')
     if len(argv) != 3 or argv[2] not in kinds:

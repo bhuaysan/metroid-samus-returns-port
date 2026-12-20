@@ -274,14 +274,18 @@ void screen_written(State& s, uint32_t addr, uint32_t size) {
 // The FBINFO a DisplayTransfer causes and an FBLOAD (GSP's load at a VBlank pair, capture.cpp):
 // GSP "loads this framebuffer info entry data into GSP state once the GPU finishes processing GX
 // commands 3 or 4" when the header's flag (byte 1 bit 0) is set; the guest loads it at VBlank, as
-// Azahar does (runtime/hle/ipc_gsp.cpp, gsp_vblank). Each screen whose flag is set is loaded. The entry is the one header byte 0 names ("it sets index to (index+1) & 1. Then it writes
-// the framebuffer info entry"), 0x1C bytes from +4: word 1 the left framebuffer, 2 the right,
-// 3 the stride, 4 the format (https://www.3dbrew.org/wiki/GSP_Shared_Memory; format bits:
+// Azahar does (runtime/hle/ipc_gsp.cpp, gsp_vblank). Each screen whose flag is set is loaded. The
+// entry is the one header byte 0 names ("it sets index to (index+1) & 1. Then it writes the
+// framebuffer info entry"), 0x1C bytes from +4: word 1 the left framebuffer, 2 the right, 3 the
+// stride, 4 the format (https://www.3dbrew.org/wiki/GSP_Shared_Memory; format bits:
 // https://www.3dbrew.org/wiki/GPU/External_Registers, "Framebuffer format"). Implemented:
-// format RGB8 (bits 0-2 = 1),
-// interlacing A, or on the top screen AB with the right framebuffer the left one (the same
-// picture for both eyes), DMA size 0-2 (bits 8-9), no other bit; stride 0x2D0. Anything else
-// stops, and so does an index above 1. A screen whose flag is clear keeps what it shows.
+// format RGB8 (bits 0-2 = 1), interlacing A, or AB (bits 5-4 = 2) on the top screen with a right
+// framebuffer (the replay shows the left one); DMA size 0-2, or 3 (bits 8-9) when every
+// framebuffer the screen uses is in VRAM (the page: "FCRAM doesn't support DMA size 3 ... and will
+// show a black screen instead"); no other bit; stride 0x2D0. Anything else stops, and so does an
+// index above 1. A screen whose flag is clear keeps what it shows.
+// ASSUMPTION: a 2D screen shows the left eye of an AB (3D) top screen; flips if Azahar with the
+// 3D slider at 0 shows a picture that differs from the left framebuffer.
 // ASSUMPTION: a DisplayTransfer with a screen's flag clear changes nothing on that screen; 3dbrew
 // says GSP then "toggles the active framebuffer register", but Azahar runs this game with loads
 // at VBlank only (the flag set by the game after its DisplayTransfer is cleared at the next VBlank
@@ -296,15 +300,22 @@ bool load_screens(State& s, const uint8_t* info, uint32_t k, bool* loaded) {
     *loaded = true;
     const uint8_t* e = b + 4 + 0x1C * b[0];
     const uint32_t left = u32(e + 4), right = u32(e + 8), stride = u32(e + 12), format = u32(e + 16);
-    const uint32_t mode = format >> 4 & 3;
-    if ((format & ~0x337u) != 0 || (format & 7) != 1 || (format >> 8 & 3) == 3 ||
-        !(mode == 0 || (i == 0 && mode == 2 && right == left)))
+    const uint32_t mode = format >> 4 & 3, dma = format >> 8 & 3;
+    if ((format & ~0x337u) != 0 || (format & 7) != 1 ||
+        !(mode == 0 || (i == 0 && mode == 2)))
       return bad("pica: STOP FBINFO %s format 0x%08X frame %u", kScreen[i], format, k);
     if (stride != kRowPixels * 3)
       return bad("pica: STOP FBINFO %s stride 0x%X frame %u", kScreen[i], stride, k);
+    const uint32_t bytes = stride * kRows[i];
+    const auto in_vram = [&](uint32_t addr) {
+      return addr >= kVramBase && addr - kVramBase <= kVramSize &&
+             bytes <= kVramSize - (addr - kVramBase);
+    };
+    if (dma == 3 && (!in_vram(left) || (i == 0 && mode == 2 && !in_vram(right))))
+      return bad("pica: STOP FBINFO %s format 0x%08X frame %u", kScreen[i], format, k);
     // A screen shown from another framebuffer (or for the first time) may show another picture.
     if (s.screen[i] == nullptr || s.screen_addr[i] != left) ++s.screen_changes_of[i];
-    s.screen[i] = place(s, left, stride * kRows[i]);
+    s.screen[i] = place(s, left, bytes);
     s.screen_addr[i] = left;
     if (s.screen[i] == nullptr)
       return bad("pica: STOP FBINFO %s 0x%08X outside VRAM and the linear heap frame %u",

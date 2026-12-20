@@ -14,8 +14,8 @@ a case that must be accepted ends with "pica: END after 4 frames".
                  (STOP), exactly fitting (END), starting one byte below (STOP)
   xfer-*         the transfer's source and output overlap (STOP) or touch (END)
   info-*         framebuffer-info checks: entry index 1 (END) and 2 (STOP), the top screen's
-                 right framebuffer other than the left (STOP), the bottom screen in AB (STOP),
-                 DMA size 2 (END) and 3 (STOP)
+                 right framebuffer other than the left (END), the bottom screen in AB (STOP),
+                 DMA size 2 (END) and 3 in the linear heap (STOP)
   rows-*         a framebuffer that fits for one row, or for all 400/320 rows, up to the end of
                  the linear heap or of VRAM
   shot-*         a recording for `replay DIR <frame> top.png bottom.png`: shot-last (frame 3,
@@ -108,7 +108,7 @@ def case(kind):
     if kind == 'info-index2-bottom':
         return [transfer(), info(bottom=dict(hdr=0x102))], 'pica: STOP FBINFO bottom header 0x00000102 frame 1'
     if kind == 'info-ab-right':         # the top screen's AB with a right framebuffer of its own
-        return [transfer(), info(top=dict(right=TOP + 0x100))], 'pica: STOP FBINFO top format 0x00000121 frame 1'
+        return [transfer(), info(top=dict(right=TOP + 0x100))], END
     if kind == 'info-ab-bottom':        # AB on the bottom screen, right == left
         return ([transfer(), info(bottom=dict(right=BOTTOM, fmt=0x121))],
                 'pica: STOP FBINFO bottom format 0x00000121 frame 1')
