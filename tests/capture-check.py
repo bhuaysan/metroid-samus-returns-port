@@ -4,6 +4,7 @@
   capture-check.py DIR               the format: both headers, the index, every frame record
                                      and every record's type and size
   capture-check.py DIR --synthetic   and every field against the synthetic capture below
+  capture-check.py DIR --fbload      and the FBLOAD records of tests/guest/f_capture_fbload.c
 
 Prints "CAPTURE CHECK: PASS <n> frames, <m> records" (exit 0) or "CAPTURE CHECK: FAIL <reason>"
 (exit 1). Our own reader of the capture format; it holds no game data.
@@ -12,8 +13,8 @@ import os
 import struct
 import sys
 
-GX, LIST, MEMORY, FBINFO = 1, 2, 3, 4
-NAMES = {GX: 'GX', LIST: 'LIST', MEMORY: 'MEMORY', FBINFO: 'FBINFO'}
+GX, LIST, MEMORY, FBINFO, FBLOAD = 1, 2, 3, 4, 5
+NAMES = {GX: 'GX', LIST: 'LIST', MEMORY: 'MEMORY', FBINFO: 'FBINFO', FBLOAD: 'FBLOAD'}
 
 
 class Bad(Exception):
@@ -69,10 +70,10 @@ def parse(directory):
                 if body[8 + n:] != bytes(pad):
                     raise Bad('%s: padding is not zero' % name)
                 records.append((kind, addr, bytes(body[8:8 + n])))
-            elif kind == FBINFO:
+            elif kind in (FBINFO, FBLOAD):
                 if rsize != 8 + 0x80:
-                    raise Bad('%s: FBINFO of %d bytes' % (name, rsize))
-                records.append((FBINFO, bytes(body)))
+                    raise Bad('%s: %s of %d bytes' % (name, NAMES[kind], rsize))
+                records.append((kind, bytes(body)))
             else:
                 raise Bad('%s: unknown type %d' % (name, kind))
             p += rsize
@@ -147,7 +148,28 @@ def show(record):
         return 'GX ' + ' '.join('%08x' % w for w in record[1])
     if kind in (LIST, MEMORY):
         return '%s 0x%08x+0x%x %s' % (NAMES[kind], record[1], len(record[2]), record[2][:16].hex())
-    return 'FBINFO ' + record[1][:16].hex()
+    return NAMES[kind] + ' ' + record[1][:16].hex()
+
+
+def fbload(frames):
+    """tests/guest/f_capture_fbload.c: pair 1 loads the top screen (flag set in the FBLOAD, clear
+    in the frame's closing FBINFO, the rest equal), pair 2 the bottom one; no other FBLOAD."""
+    loads = [(f, k) for f, records in frames for k, r in enumerate(records) if r[0] == FBLOAD]
+    if [f for f, _ in loads] != [0, 1]:
+        raise Bad('FBLOAD records in frames %s, want one in frame 0 and one in frame 1' %
+                  [f for f, _ in loads])
+    for (f, k), screen in zip(loads, (0, 1)):
+        records = frames[f][1]
+        load, end = records[k][1], records[-1][1]
+        if k != len(records) - 2 or records[-1][0] != FBINFO:
+            raise Bad('frame %d: the FBLOAD is not just before the closing FBINFO' % f)
+        flags = (load[1] & 1, load[0x41] & 1)
+        if flags != ((1, 0) if screen == 0 else (0, 1)):
+            raise Bad('frame %d: FBLOAD flags top %d bottom %d' % ((f,) + flags))
+        want = bytearray(load)
+        want[0x40 * screen + 1] = 0
+        if bytes(want) != end:
+            raise Bad('frame %d: the closing FBINFO is not the FBLOAD with the flag cleared' % f)
 
 
 def compare(got, want):
@@ -163,13 +185,15 @@ def compare(got, want):
 
 
 def main(argv):
-    if len(argv) not in (2, 3) or (len(argv) == 3 and argv[2] != '--synthetic'):
-        print('usage: capture-check.py DIR [--synthetic]', file=sys.stderr)
+    if len(argv) not in (2, 3) or (len(argv) == 3 and argv[2] not in ('--synthetic', '--fbload')):
+        print('usage: capture-check.py DIR [--synthetic | --fbload]', file=sys.stderr)
         return 2
     try:
         frames = parse(argv[1])
-        if len(argv) == 3:
+        if len(argv) == 3 and argv[2] == '--synthetic':
             compare(frames, synthetic())
+        if len(argv) == 3 and argv[2] == '--fbload':
+            fbload(frames)
     except (Bad, OSError) as e:
         print('CAPTURE CHECK: FAIL %s' % e)
         return 1

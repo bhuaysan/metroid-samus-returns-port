@@ -733,6 +733,19 @@ PY
     else
       echo "FAIL: the capture of f_capture (exit $(cat "$FIX/guest-cap-e.code")):"; cat "$FIX/capture-check-e.txt"; fail=1
     fi
+    # GSP's load at a VBlank pair: FBLOAD before the frame's closing FBINFO, the flag cleared.
+    rm -rf "$FIX/cap-l"
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/f_capture_fbload.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 3 --capture "$FIX/cap-l" >"$FIX/guest-cap-l.txt" 2>&1
+    echo $? >"$FIX/guest-cap-l.code"
+    set -e
+    python3 tests/capture-check.py "$FIX/cap-l" --fbload >"$FIX/capture-check-l.txt" 2>&1
+    if [ "$(cat "$FIX/guest-cap-l.code")" -eq 4 ] &&
+       grep -qx 'CAPTURE CHECK: PASS 4 frames, 6 records' "$FIX/capture-check-l.txt"; then
+      echo "ok:   a VBlank pair records GSP's framebuffer info load (FBLOAD) and clears the flag"
+    else
+      echo "FAIL: the capture of f_capture_fbload (exit $(cat "$FIX/guest-cap-l.code")):"; cat "$FIX/capture-check-l.txt"; tail -3 "$FIX/guest-cap-l.txt"; fail=1
+    fi
     if grep -qx 'CAPTURE CHECK: PASS 5 frames, 5 records' "$FIX/capture-check-a.txt"; then
       echo "ok:   the capture of a program that draws nothing is five framebuffer-info frames"
     else
@@ -741,7 +754,9 @@ PY
     set +e
     "$BUILD/pica-replay" replay "$FIX/cap-e" >"$FIX/replay-cap-e.txt" 2>&1; rc=$?
     set -e
-    if [ "$rc" -eq 3 ] && [ "$(tail -n 1 "$FIX/replay-cap-e.txt")" = "pica: STOP FBINFO top header 0xFB000000 frame 0" ]; then
+    # Its DisplayTransfer's FBINFO has both flags clear, so no screen is loaded there
+    # (replay.cpp load_screens), and the replay goes on to frame 1's list.
+    if [ "$rc" -eq 3 ] && [ "$(tail -n 1 "$FIX/replay-cap-e.txt")" = "pica: STOP list without FINALIZE frame 1" ]; then
       echo "ok:   pica-replay replays f_capture's recording through its DisplayTransfer"
     else
       echo "FAIL: pica-replay on f_capture's recording (exit $rc):"; sed 's/^/      /' "$FIX/replay-cap-e.txt"; fail=1

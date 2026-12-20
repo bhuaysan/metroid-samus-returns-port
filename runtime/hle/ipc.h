@@ -228,6 +228,7 @@ void capture_memory(uint32_t addr, uint32_t size);      // guest bytes the GPU s
 // recording does not hold yet.
 void capture_flush(uint32_t addr, uint32_t size);
 void capture_framebuffer_info();                        // GSP's framebuffer info, as it is now
+void capture_framebuffer_load();   // the same, as GSP loads it at a VBlank pair (FBLOAD)
 // A system call is about to write these guest bytes (FSFile Read's pread): with --capture or
 // --boundary the write tracking's read-only pages there become writable first.
 void capture_will_write(uint32_t addr, uint32_t size);

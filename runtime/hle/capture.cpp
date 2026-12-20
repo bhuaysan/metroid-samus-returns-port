@@ -44,7 +44,8 @@ namespace {
 // The two files, their headers and the record types.
 constexpr uint32_t kVersion = 1;
 constexpr uint32_t kFrameMagic = 0x4D415246;   // "FRAM"
-constexpr uint32_t kRecordGx = 1, kRecordList = 2, kRecordMemory = 3, kRecordFbInfo = 4;
+constexpr uint32_t kRecordGx = 1, kRecordList = 2, kRecordMemory = 3, kRecordFbInfo = 4,
+                   kRecordFbLoad = 5;
 constexpr uint32_t kFbInfoBytes = 0x80;   // client 0's top (+0x200) and bottom (+0x240) blocks
 
 FILE* g_data = nullptr;    // DIR/capture.bin
@@ -865,6 +866,16 @@ void capture_flush(uint32_t addr, uint32_t size) {
 void capture_framebuffer_info() {
   if (!g_on) return;
   fbinfo();
+}
+
+// FBLOAD: the framebuffer info as GSP loads it at a VBlank pair, before it clears the flags
+// (ipc_gsp.cpp, gsp_vblank); the same 0x80 bytes as FBINFO.
+void capture_framebuffer_load() {
+  if (!g_on) return;
+  const uint8_t* info = gsp_framebuffer_info();
+  if (info == nullptr) return;   // gsp_vblank loads nothing before the block is mapped
+  record(kRecordFbLoad, kFbInfoBytes);
+  put(info, kFbInfoBytes);
 }
 
 void capture_frame(uint32_t frame) {

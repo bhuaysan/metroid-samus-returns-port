@@ -22,8 +22,9 @@
 //           image to our image (pica::texture_copy), after both ranges are synced, and is
 //           followed by its FBINFO too. Every other GX command, and a transfer of another kind,
 //           has no implementation yet and stops by name.
-//   FBINFO  the one a DisplayTransfer causes loads the screens (load_screens); the others, at a
-//           frame's end, are what the game wrote and change nothing.
+//   FBINFO  the one a DisplayTransfer causes loads the screens whose flag is set (load_screens);
+//           the others, at a frame's end, are what the game wrote and change nothing.
+//   FBLOAD  GSP's load at a VBlank pair: loads the screens whose flag is set (load_screens).
 #include "replay.h"
 
 #include <GLES3/gl32.h>
@@ -45,7 +46,7 @@ namespace {
 
 // The capture format: the headers, the frame record and the record types.
 constexpr uint32_t kVersion = 1, kFrameMagic = 0x4D415246;  // "FRAM"
-constexpr uint32_t kGx = 1, kList = 2, kMemory = 3, kFbInfo = 4;
+constexpr uint32_t kGx = 1, kList = 2, kMemory = 3, kFbInfo = 4, kFbLoad = 5;
 constexpr uint32_t kFbInfoBytes = 0x80;
 // VRAM at 0x1F000000, 0x600000 bytes (3dbrew "Memory layout",
 // https://www.3dbrew.org/wiki/Memory_layout, listed in docs/reference/SOURCES.md); the linear
@@ -222,9 +223,10 @@ bool check_frame(const uint8_t* frame, uint32_t size, uint32_t k) {
       for (uint64_t i = 16 + n; i < rsize; ++i)
         if (frame[p + i] != 0) return bad("frame %u record %u: padding is not zero", k, count);
     }
-    if (type == kFbInfo && rsize != 8 + kFbInfoBytes)
-      return bad("frame %u record %u: FBINFO of %u bytes", k, count, rsize);
-    if (type < kGx || type > kFbInfo) return bad("frame %u record %u: unknown type %u", k, count, type);
+    if ((type == kFbInfo || type == kFbLoad) && rsize != 8 + kFbInfoBytes)
+      return bad("frame %u record %u: %s of %u bytes", k, count,
+                 type == kFbInfo ? "FBINFO" : "FBLOAD", rsize);
+    if (type < kGx || type > kFbLoad) return bad("frame %u record %u: unknown type %u", k, count, type);
     last = type;
     p += rsize;
   }
@@ -269,22 +271,29 @@ void screen_written(State& s, uint32_t addr, uint32_t size) {
       ++s.screen_changes_of[i];
 }
 
-// The FBINFO a DisplayTransfer causes: GSP "loads this framebuffer info entry data into GSP state
-// once the GPU finishes processing GX commands 3 or 4" when the header's flag (byte 1 bit 0) is
-// set. The entry is the one header byte 0 names ("it sets index to (index+1) & 1. Then it writes
+// The FBINFO a DisplayTransfer causes and an FBLOAD (GSP's load at a VBlank pair, capture.cpp):
+// GSP "loads this framebuffer info entry data into GSP state once the GPU finishes processing GX
+// commands 3 or 4" when the header's flag (byte 1 bit 0) is set; the guest loads it at VBlank, as
+// Azahar does (runtime/hle/ipc_gsp.cpp, gsp_vblank). Each screen whose flag is set is loaded. The entry is the one header byte 0 names ("it sets index to (index+1) & 1. Then it writes
 // the framebuffer info entry"), 0x1C bytes from +4: word 1 the left framebuffer, 2 the right,
 // 3 the stride, 4 the format (https://www.3dbrew.org/wiki/GSP_Shared_Memory; format bits:
 // https://www.3dbrew.org/wiki/GPU/External_Registers, "Framebuffer format"). Implemented:
 // format RGB8 (bits 0-2 = 1),
 // interlacing A, or on the top screen AB with the right framebuffer the left one (the same
 // picture for both eyes), DMA size 0-2 (bits 8-9), no other bit; stride 0x2D0. Anything else
-// stops, and so does a clear flag (GSP then "toggles the active framebuffer", which is not
-// modelled).
-bool load_screens(State& s, const uint8_t* info, uint32_t k) {
+// stops, and so does an index above 1. A screen whose flag is clear keeps what it shows.
+// ASSUMPTION: a DisplayTransfer with a screen's flag clear changes nothing on that screen; 3dbrew
+// says GSP then "toggles the active framebuffer register", but Azahar runs this game with loads
+// at VBlank only (the flag set by the game after its DisplayTransfer is cleared at the next VBlank
+// with no GX command finishing in between); flips if a screen's picture differs from Azahar's.
+// *loaded: whether a screen was loaded.
+bool load_screens(State& s, const uint8_t* info, uint32_t k, bool* loaded) {
+  *loaded = false;
   for (int i = 0; i < 2; ++i) {
     const uint8_t* b = info + 0x40 * i;
-    if ((b[1] & 1) == 0 || b[0] > 1)
-      return bad("pica: STOP FBINFO %s header 0x%08X frame %u", kScreen[i], u32(b), k);
+    if ((b[1] & 1) == 0) continue;
+    if (b[0] > 1) return bad("pica: STOP FBINFO %s header 0x%08X frame %u", kScreen[i], u32(b), k);
+    *loaded = true;
     const uint8_t* e = b + 4 + 0x1C * b[0];
     const uint32_t left = u32(e + 4), right = u32(e + 8), stride = u32(e + 12), format = u32(e + 16);
     const uint32_t mode = format >> 4 & 3;
@@ -310,11 +319,12 @@ bool act(State& s, const uint8_t* r, uint32_t k, uint32_t index, bool* stop) {
   const bool expecting = s.expect_next < s.expect_end;
   const Expected* want = expecting ? &s.expected[s.expect_next] : nullptr;
   const char* gx = s.gx < 6 ? kGxNames[s.gx] : "";
-  if (type == kGx || type == kFbInfo) {
+  if (type == kGx || type == kFbInfo || type == kFbLoad) {
     if (type == kFbInfo && want != nullptr && want->type == kFbInfo) {
       ++s.expect_next;
       *stop = true;
-      if (!load_screens(s, r + 8, k)) return false;
+      bool loaded = false;
+      if (!load_screens(s, r + 8, k, &loaded)) return false;
       ++s.screen_changes;  // a DisplayTransfer's output, now on the screens
       *stop = false;
       return true;
@@ -322,6 +332,14 @@ bool act(State& s, const uint8_t* r, uint32_t k, uint32_t index, bool* stop) {
     if (expecting)
       return bad("frame %u record %u: GX %s is not followed by the records it causes", k, index, gx);
     if (type == kFbInfo) return true;
+    if (type == kFbLoad) {
+      *stop = true;
+      bool loaded = false;
+      if (!load_screens(s, r + 8, k, &loaded)) return false;
+      if (loaded) ++s.screen_changes;  // another framebuffer may be shown now
+      *stop = false;
+      return true;
+    }
     uint32_t w[8];
     memcpy(w, r + 8, sizeof w);
     s.gx = w[0] & 0xFF;
