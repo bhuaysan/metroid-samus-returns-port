@@ -102,16 +102,18 @@ int main() {
           got[0][0][3] == 60);
   }
 
-  // A LOOP inside a CALL, ending at the function's last instruction: INT1.x = 2, aL = 1 + k,
-  // indexing c21, c22, c23 = 3, 4, 5; the function returns to the caller after the loop.
+  // A LOOP inside a CALL, its target the function's second-to-last instruction: INT1.x = 2,
+  // aL = 1 + k, indexing c21, c22, c23 = 3, 4, 5; the function returns after the loop and the
+  // NOP that follows its target.
   {
     pica::Gpu g;
     const uint32_t code[] = {
-        call(8, 3), f1(kMov, o(0), r(0), 0, 0), kEnd,
+        call(8, 4), f1(kMov, o(0), r(0), 0, 0), kEnd,
         kNop,       kNop,                       kNop,
         kNop,       kNop,                       loop(1, 10),
-        f1(kMov, r(1), c(20), 0, 0, 3),         f1(kAdd, r(0), r(0), r(1), 0)};
-    load(g, code, 11, kD, 1);
+        f1(kMov, r(1), c(20), 0, 0, 3),         f1(kAdd, r(0), r(0), r(1), 0),
+        kNop};
+    load(g, code, 12, kD, 1);
     const uint32_t at[4] = {20, 21, 22, 23};
     const float val[4] = {0, 3, 4, 5};
     for (uint32_t k = 0; k < 4; ++k) uniform(g, at[k], val[k], val[k], val[k], val[k]);

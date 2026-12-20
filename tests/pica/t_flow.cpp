@@ -78,7 +78,7 @@ Run run(const uint32_t* code, uint32_t n, uint32_t bools, const float v0[4]) {
 
 // Program with integer uniform `index` = (x, y, z), constants c10-c15 and c20-c23 for LOOP.
 Run run_loop(const uint32_t* code, uint32_t n, uint32_t index, uint32_t x, uint32_t y,
-             uint32_t z) {
+             uint32_t z, uint32_t bools = 0) {
   pica::Gpu g;
   load(g, code, n, kD, 1);
   uniforms(g);
@@ -88,7 +88,7 @@ Run run_loop(const uint32_t* code, uint32_t n, uint32_t index, uint32_t x, uint3
   uniform(g, 22, 4, 4, 4, 4);
   uniform(g, 23, 5, 5, 5, 5);
   int_uniform(g, index, x, y, z);
-  config(g, 0, 0, 7, kMap);
+  config(g, 0, bools, 7, kMap);
   pica::VshConfig v;
   CHECK(pica::vsh_config(g, &v) == pica::kNumRegs);
   float in[16][4] = {};
@@ -184,16 +184,56 @@ int main() {
   CHECK(r.run == pica::kNumRegs && r.glsl == pica::kNumRegs);
   CHECK(vec_is(r.out[0], 60, 60, 60, 60));
 
-  // A LOOP inside a CALL, ending at the function's last instruction: INT1.x = 2, aL = 1 + k,
-  // indexing c21, c22, c23 = 3, 4, 5; the function returns to the caller after the loop.
+  // A LOOP inside a CALL, its target the function's second-to-last instruction: INT1.x = 2,
+  // aL = 1 + k, indexing c21, c22, c23 = 3, 4, 5; the function returns after the loop and the
+  // NOP that follows its target.
   const uint32_t code_loop_call[] = {
-      call(8, 3), f1(kMov, o(0), vt::r(0), 0, 0), kEnd,
+      call(8, 4), f1(kMov, o(0), vt::r(0), 0, 0), kEnd,
       kNop,       kNop,                           kNop,
       kNop,       kNop,                           loop(1, 10),
-      f1(kMov, vt::r(1), c(20), 0, 0, 3),         f1(kAdd, vt::r(0), vt::r(0), vt::r(1), 0)};
-  r = run_loop(code_loop_call, 11, 1, 2, 1, 1);
+      f1(kMov, vt::r(1), c(20), 0, 0, 3),         f1(kAdd, vt::r(0), vt::r(0), vt::r(1), 0),
+      kNop};
+  r = run_loop(code_loop_call, 12, 1, 2, 1, 1);
   CHECK(r.run == pica::kNumRegs && r.glsl == pica::kNumRegs);
   CHECK(vec_is(r.out[0], 12, 12, 12, 12));
+
+  // An IF whose body's last instruction is a LOOP target, with an else part: the page's control
+  // flow sends the incremented PC to every stack, so the IF entry pops at the first loop back
+  // (LOOP still wins the PC); on the final iteration it is gone, and the PC goes on at the
+  // instruction after the target, the else part. o1 = 10 + 10 from the loop, o0 = 30 from the
+  // else part. The translation stops at the LOOP, whose earlier iteration changes the flow.
+  const uint32_t code_loop_if[] = {
+      ifu(0, 5, 1),                    // 0 IFU b0: body [1, 5), else [5, 6)
+      loop(0, 4),                      // 1 LOOP i0, DST 4: body [2, 5), INT0.x = 1
+      f1(kAdd, vt::r(0), c(1), vt::r(0), 0),  // 2 r0 += 10
+      kNop,                            // 3
+      f1(kMov, o(1), vt::r(0), 0, 0),  // 4 loop target: o1 = r0
+      f1(kMov, o(0), c(3), 0, 0),      // 5 else part: o0 = 30
+      kEnd};                           // 6
+  r = run_loop(code_loop_if, 7, 0, 1, 0, 0, 1);
+  CHECK(r.run == pica::kNumRegs && r.glsl != pica::kNumRegs);
+  CHECK(vec_is(r.out[0], 30, 30, 30, 30) && vec_is(r.out[1], 20, 20, 20, 20));
+  CHECK(vsh_line_is(r.glsl, "pica: STOP vertex shader LOOP (0x29) at word 1 frame 0"));
+
+  // A CALL whose function's last instruction is a LOOP target: the CALL entry pops at the first
+  // loop back (LOOP still wins the PC), so the final iteration leaves the loop at the word after
+  // the function instead of returning: o2 = 10 + 10, o0 = 30 from that next word, o1 stays 0.
+  // The translation stops at the LOOP.
+  const uint32_t code_loop_call_end[] = {
+      call(4, 3),                      // 0 CALL function [4, 7)
+      f1(kMov, o(1), vt::r(0), 0, 0),  // 1 caller after return: o1 = r0
+      f1(kMov, o(0), c(2), 0, 0),      // 2 caller: o0 = 20
+      kEnd,                            // 3
+      loop(0, 6),                      // 4 function: LOOP i0, DST 6 (last function word)
+      f1(kAdd, vt::r(0), c(1), vt::r(0), 0),  // 5 r0 += 10
+      f1(kMov, o(2), vt::r(0), 0, 0),  // 6 loop target: o2 = r0
+      f1(kMov, o(0), c(3), 0, 0),      // 7 after the function: o0 = 30
+      kEnd};                           // 8
+  r = run_loop(code_loop_call_end, 9, 0, 1, 0, 0);
+  CHECK(r.run == pica::kNumRegs && r.glsl != pica::kNumRegs);
+  CHECK(vec_is(r.out[0], 30, 30, 30, 30) && vec_is(r.out[1], 0, 0, 0, 0) &&
+        vec_is(r.out[2], 20, 20, 20, 20));
+  CHECK(vsh_line_is(r.glsl, "pica: STOP vertex shader LOOP (0x29) at word 4 frame 0"));
 
   // aL outside a LOOP, here after one, stops by name in both.
   const uint32_t code_al_after[] = {loop(0, 1), f1(kMov, vt::r(1), c(10), 0, 0),

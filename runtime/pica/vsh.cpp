@@ -137,12 +137,18 @@ struct Flow {
   uint32_t loop_at[4], loop_to[4], loop_left[4], loop_step[4];
 };
 
-bool same(const Flow& a, const Flow& b) {
-  if (a.ifs != b.ifs || a.calls != b.calls || a.loops != b.loops) return false;
+// Whether two flows hold the same IF and CALL stacks (the LOOP stack changes between iterations).
+bool same_if_call(const Flow& a, const Flow& b) {
+  if (a.ifs != b.ifs || a.calls != b.calls) return false;
   for (uint32_t k = 0; k < a.ifs; ++k)
     if (a.if_at[k] != b.if_at[k] || a.if_to[k] != b.if_to[k]) return false;
   for (uint32_t k = 0; k < a.calls; ++k)
     if (a.call_at[k] != b.call_at[k] || a.call_to[k] != b.call_to[k]) return false;
+  return true;
+}
+
+bool same(const Flow& a, const Flow& b) {
+  if (!same_if_call(a, b) || a.loops != b.loops) return false;
   for (uint32_t k = 0; k < a.loops; ++k)
     if (a.loop_at[k] != b.loop_at[k] || a.loop_to[k] != b.loop_to[k] ||
         a.loop_left[k] != b.loop_left[k] || a.loop_step[k] != b.loop_step[k])
@@ -190,18 +196,21 @@ constexpr uint32_t kNoJump = 0xFFFFFFFF;
 // propagated). Probably a hardware bug."
 uint32_t next_pc(Flow& f, uint32_t pc, uint32_t jump, int32_t* al = nullptr) {
   const uint32_t n = pc + 1;
-  uint32_t if_pc = n, call_pc = n, pops = 0;
+  uint32_t if_pc = n, call_pc = n, pops = 0, loop_pc = n;
+  bool loop_repeat = false;
   if (f.loops != 0 && f.loop_at[f.loops - 1] == n) {
     const uint32_t top = f.loops - 1;
     if (al) *al += int32_t(f.loop_step[top]);
-    // A LOOP that repeats has the highest priority (above IF, CALL and JMP) and goes back to
-    // its body start; when none remain it pops and leaves the PC at n for the other checks.
     if (f.loop_left[top] != 0) {
       --f.loop_left[top];
-      return f.loop_to[top];
+      loop_pc = f.loop_to[top];
+      loop_repeat = true;
+    } else {
+      --f.loops;
     }
-    --f.loops;
   }
+  // The IF and CALL stacks are checked at n whether or not the LOOP repeats; the updated PC
+  // of the highest priority wins below.
   const bool if_pop = f.ifs != 0 && f.if_at[f.ifs - 1] == n;
   if (if_pop) if_pc = f.if_to[--f.ifs];
   while (f.calls != 0 && f.call_at[f.calls - 1] == call_pc) {
@@ -209,7 +218,7 @@ uint32_t next_pc(Flow& f, uint32_t pc, uint32_t jump, int32_t* al = nullptr) {
     ++pops;
   }
   if (pops >= 4) return kNoJump;
-  return if_pop ? if_pc : pops ? call_pc : jump != kNoJump ? jump : n;
+  return loop_repeat ? loop_pc : if_pop ? if_pc : pops ? call_pc : jump != kNoJump ? jump : n;
 }
 
 // A growing text, for the GLSL source. A host without the memory for it ends the process.
@@ -645,6 +654,10 @@ int block(Walk& w, Text* t, uint32_t start, uint32_t end, uint32_t cont, Flow& f
       }
       const int rb = block(w, t, pc + 1, d + 1, next, fb, call);
       if (rb == kFail) return kFail;
+      // Every repetition starts with the IF and CALL stacks the first iteration had. A target
+      // at an enclosing IF or CALL boundary pops that entry on the first repetition, so a later
+      // iteration starts without it; the final-iteration walk above cannot express that flow.
+      if (rb == kOn && x != 0 && !same_if_call(fb, fl)) return w.fail(pc);
       if (t) {
         if (rb == kOn) put(*t, "    aL += %u;\n", z);
         put(*t, "  }\n");
