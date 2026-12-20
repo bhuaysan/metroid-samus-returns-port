@@ -57,6 +57,10 @@ linear heap after applying every MEMORY record in order, then the last line.
              axes (orient_golden), and prints the memory line from this file's own rasterizer
              (orient_rasterize), so that the image and the bytes of the render target each pin
              the chain from the vertices to the screen
+  memfill    the same as end, and frame 1 sends two MemoryFills (GSP Shared Memory, "MemoryFill"),
+             each followed by the MEMORY records of the bytes the guest filled: one into VRAM with
+             buffer 1 skipped (start 0), one with both buffers, in the linear heap and in VRAM
+  memfill-missing  the same with the first fill's record left out: a named FAIL
   transfer   the same, and frame 1 sends a DisplayTransfer of a kind not implemented (flipped)
   screens    the same, and frame 1 sends three kinds of DisplayTransfer (2x1 downscale, crop,
              plain) from tiled buffers we filled, with framebuffer info for both screens; also
@@ -884,6 +888,15 @@ def frames(kind):
               (FBINFO, fb), (FBINFO, fb)]
     if kind == 'outside':
         f1 = [ranged(MEMORY, 0x08000000, counter(8, 5)), (FBINFO, fb)]
+    if kind in ('memfill', 'memfill-missing'):
+        fill = lambda value, n: words(*[value] * (n // 4))   # a 32-bit fill, control 0x201
+        f1 = [gx(0x01000102, V + 0x2000, 0x11223344, V + 0x2100, 0, 0, 0, 0x201),
+              ranged(MEMORY, V + 0x2000, fill(0x11223344, 0x100)),
+              gx(0x01000102, L + 0x3000, 0xAABBCCDD, L + 0x3040, V + 0x4000, 0x55667788, V + 0x4080,
+                 0x201 | 0x201 << 16),
+              ranged(MEMORY, L + 0x3000, fill(0xAABBCCDD, 0x40)),
+              ranged(MEMORY, V + 0x4000, fill(0x55667788, 0x80)),
+              (FBINFO, fb)]
     f2 = [ranged(MEMORY, L + 0x80, counter(0x10, 6)),               # overwrites part of frame 0's
           *([ranged(MEMORY, V + 0x3000, counter(0x80, 8)),          # 'draw': 8 vertices,
              ranged(MEMORY, L + 0x400, words(0x00060005, 0x0007))]  #   indices 5, 6, 7
@@ -1032,6 +1045,7 @@ def expected(fr, kind, directory):
         'cut': 'frame 1 record 0: size 140',
         'bad-list': 'frame 2 record 4: LIST 0x30000208+0x20, but GX ProcessCommandList names LIST 0x30000200+0x20',
         'missing': 'frame 2 record 2: GX FlushCacheRegions is not followed by the records it causes',
+        'memfill-missing': 'frame 1 record 1: GX MemoryFill is not followed by the records it causes',
     }
     if kind in fails:
         line = fails[kind]
@@ -1122,7 +1136,7 @@ def main(argv):
     kinds = ('end', 'draw', 'triangle', 'cull', 'textured', 'fragment', 'mask', 'equation', 'repeats', 'fog', 'orient', 'transfer', 'screens',
              'fbinfo', 'texcopy', 'texcopy-flags', 'texcopy-fbinfo', 'texcopy-overlap', 'texcopy-alpha',
              'texcopy-into-drawn', 'textured-texcopy', 'outside', 'after-invalidate', 'after-read', 'bad-header',
-             'bad-offset', 'bad-type', 'cut', 'bad-list', 'missing')
+             'bad-offset', 'bad-type', 'cut', 'bad-list', 'missing', 'memfill', 'memfill-missing')
     if len(argv) != 3 or argv[2] not in kinds:
         print('usage: make-capture.py DIR {%s}' % ','.join(kinds), file=sys.stderr)
         return 2
@@ -1140,6 +1154,8 @@ def main(argv):
         fr[2][4] = (t, struct.pack('<I', LINEAR + 0x208) + p[4:])
     if kind == 'missing':  # frame 2's FlushCacheRegions without its MEMORY record
         del fr[2][2]
+    if kind == 'memfill-missing':  # frame 1's first MemoryFill without its MEMORY record
+        del fr[1][1]
     write(argv[1], fr, kind)
     sys.stdout.write(expected(fr, kind, argv[1]))
     return 0

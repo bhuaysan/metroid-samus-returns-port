@@ -400,8 +400,19 @@ bool act(State& s, const uint8_t* r, uint32_t k, uint32_t index, bool* stop) {
       screen_written(s, w[2], out_bytes);
       // GSP loads the framebuffer info "once the GPU finishes processing GX commands 3 or 4".
       s.expected[s.expect_end++] = {kFbInfo, 0, 0};
-    } else if (s.gx < 6) {  // MemoryFill
-      return bad("pica: STOP GX %s frame %u", kGxNames[s.gx], k);
+    } else if (s.gx == 2) {  // MemoryFill: words 1-3 buffer 0 start, value, end; 4-6 buffer 1
+      // 3dbrew "GSP Shared Memory", MemoryFill (listed in docs/reference/SOURCES.md): "If the
+      // start address for a buffer is 0, that buffer is skipped". The guest fills the buffers and
+      // records each one's bytes (runtime/hle/ipc_gsp.cpp, gx_memory_fill), so the fill is the
+      // MEMORY records announced here, applied as any other: the value and the fill width are
+      // the guest's business, not the replay's.
+      for (int b = 0; b < 2; ++b) {
+        const uint32_t start = w[1 + 3 * b], end = w[3 + 3 * b];
+        if (start == 0) continue;
+        if (end <= start)
+          return bad("pica: STOP GX MemoryFill buffer %d 0x%08X to 0x%08X frame %u", b, start, end, k);
+        s.expected[s.expect_end++] = {kMemory, start, end - start};
+      }
     } else {
       return bad("pica: STOP GX 0x%02X frame %u", s.gx, k);
     }
