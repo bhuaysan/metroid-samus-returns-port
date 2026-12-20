@@ -129,7 +129,9 @@ for case in "end|0|pica: END after 4 frames" \
             "memfill|0|pica: END after 4 frames" \
             "memfill-missing|2|pica-replay: FAIL frame 1 record 1: GX MemoryFill is not followed by the records it causes" \
             "rgba4|0|pica: END after 4 frames" \
-            "rgba8x2|0|pica: END after 4 frames"; do
+            "rgba8x2|0|pica: END after 4 frames" \
+            "fbinfo-dma3-linear|3|pica: STOP FBINFO top format 0x00000321 frame 1" \
+            "fbinfo-ab-bottom|3|pica: STOP FBINFO bottom format 0x00000121 frame 1"; do
   kind=${case%%|*}; kinds="$kinds $kind"
   rm -f "$FIX/rec-$kind.ok" "$FIX/rec-$kind.bad"
   ( rest=${case#*|}; want=${rest%%|*}; last=${rest#*|}
@@ -153,8 +155,8 @@ for kind in $kinds; do
     brep="$brep $kind"; cat "$FIX/rec-$kind.bad" 2>/dev/null || echo "      $kind: no result"
   fi
 done
-if [ "$nrep" -eq 22 ]; then
-  echo "ok:   pica-replay replays 22 synthetic recordings: five ENDs, ten named STOPs, seven named FAILs"
+if [ "$nrep" -eq 24 ]; then
+  echo "ok:   pica-replay replays 24 synthetic recordings: five ENDs, twelve named STOPs, seven named FAILs"
 else
   echo "FAIL: pica-replay replay:$brep"; fail=1
 fi
@@ -278,6 +280,24 @@ if [ "$rc" -eq 0 ] && cmp -s "$FIX/rec-fbload.want" "$FIX/rec-fbload.got" && [ "
 else
   echo "FAIL: pica-replay fbload (exit $rc, compares $ct $cb):"
   cat "$FIX/rec-fbload.got" "$FIX/rec-fbload-top.txt" "$FIX/rec-fbload-bottom.txt" | sed 's/^/      /'; fail=1
+fi
+# The top screen in AB (3D) mode with distinct left and right framebuffers and DMA size 3 in VRAM,
+# and the bottom screen with DMA size 3 in VRAM: the replay shows the left framebuffer and the
+# bottom screen exactly (tolerance 0).
+rm -rf "$FIX/rec-screens-ab"
+genfix "$FIX/rec-screens-ab" python3 tests/pica/make-capture.py "$FIX/rec-screens-ab" screens-ab >"$FIX/rec-screens-ab.want"
+set +e
+"$PR" replay "$FIX/rec-screens-ab" 1 "$FIX/rec-screens-ab/top.png" "$FIX/rec-screens-ab/bottom.png" \
+  >"$FIX/rec-screens-ab.got" 2>&1; rc=$?
+"$PR" compare "$FIX/rec-screens-ab/top.png" "$FIX/rec-screens-ab/want-top.png" 0 >"$FIX/rec-screens-ab-top.txt" 2>&1; ct=$?
+"$PR" compare "$FIX/rec-screens-ab/bottom.png" "$FIX/rec-screens-ab/want-bottom.png" 0 >"$FIX/rec-screens-ab-bottom.txt" 2>&1; cb=$?
+set -e
+if [ "$rc" -eq 0 ] && cmp -s "$FIX/rec-screens-ab.want" "$FIX/rec-screens-ab.got" && [ "$ct" -eq 0 ] &&
+   [ "$cb" -eq 0 ] && [ "$(tail -n 1 "$FIX/rec-screens-ab.got")" = "pica: END after 4 frames" ]; then
+  echo "ok:   pica-replay shows the left eye of an AB top screen and accepts DMA size 3 in VRAM"
+else
+  echo "FAIL: pica-replay screens-ab (exit $rc, compares $ct $cb):"
+  cat "$FIX/rec-screens-ab.got" "$FIX/rec-screens-ab-top.txt" "$FIX/rec-screens-ab-bottom.txt" | sed 's/^/      /'; fail=1
 fi
 # Native resolution (runtime/pica/replay/targets.h, native_screens; PICA_REPLAY_NATIVE=1): the same
 # recording's screens, from memory (no buffer is drawn), as presented: 640x384 and 640x480, each
