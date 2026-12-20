@@ -1,11 +1,14 @@
 #!/bin/sh
 # Run one command of the loop in a sandbox (bubblewrap).
 #
-# Usage: sh tools/loop/sandbox.sh [--net] [--out <dir>] [--ro <source> <target>]... <tree> -- <command...>
+# Usage: sh tools/loop/sandbox.sh [--net] [--out <dir>] [--ccache <dir>] [--ro <source> <target>]... <tree> -- <command...>
 #
 #   <tree>    the only project directory the command may write; it starts there
 #   --out     a directory for the command's results, mounted at /out
 #   --ro      one more path, read-only
+#   --ccache  a directory for ccache, writable at $HOME/.cache/ccache (CCACHE_DIR). Without it a
+#             build in the sandbox compiles without a cache (CCACHE_DISABLE=1): the driver's own
+#             checks must not take objects a session could have written.
 #   --net     Pi, and the network through tools/loop/netproxy.py: the hosts of ALLOWED-HOSTS and
 #             the model API. Without it there is no network at all.
 #
@@ -39,7 +42,7 @@ for tool in bwrap socat python3 jq; do
 done
 
 # bwrap reads its arguments from a file; "$@" keeps the command alone.
-net=0 out="" tree=""
+net=0 out="" tree="" ccache=""
 tmp=$(mktemp -d)
 : >"$tmp/ro"
 proxy="" box=""
@@ -50,6 +53,9 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --net) net=1; shift ;;
     --out) out=$2; shift 2 ;;
+    --ccache)
+      [ -d "${2:-}" ] || die "no such directory: ${2:-none given}"
+      ccache=$(CDPATH= cd -- "$2" && pwd -P); shift 2 ;;
     --ro)
       [ -e "$2" ] || die "no such path: $2"
       printf '%s\0%s\0%s\0' --ro-bind "$2" "$3" >>"$tmp/ro"; shift 3 ;;
@@ -90,6 +96,11 @@ path=/usr/bin:/usr/sbin
   [ ! -d "$SDK/build-tools" ] || printf '%s\0' --setenv ANDROID_SDK "$SDK"
   cat "$tmp/ro"
   [ -z "$out" ] || printf '%s\0' --bind "$out" /out
+  if [ -n "$ccache" ]; then
+    printf '%s\0' --bind "$ccache" "$HOME/.cache/ccache" --setenv CCACHE_DIR "$HOME/.cache/ccache"
+  else
+    printf '%s\0' --setenv CCACHE_DISABLE 1
+  fi
 } >"$tmp/args"
 
 if [ "$net" -eq 1 ]; then
