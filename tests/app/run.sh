@@ -134,6 +134,12 @@ if sh tests/app/check-banana.sh "$BUILD/app/msr-import" "$FIX/banana" >"$FIX/ban
 else
   echo "FAIL: tests/app/check-banana.sh:"; grep -v '^ok:' "$FIX/banana.txt" | sed 's/^/      /' | tail -n 12; fail=1
 fi
+# The Linux arm64 build script with a stand-in podman (no image or container here).
+if sh tests/app/check-linux-build.sh "$FIX/linux-build" >"$FIX/linux-build.txt" 2>&1; then
+  grep '^ok:' "$FIX/linux-build.txt"
+else
+  echo "FAIL: tests/app/check-linux-build.sh:"; grep -v '^ok:' "$FIX/linux-build.txt" | sed 's/^/      /' | tail -n 20; fail=1
+fi
 set +e
 timeout -s KILL 60 "$BUILD/app/t_linux_kms" >"$FIX/t_linux_kms.txt" 2>&1; tlk=$?
 timeout -s KILL 60 "$BUILD/app/t_linux_cli" >"$FIX/t_linux_cli.txt" 2>&1; tlc=$?
