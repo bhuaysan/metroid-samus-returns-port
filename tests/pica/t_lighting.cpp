@@ -911,6 +911,56 @@ int main() {
       CHECK(vec(c.lit_light[0], 0, 3, 5) && c.lit_light[0][3] == 1);
       CHECK(c.lit_light[1][3] == 1);
     }
+    // A zero-colour light whose vector a Fresnel input reads still contributes the FR term:
+    // its per-light shadow, spot light and distance attenuation enabled stop at CONFIG1, as on
+    // a coloured light. With FR unavailable or input N . V (no light vector read), they pass.
+    {
+      const struct {
+        uint32_t bit;
+        const char* why;
+      } flags[] = {
+          {2, kLightShadow},  // light 2's shadow
+          {10, kSpot},        // light 2's spot light
+          {26, kAtten},       // light 2's distance attenuation
+      };
+      for (uint32_t sel : {0u, 1u, 3u}) {
+        for (const auto& f : flags) {
+          pica::Gpu g;
+          fr_base(g, 1, sel);
+          for (uint32_t k = 0; k < 4; ++k) set(g, pica::light_reg(2) + k, 0);
+          set(g, 0x1C4, (kConfig1 & ~(1u << 19)) & ~(1u << f.bit));
+          pica::Combiner c;
+          const uint32_t got = pica::combiner_config(g, &c);
+          const bool ok = got == 0x1C4 && c.stop_why != nullptr &&
+                          strcmp(c.stop_why, f.why) == 0;
+          if (!ok)
+            printf("FR zero light sel %u bit %u: 0x%03X %s\n", sel, f.bit, got,
+                   c.stop_why ? c.stop_why : "-");
+          CHECK(ok);
+        }
+        pica::Gpu g;
+        fr_base(g, 1, sel);
+        for (uint32_t k = 0; k < 4; ++k) set(g, pica::light_reg(2) + k, 0);
+        pica::Combiner c;
+        CHECK(pica::combiner_config(g, &c) == pica::kNumRegs && c.lit &&
+              c.lit_light[1][3] != 0);
+      }
+      for (uint32_t env : {0u, 2u, 4u, 1u}) {
+        const uint32_t sel = env == 1 ? 2 : 3;
+        for (const auto& f : flags) {
+          pica::Gpu g;
+          fr_base(g, env, sel);
+          for (uint32_t k = 0; k < 4; ++k) set(g, pica::light_reg(2) + k, 0);
+          set(g, 0x1C4, (kConfig1 & ~(1u << 19)) & ~(1u << f.bit));
+          pica::Combiner c;
+          const uint32_t got = pica::combiner_config(g, &c);
+          if (got != pica::kNumRegs)
+            printf("FR no light vector env %u sel %u bit %u: 0x%03X %s\n", env, sel, f.bit,
+                   got, c.stop_why ? c.stop_why : "-");
+          CHECK(got == pica::kNumRegs && c.lit && c.stop_why == nullptr);
+        }
+      }
+    }
     // A positional light with a diffuse colour still stops (unchanged): checked in the lit[]
     // table above. Both tables at once: environment configuration 3, D0 and FR on, source 2 and
     // source 1 read; D0 table 0 and FR table 3 are separate.

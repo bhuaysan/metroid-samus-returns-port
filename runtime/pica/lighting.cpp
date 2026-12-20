@@ -83,8 +83,9 @@ bool lighting_on(const Gpu& g) { return g.reg(0x08F) == 1 && g.reg(0x1C6) == 0; 
 //         let through. ASSUMPTION: they configure nothing then; flips if a 3DS frame of a draw
 //         without a bump map changes with them.
 //   0x1C4 CONFIG1: for an enabled light, its shadow (bit id), spot light (8 + id) or distance
-//         attenuation (24 + id) enabled ("0 = enabled, 1 = disabled"), unless its four colours
-//         (specular0, specular1, diffuse, ambient) are all 0 (below); a lookup table other than
+//         attenuation (24 + id) enabled ("0 = enabled, 1 = disabled"), unless it adds nothing
+//         (its four colours specular0, specular1, diffuse, ambient are all 0 and no Fresnel
+//         input reads its vector; below); a lookup table other than
 //         D0 enabled (17 D1, 19 FR, 20 RB, 21 RG, 22 RR; D0, bit 16, below): D1 and the
 //         reflection tables RB, RG, RR only where source 2 is read and an enabled light's
 //         specular1 colour is not 0 (below); FR (bit 19 "Fresnel FR LUT disabled") stops when
@@ -109,12 +110,13 @@ bool lighting_on(const Gpu& g) { return g.reg(0x08F) == 1 && g.reg(0x1C6) == 0; 
 //   ASSUMPTION there). LIGHTi_XY or _Z with a component of exponent 31 (an infinity or NaN), all
 //   three components zero (no direction), or LIGHTi_Z bits 16-31 (unlisted: 3dbrew lists 0-15);
 //   register 0x1D4 other than 1 (below).
-// The light type of a light that adds nothing is let through: it decides only where the light
-// vector points, which no part of that light's colour then reads. For the same reason its
-// shadow, spot light and distance attenuation are let through when its four colours are all 0
-// (no term of that light is then scaled, and none is evaluated). ASSUMPTION: shadow, spot light
-// and distance attenuation only scale the light's own terms; flips if a 3DS frame shows a light
-// with four colours 0 changing a pixel.
+// The light type of a light that adds nothing (its four colours are all 0 and no Fresnel input
+// reads its vector) is let through: it decides only where the light vector points, which no
+// part of that light's colour then reads. For the same reason its shadow, spot light and
+// distance attenuation are let through (no term of that light is then scaled, and none is
+// evaluated). ASSUMPTION: shadow, spot light and distance attenuation only scale the light's
+// own terms; flips if a 3DS frame shows a light with four colours 0 whose vector no Fresnel
+// input reads changing a pixel.
 //
 // The split of the two colours: ASSUMPTION: the primary colour is the global ambient plus each
 // light's diffuse and ambient terms, with no specular term and no D0/D1/reflection LUT; the
@@ -175,25 +177,29 @@ uint32_t lighting_check(const Gpu& g, bool primary, bool secondary, const char**
     return 0x1C3;
   const uint32_t c1 = g.reg(0x1C4);
   const uint32_t fr_sel = g.reg(0x1D1) >> 12 & 7;
-  // Bit id: enabled light id has any of its four colours nonzero; a light with all four 0 adds
-  // no term to either colour, so its shadow, spot light and distance attenuation scale only 0.
-  uint32_t coloured = 0;
+  const bool fresnel_light = fresnel == 1 && (c1 & 0x00080000u) == 0 && fr_available(env) &&
+                             (fr_sel == 0 || fr_sel == 1 || fr_sel == 3);
+  // Bit id: enabled light id adds a term (any of its four colours nonzero) or its vector is read
+  // by a Fresnel input (fresnel_light); a light with neither lets its shadow, spot light and
+  // distance attenuation through, scaling only 0.
+  uint32_t affected = 0;
   bool any_specular1 = false;  // an enabled light's specular1 colour is not 0
   for (uint32_t id = 0; id < 8; ++id) {
     if ((ids >> id & 1) == 0) continue;
     const uint32_t b = light_reg(id);
-    if ((g.reg(b) | g.reg(b + 1) | g.reg(b + 2) | g.reg(b + 3)) != 0) coloured |= 1u << id;
+    if ((g.reg(b) | g.reg(b + 1) | g.reg(b + 2) | g.reg(b + 3)) != 0 || fresnel_light)
+      affected |= 1u << id;
     if (g.reg(b + 1) != 0) any_specular1 = true;
   }
-  if ((c1 & coloured) != coloured) {
+  if ((c1 & affected) != affected) {
     *why = "enables a light's shadow: not implemented";
     return 0x1C4;
   }
-  if ((c1 >> 8 & coloured) != coloured) {
+  if ((c1 >> 8 & affected) != affected) {
     *why = "enables a spot light: not implemented";
     return 0x1C4;
   }
-  if ((c1 >> 24 & coloured) != coloured) {
+  if ((c1 >> 24 & affected) != affected) {
     *why = "enables distance attenuation: not implemented";
     return 0x1C4;
   }
@@ -230,8 +236,6 @@ uint32_t lighting_check(const Gpu& g, bool primary, bool secondary, const char**
     if (scale == 4 || scale == 5) return 0x1D2;
   }
   if ((g.reg(0x1C0) & ~kColourBits) != 0) return 0x1C0;
-  const bool fresnel_light = fresnel == 1 && (c1 & 0x00080000u) == 0 && fr_available(env) &&
-                             (fr_sel == 0 || fr_sel == 1 || fr_sel == 3);
   for (uint32_t id = 0; id < 8; ++id) {
     if ((ids >> id & 1) == 0) continue;
     const uint32_t b = light_reg(id);
@@ -283,8 +287,9 @@ float lit_fr_scale(uint32_t shape) {
 // 3dbrew, GPUREG_LIGHTING_AMBIENT: "the initial value of the fragment primary color before the
 // partial colors that correspond to each enabled light are added". A light's partial colour is
 // its ambient colour plus its diffuse term (lighting_colours()); a light whose four colours are
-// all 0 adds nothing. Of a light that adds a term, the other terms each carry a factor
-// lighting_check() has made 1 (shadow, spot light, distance attenuation off). The sum
+// all 0 adds nothing to the RGB colours, though its vector can feed the FR term. Of a light that
+// adds a term, the other terms each carry a factor lighting_check() has made 1 (shadow, spot
+// light, distance attenuation off). The sum
 // saturates per channel at 1.0 once, after every light; the ambients' sum is clamped here and
 // lighting_colours() clamps again after adding the diffuse terms, none negative: the result is
 // the clamp of the whole sum. Both colours' alpha is 1.0 with the fresnel selector 0. Each
