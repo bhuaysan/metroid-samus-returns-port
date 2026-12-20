@@ -66,6 +66,30 @@ __attribute__((format(printf, 2, 3))) void put(Text& t, const char* format, ...)
   }
 }
 
+// The GLSL of lighting_lut_at() for table `uniform`, function `fn`. The table has four entries a
+// vec4, each its 24-bit word as a float (exact in highp: below 2^24), decoded here.
+void put_lut(Text& t, const char* uniform, const char* fn, bool abs) {
+  put(t, "uniform vec4 %s[64];\nfloat %s(float x) {\n", uniform, fn);
+  if (abs)
+    put(t,
+        "  x = max(x, 0.0);\n"
+        "  float e = clamp(floor(x * 256.0), 0.0, 255.0);\n"
+        "  float f = x * 256.0 - e;\n"
+        "  int i = int(e);\n");
+  else
+    put(t,
+        "  float e = clamp(floor(x * 128.0), -128.0, 127.0);\n"
+        "  float f = x * 128.0 - e;\n"
+        "  int i = int(e) & 255;\n");
+  put(t,
+      "  float w = %s[i >> 2][i & 3];\n"
+      "  float hi = floor(w / 4096.0);\n"
+      "  float delta = mod(hi, 2048.0) / 2048.0;\n"
+      "  return (w - hi * 4096.0) / 4096.0 + (hi >= 2048.0 ? -delta : delta) * f;\n"
+      "}\n",
+      uniform);
+}
+
 float clamp01(float x) { return x < 0 ? 0 : x > 1 ? 1 : x; }
 
 // The operands (3dbrew "RGB operand values", "Alpha operand values"): the component of the
@@ -250,7 +274,7 @@ uint32_t combiner_config(const Gpu& g, Combiner* c) {
               return r;
             c->lit = true;
             c->lit_shape = lighting_setup(g, reads[0], reads[1], c->lit_primary, c->lit_light,
-                                          c->lit_spec, c->lit_lut);
+                                          c->lit_spec, c->lit_lut, c->lit_fr_lut);
             // A normal map is read like a stage's texture source: its unit is sampled.
             if (c->lit_shape & kLitBump)
               c->sources |= 1u << (kSrcTexture0 + lit_bump_unit(c->lit_shape));
@@ -349,10 +373,11 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
   *source = nullptr;
   const bool primary = (c.sources >> kSrcPrimary & 1) != 0;
   if (primary && (v.semantics >> 8 & 0xF) != 0xF) return 0x050;
+  const uint32_t shape = c.lit_shape;
   // The lights' terms where the vertex outputs they read reach the fragment (combiner_lit_mapped).
   const bool lights = c.lit && combiner_lit_mapped(c, v);
-  if (c.lit && !lights && c.lit_light[1][3] != 0) return 0x050;
-  const uint32_t shape = c.lit_shape;
+  const bool fresnel = c.lit && (shape & kLitFresnel) != 0;
+  if (c.lit && !lights && (c.lit_light[1][3] != 0 || lit_needs_quat(shape))) return 0x050;
   const bool second = lights && (shape & kLitSecondary) != 0;
   const bool d0 = second && (shape & kLitD0) != 0;
   Text t;
@@ -379,28 +404,9 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
   if (c.lit) put(t, "uniform vec4 pica_lit;\n");  // source 1 with lighting on
   if (lights) put(t, "uniform vec4 pica_light[%u];\n", 2 * kMaxLights);
   if (second) put(t, "uniform vec4 pica_spec[%u];\n", 2 * kMaxLights);
-  // The D0 table (lighting_lut_at(), written the same way): four entries a vec4, each its 24-bit
-  // word as a float (exact in highp: below 2^24), decoded here.
-  if (d0) {
-    put(t, "uniform vec4 pica_lut_d0[64];\nfloat pica_d0(float x) {\n");
-    if (shape & kLitAbs)
-      put(t,
-          "  x = max(x, 0.0);\n"
-          "  float e = clamp(floor(x * 256.0), 0.0, 255.0);\n"
-          "  float f = x * 256.0 - e;\n"
-          "  int i = int(e);\n");
-    else
-      put(t,
-          "  float e = clamp(floor(x * 128.0), -128.0, 127.0);\n"
-          "  float f = x * 128.0 - e;\n"
-          "  int i = int(e) & 255;\n");
-    put(t,
-        "  float w = pica_lut_d0[i >> 2][i & 3];\n"
-        "  float hi = floor(w / 4096.0);\n"
-        "  float delta = mod(hi, 2048.0) / 2048.0;\n"
-        "  return (w - hi * 4096.0) / 4096.0 + (hi >= 2048.0 ? -delta : delta) * f;\n"
-        "}\n");
-  }
+  // The D0 and FR tables (lighting_lut_at(), written the same way).
+  if (d0) put_lut(t, "pica_lut_d0", "pica_d0", (shape & kLitAbs) != 0);
+  if (fresnel) put_lut(t, "pica_lut_fr", "pica_fr", (shape & kLitFrAbs) != 0);
   put(t, "void main() {\n  vec4 prev = vec4(0.0);\n");
   uint32_t zero_stage = 6, zero_arg = 0;
   if (count == kCountFactorNonZero && zero_factor(c, &zero_stage, &zero_arg))
@@ -419,71 +425,100 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
       put(t, "  vec4 pica_tex%u = pica_texture%u();\n", n, n);
   // Sources 1 and 2 with lighting on: lighting_colours()'s colours, written the same way
   // (lighting.cpp): the quaternion normalized (a zero one left zero), the normal it rotates
-  // (0, 0, 1) to, the view vector normalized where read; per light until the one marked unused,
-  // its diffuse colour times max(L . N, 0) added to the ambient part, and its specular terms to
-  // the secondary colour; then the clamps.
+  // (0, 0, 1) to, the view vector normalized where read (the raw vector kept for a positional
+  // Fresnel light); per light until the one marked unused, its diffuse colour times
+  // max(L . N, 0) added to the ambient part, and its specular terms to the secondary colour;
+  // the Fresnel FR lookup into source 1's alpha where kLitFresnel; then the clamps.
   if (c.lit) put(t, "  vec4 pica_src1 = pica_lit;\n");
   if (c.lit && (shape & kLitSecondary) != 0)
     put(t, "  vec4 pica_src2 = vec4(0.0, 0.0, 0.0, 1.0);\n");
   if (lights) {
-    put(t, "  if (pica_light[1].w != 0.0) {\n    vec4 q = vec4(");
-    for (uint32_t k = 0; k < 4; ++k)
-      put(t, "%spica_o%u.%c", k ? ", " : "", v.normquat[k] / 4, "xyzw"[v.normquat[k] % 4]);
-    put(t,
-        ");\n"
-        "    float ql = dot(q, q);\n"
-        "    q *= ql > 0.0 ? inversesqrt(ql) : 0.0;\n"
-        "    vec3 n = vec3(2.0 * (q.x * q.z + q.y * q.w), 2.0 * (q.y * q.z - q.x * q.w),\n"
-        "                  q.z * q.z + q.w * q.w - q.x * q.x - q.y * q.y);\n");
-    if (shape & kLitBump) {  // the normal map's texel rotated instead (lighting_colours())
-      put(t, "    vec3 p = 2.0 * pica_tex%u.rgb - 1.0;\n", lit_bump_unit(shape));
-      if (shape & kLitRenorm) put(t, "    p.z = sqrt(max(0.0, 1.0 - p.x * p.x - p.y * p.y));\n");
-      put(t, "    n = p + 2.0 * cross(q.xyz, cross(q.xyz, p) + q.w * p);\n");
-    }
-    const bool view = lit_needs_view(shape);
-    if (view) {
-      put(t, "    vec3 pv = vec3(");
-      for (uint32_t k = 0; k < 3; ++k)
-        put(t, "%spica_o%u.%c", k ? ", " : "", v.view[k] / 4, "xyzw"[v.view[k] % 4]);
+    {
+      put(t, "  {\n    vec4 q = vec4(");
+      for (uint32_t k = 0; k < 4; ++k)
+        put(t, "%spica_o%u.%c", k ? ", " : "", v.normquat[k] / 4, "xyzw"[v.normquat[k] % 4]);
       put(t,
           ");\n"
-          "    float vl = dot(pv, pv);\n"
-          "    pv *= vl > 0.0 ? inversesqrt(vl) : 0.0;\n");
-    }
-    put(t,
-        "    for (int i = 0; i < %u; ++i) {\n"
-        "      if (pica_light[2 * i + 1].w == 0.0) break;\n"
-        "      vec3 l = pica_light[2 * i].xyz;\n"
-        "      float ln = dot(l, n);\n"
-        "      float d = max(ln, 0.0);\n"
-        "      pica_src1.rgb += pica_light[2 * i + 1].rgb * d;\n",
-        kMaxLights);
-    if (second) {
-      const bool geo = (shape & kLitGeometric) != 0;
-      const uint32_t sel = lit_selector(shape);
-      if (view) put(t, "      vec3 h = pv + l;\n      float hh = dot(h, h);\n");
-      if (geo) put(t, "      float g = hh > 0.0 ? min(d / hh, 1.0) : 0.0;\n");
-      if (d0) {
-        static const char* const kInput[4] = {"dot(n, hn)", "dot(pv, hn)", "dot(n, pv)", "ln"};
-        if (sel < 2) put(t, "      vec3 hn = hh > 0.0 ? h * inversesqrt(hh) : vec3(0.0);\n");
-        put(t, "      float d0 = %.4f * pica_d0(%s);\n", double(lit_scale(shape)), kInput[sel & 3]);
-      } else {
-        put(t, "      float d0 = 1.0;\n");
+          "    float ql = dot(q, q);\n"
+          "    q *= ql > 0.0 ? inversesqrt(ql) : 0.0;\n"
+          "    vec3 n = vec3(2.0 * (q.x * q.z + q.y * q.w), 2.0 * (q.y * q.z - q.x * q.w),\n"
+          "                  q.z * q.z + q.w * q.w - q.x * q.x - q.y * q.y);\n");
+      if (shape & kLitBump) {  // the normal map's texel rotated instead (lighting_colours())
+        put(t, "    vec3 p = 2.0 * pica_tex%u.rgb - 1.0;\n", lit_bump_unit(shape));
+        if (shape & kLitRenorm) put(t, "    p.z = sqrt(max(0.0, 1.0 - p.x * p.x - p.y * p.y));\n");
+        put(t, "    n = p + 2.0 * cross(q.xyz, cross(q.xyz, p) + q.w * p);\n");
       }
-      if (geo)
+      const bool view = lit_needs_view(shape);
+      if (view) {
+        put(t, "    vec3 pv = vec3(");
+        for (uint32_t k = 0; k < 3; ++k)
+          put(t, "%spica_o%u.%c", k ? ", " : "", v.view[k] / 4, "xyzw"[v.view[k] % 4]);
+        put(t, ");\n");
+        if (shape & kLitPositional) put(t, "    vec3 pv_raw = pv;\n");
         put(t,
-            "      vec3 s = d0 * pica_spec[2 * i].rgb * (pica_spec[2 * i].w != 0.0 ? g : 1.0) +\n"
-            "          pica_spec[2 * i + 1].rgb * (pica_spec[2 * i + 1].w != 0.0 ? g : 1.0);\n");
-      else
-        put(t, "      vec3 s = d0 * pica_spec[2 * i].rgb + pica_spec[2 * i + 1].rgb;\n");
-      if (shape & kLitClamp) put(t, "      if (d == 0.0) s = vec3(0.0);\n");
-      put(t, "      pica_src2.rgb += s;\n");
+            "    float vl = dot(pv, pv);\n"
+            "    pv *= vl > 0.0 ? inversesqrt(vl) : 0.0;\n");
+      }
+      if (fresnel) put(t, "    float pica_fr_value = 1.0;\n");
+      {
+        put(t,
+            "    for (int i = 0; i < %u; ++i) {\n"
+            "      if (pica_light[2 * i + 1].w == 0.0) break;\n"
+            "      vec3 l = pica_light[2 * i].xyz;\n",
+            kMaxLights);
+        if (shape & kLitPositional)
+          put(t,
+              "      if (pica_light[2 * i].w != 0.0) {\n"
+              "        l += pv_raw;\n"
+              "        float ll = dot(l, l);\n"
+              "        l = ll > 0.0 ? l * inversesqrt(ll) : vec3(0.0);\n"
+              "      }\n");
+        put(t,
+            "      float ln = dot(l, n);\n"
+            "      float d = max(ln, 0.0);\n"
+            "      pica_src1.rgb += pica_light[2 * i + 1].rgb * d;\n");
+        const bool geo = second && (shape & kLitGeometric) != 0;
+        const uint32_t sel = lit_selector(shape);
+        const uint32_t fr_sel = lit_fr_selector(shape);
+        const bool fr_h = fresnel && (fr_sel == 0 || fr_sel == 1);
+        if (view && (second || fr_h))
+          put(t, "      vec3 h = pv + l;\n      float hh = dot(h, h);\n");
+        if (second && geo) put(t, "      float g = hh > 0.0 ? min(d / hh, 1.0) : 0.0;\n");
+        const bool d0_h = d0 && sel < 2;
+        if (d0_h || fr_h)
+          put(t, "      vec3 hn = hh > 0.0 ? h * inversesqrt(hh) : vec3(0.0);\n");
+        if (second) {
+          if (d0) {
+            static const char* const kInput[4] = {"dot(n, hn)", "dot(pv, hn)", "dot(n, pv)",
+                                                  "ln"};
+            put(t, "      float d0 = %.4f * pica_d0(%s);\n", double(lit_scale(shape)),
+                kInput[sel & 3]);
+          } else {
+            put(t, "      float d0 = 1.0;\n");
+          }
+          if (geo)
+            put(t,
+                "      vec3 s = d0 * pica_spec[2 * i].rgb * (pica_spec[2 * i].w != 0.0 ? g : 1.0) +\n"
+                "          pica_spec[2 * i + 1].rgb * (pica_spec[2 * i + 1].w != 0.0 ? g : 1.0);\n");
+          else
+            put(t, "      vec3 s = d0 * pica_spec[2 * i].rgb + pica_spec[2 * i + 1].rgb;\n");
+          if (shape & kLitClamp) put(t, "      if (d == 0.0) s = vec3(0.0);\n");
+          put(t, "      pica_src2.rgb += s;\n");
+        }
+        if (fresnel && fr_sel != 2) {
+          const char* const x = fr_sel == 0 ? "dot(n, hn)" : fr_sel == 1 ? "dot(pv, hn)" : "ln";
+          put(t, "      pica_fr_value = %.4f * pica_fr(%s);\n", double(lit_fr_scale(shape)), x);
+        }
+        put(t, "    }\n");
+      }
+      if (fresnel && lit_fr_selector(shape) == 2)
+        put(t, "    pica_fr_value = %.4f * pica_fr(dot(n, pv));\n",
+            double(lit_fr_scale(shape)));
+      if (fresnel) put(t, "    pica_src1.a = clamp(pica_fr_value, 0.0, 1.0);\n");
+      put(t, "  }\n");
     }
-    put(t,
-        "    }\n"
-        "    pica_src1.rgb = min(pica_src1.rgb, vec3(1.0));\n");
-    if (second) put(t, "    pica_src2.rgb = clamp(pica_src2.rgb, 0.0, 1.0);\n");
-    put(t, "  }\n");
+    put(t, "  pica_src1.rgb = min(pica_src1.rgb, vec3(1.0));\n");
+    if (second) put(t, "  pica_src2.rgb = clamp(pica_src2.rgb, 0.0, 1.0);\n");
   }
   for (uint32_t i = 0; i < 6; ++i) {
     const TevStage& s = c.stage[i];
@@ -651,8 +686,8 @@ uint32_t lighting_off_shown(const Combiner& c, const Fragment& f) {
   return kNumRegs;
 }
 
-// The quaternion (semantics 0x04-0x07) for any light, and the view vector (0x12-0x14) where the
-// secondary colour reads it (lit_needs_view()).
+// The quaternion (semantics 0x04-0x07) for any light or Fresnel, and the view vector
+// (0x12-0x14) where lit_needs_view() reads it.
 bool combiner_lit_mapped(const Combiner& c, const VshConfig& v) {
   if ((v.semantics >> 4 & 0xF) != 0xF) return false;
   return !lit_needs_view(c.lit_shape) || (v.semantics >> 0x12 & 7) == 7;

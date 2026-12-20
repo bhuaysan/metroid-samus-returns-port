@@ -181,7 +181,7 @@ void format_changes(char* buf, unsigned long size) {
   static const char* const kUniform[DrawChanges::kUniformSlots] = {
       "c",    "b",     "depth", "const",     "sampler0", "sampler1",  "sampler2",
       "bias", "border", "border-axes", "fog-colour", "fog-lut", "alpha-ref", "tag-value",
-      "tag-map", "buffer", "lit", "light", "spec", "lut-d0"};
+      "tag-map", "buffer", "lit", "light", "spec", "lut-d0", "lut-fr"};
   if (at > 0 && size_t(at) < size)
     at += snprintf(buf + at, size - size_t(at), "; sends c %llu (vec4 %llu span %llu)",
                    (unsigned long long)c.sends[0], (unsigned long long)c.c_vec4,

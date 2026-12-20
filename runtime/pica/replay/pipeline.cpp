@@ -65,7 +65,8 @@ constexpr UniformInfo kUniformInfo[] = {
     {"pica_alpha_ref", kFloat, 1},           {"pica_tag_value", kFloat, 1},
     {"pica_tag_map", kInt, 1},               {"pica_buffer", kVec4, 1},
     {"pica_lit", kVec4, 1},                  {"pica_light", kVec4, 2 * pica::kMaxLights},
-    {"pica_spec", kVec4, 2 * pica::kMaxLights}, {"pica_lut_d0", kVec4, 64}};
+    {"pica_spec", kVec4, 2 * pica::kMaxLights}, {"pica_lut_d0", kVec4, 64},
+    {"pica_lut_fr", kVec4, 64}};
 constexpr int kUniformCount = int(sizeof kUniformInfo / sizeof *kUniformInfo);
 constexpr uint32_t bytes_of(const UniformInfo& u) {
   return u.kind == kVec4 ? 16 * u.count : u.kind == kVec2 ? 8 : 4 * u.count;
@@ -551,11 +552,13 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   *stop = pica::combiner_config(gpu, &c);
   if (*stop != pica::kNumRegs)  // with lighting on, by name and reason (pica::Combiner::stop_why)
     return c.stop_why != nullptr ? refuse(*stop, c.stop_why, stop) : false;
-  // The lights' terms read the quaternion and, where the secondary colour needs it, the view
-  // vector (pica::combiner_glsl stops too, but a program the cache holds is not translated
-  // again).
+  // The lights' terms and Fresnel read the quaternion and, where the secondary colour or
+  // Fresnel needs it, the view vector (pica::combiner_glsl stops too, but a program the cache
+  // holds is not translated again).
   *stop = 0x050;
-  if (c.lit && c.lit_light[1][3] != 0 && !pica::combiner_lit_mapped(c, v)) return false;
+  if (c.lit && (c.lit_light[1][3] != 0 || pica::lit_needs_quat(c.lit_shape)) &&
+      !pica::combiner_lit_mapped(c, v))
+    return false;
   // The alpha test on with function Never ("0 Never", GPUREG_FRAGOP_ALPHA_TEST,
   // https://www.3dbrew.org/wiki/GPU/Internal_Registers): every fragment fails it and writes
   // neither colour nor depth, and fragment_ops() stops at what else could write (stencil, early
@@ -681,6 +684,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
       set(s, kULight, &c.lit_light[0][0]);
       set(s, kUSpec, &c.lit_spec[0][0]);
       set(s, kULutD0, c.lit_lut);
+      set(s, kULutFr, c.lit_fr_lut);
     }
     for (uint32_t n = 0; n < 3; ++n) {
       const GLint unit = GLint(n);
@@ -1354,7 +1358,7 @@ void Pipeline::snapshot(Held& h, const Sent& from) {
   // Not c (the instances'), nor the lights' (a held draw has lighting off: draw()).
   for (int u = 0; u < kUniforms; ++u) {
     const bool take = from.have[u] && u != kUC && u != kULit && u != kULight && u != kUSpec &&
-                      u != kULutD0;
+                      u != kULutD0 && u != kULutFr;
     h.snap[u] = take;
     if (take)
       memcpy(h.snap + kUniforms + kUniformAt.at[u], from.last + kUniformAt.at[u],
