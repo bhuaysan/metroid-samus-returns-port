@@ -400,6 +400,31 @@ fi
 # counter-clockwise first is culled and the clockwise second drawn, so the bottom screen differs
 # from the golden when neither, both or the other one is culled (or the value stops).
 exit "$fail" ) >"$J/triangle.out" 2>&1 && echo 0 >"$J/triangle.rc.tmp" || echo $? >"$J/triangle.rc.tmp"; mv "$J/triangle.rc.tmp" "$J/triangle.rc"; } &
+{ ( fail=0  # job combiner
+# Stage 0 Previous (source 15) reads source value 3, texture 0 (runtime/pica/combiner.cpp,
+# 3dbrew "Using Previous (15) as a source in the first TEV stage returns the value of source
+# 3"): three 16x16 quads, alpha Replace of Previous with unit 0 on (texture 0's alpha;
+# measured in Azahar), both halves Previous with unit 0 off ((0, 0, 0, 0) like source 3 by the
+# disabled-texture assumption in runtime/pica/combiner.h, not measured) and RGB Modulate of
+# Previous and the constant; the bottom screen at the end of frame 3 equals, at tolerance 0,
+# the golden tests/pica/make-capture.py's own combiner computes (itself hand-checked by
+# combiner_self_check).
+rm -rf "$FIX/rec-combiner"
+genfix "$FIX/rec-combiner" python3 tests/pica/make-capture.py "$FIX/rec-combiner" combiner >"$FIX/rec-combiner.want"
+set +e
+LIBGL_ALWAYS_SOFTWARE=1 "$PR" replay "$FIX/rec-combiner" 3 "$FIX/rec-combiner/top.png" "$FIX/rec-combiner/bottom.png" \
+  >"$FIX/rec-combiner.got" 2>&1; rc=$?
+"$PR" compare "$FIX/rec-combiner/bottom.png" "$FIX/rec-combiner/want-bottom.png" 0 >"$FIX/rec-combiner-b.txt" 2>&1; cb=$?
+set -e
+if [ "$rc" -eq 0 ] && grep -v '^pica-replay: memory ' "$FIX/rec-combiner.got" | cmp -s "$FIX/rec-combiner.want" - &&
+   [ "$cb" -eq 0 ] && [ "$(tail -n 1 "$FIX/rec-combiner.got")" = "pica: END after 4 frames" ] &&
+   grep -qx 'pica-replay: SAME max difference 0 (tolerance 0)' "$FIX/rec-combiner-b.txt"; then
+  echo "ok:   pica-replay draws stage 0 Previous as texture 0, both halves and with unit 0 off, exactly like make-capture.py's combiner"
+else
+  echo "FAIL: pica-replay combiner (exit $rc, compare $cb):"
+  cat "$FIX/rec-combiner.got" "$FIX/rec-combiner-b.txt" | sed 's/^/      /'; fail=1
+fi
+exit "$fail" ) >"$J/combiner.out" 2>&1 && echo 0 >"$J/combiner.rc.tmp" || echo $? >"$J/combiner.rc.tmp"; mv "$J/combiner.rc.tmp" "$J/combiner.rc"; } &
 { ( fail=0  # job cull
 rm -rf "$FIX/rec-cull"
 genfix "$FIX/rec-cull" python3 tests/pica/make-capture.py "$FIX/rec-cull" cull >"$FIX/rec-cull.want"
@@ -1040,6 +1065,7 @@ pj_join glfail
 pj_join screens
 pj_join crop-height
 pj_join triangle
+pj_join combiner
 pj_join cull
 pj_join textured
 pj_join textured-tc

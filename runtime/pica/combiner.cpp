@@ -155,9 +155,8 @@ void lit_reads(const Gpu& g, bool reads[2]) {
 // RGB, 16-17 alpha, "0 1x, 1 2x, 2 4x" (3dbrew; gbatek: "3=?"). What stops: a bit the page does
 // not list, a value it does not list, Dot3 RGBA (7) and Dot3 in the alpha half (6 or 7, whose
 // meaning there is unknown), scale 3; and, for a source the stage's combine reads, the fragment
-// colours of lighting (1, 2; but see below), texture 3 (6) when on, the previous buffer (13) in
-// the first stage, and previous in the first stage (3dbrew: "Using Previous (15) as a source in
-// the first TEV stage returns the value of source 3", which does not say which source that is).
+// colours of lighting (1, 2; but see below), texture 3 (6) when on, and the previous buffer (13)
+// in the first stage.
 //
 // The previous buffer (13) in stages 1-5. GPUREG_TEXENV_UPDATE_BUFFER (0x0E0) bits 8-11
 // "TexEnv 1 ... 4 RGB buffer input", 12-15 the same for alpha, each "0=Previous Buffer,
@@ -180,6 +179,14 @@ void lit_reads(const Gpu& g, bool reads[2]) {
 // of source 1 or 2 stops at the lighting register lighting_check() names, with its reason
 // (Combiner::stop_why), else they are the colours lighting_setup() and lighting_colours() give
 // (Combiner::lit).
+//
+// Source 15 (Previous) in the first stage reads source value 3 (texture 0), in both halves and
+// with that half's operand: 3dbrew's "Using Previous (15) as a source in the first TEV stage
+// returns the value of source 3" is read as source value 3, and measured in Azahar (unchanged,
+// Old 3DS mode, GDB stub): stage 0 alpha Replace of Previous with texture unit 0 on equals
+// texture 0's alpha. With unit 0 off it reads (0, 0, 0, 0) like source 3, by the disabled-unit
+// assumption above, not measured. ASSUMPTION: the RGB half follows the same rule as the alpha
+// half measured here; flips if a 3DS frame with Previous in stage 0's RGB differs from Azahar's.
 uint32_t combiner_config(const Gpu& g, Combiner* c) {
   memset(c, 0, sizeof *c);
   // Lighting off is LIGHTING_ENABLE1 (0x1C6) = 1, whatever 0x08F holds; then sources 1 and 2
@@ -227,12 +234,13 @@ uint32_t combiner_config(const Gpu& g, Combiner* c) {
     }
     for (uint32_t h = 0; h < 2; ++h)
       for (uint32_t k = 0; k < kArgs[s.combine[h]]; ++k) {
-        const uint8_t v = s.src[h][k];
+        uint8_t v = s.src[h][k];
+        if (i == 0 && v == kSrcPrevious) v = s.src[h][k] = kSrcTexture0;
         if (off >> v & 1) {
           c->zeros |= 1u << v;
           continue;
         }
-        if (v == 6 || ((v == kSrcPreviousBuffer || v == kSrcPrevious) && i == 0)) return b;
+        if (v == 6 || (v == kSrcPreviousBuffer && i == 0)) return b;
         if ((v == kSrcFragPrimary || v == kSrcFragSecondary) && lit) {
           if (!c->lit) {
             bool reads[2] = {false, false};  // sources 1, 2 in any stage's combine
