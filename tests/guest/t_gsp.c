@@ -2,7 +2,8 @@
 
 // gsp::Gpu GetServiceHandle, AcquireRight and RegisterInterruptRelayQueue: AcquireRight with
 // flag 0 for the current process answers result 0; RegisterInterruptRelayQueue with flags 1
-// and an event answers result 0, thread index 0 and a new handle to the shared memory block.
+// and an event answers result 0x2A07 (measured in Azahar, ipc_gsp.cpp kRelayFirstResult), thread
+// index 0 and a new handle to the shared memory block.
 static uint32_t send(uint32_t session) {              // svc 0x32 SendSyncRequest
   struct Regs r = {{session, 0, 0, 0, 0, 0}};
   svc_call(0x32, &r);
@@ -39,7 +40,7 @@ void test_main(void) {
   cmd[3] = e.r[1];                                    // the event
   CHECK(send(gsp) == 0);
   CHECK(cmd[0] == 0x00130082u);                       // 2 normal words, 2 translate words
-  CHECK(cmd[1] == 0 && cmd[2] == 0);                  // result, thread index
+  CHECK(cmd[1] == 0x2A07u && cmd[2] == 0);            // result (ipc_gsp.cpp), thread index
   CHECK(cmd[3] == 0);                                 // descriptor: one handle, copied
   const uint32_t shared = cmd[4];
   CHECK(shared != 0 && shared != e.r[1] && shared != gsp);

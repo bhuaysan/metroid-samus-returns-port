@@ -55,6 +55,77 @@ constexpr uint8_t kInterruptPsc0 = 0, kInterruptPsc1 = 1, kInterruptPdc0 = 2, kI
 constexpr uint32_t kLinearBase = 0x30000000, kLinearEnd = 0x38000000;
 constexpr uint32_t kVramEnd = kVram + kVramSize;
 
+// The result RegisterInterruptRelayQueue answers. Measured: Azahar (unchanged, Old 3DS mode,
+// GDB stub, tools/azahar-svctrace.py) answers this game's only registration (site 0x001e2f0c)
+// with result word 0x2A07, not 0. The game (Ghidra, our image): 0x001c9a4c compares the result
+// with 0x2a07 and stores the outcome in its GSP state; 0x0017b774 reads it back and only then
+// writes the LCD and GPU init registers (WriteHWRegs, WriteHWRegsWithMask) and queues its first
+// DisplayTransfer. With result 0 the game never queues a DisplayTransfer (our capture, 300
+// frames on the host).
+// ASSUMPTION: 0x2A07 is the answer to a process's first registration; it was measured only for
+// this game's one registration, and a second one stops here by name; flips if a saved page
+// gives 0x2A07 another condition.
+constexpr uint32_t kRelayFirstResult = 0x2A07;
+
+// WriteHWRegs and WriteHWRegsWithMask take a register offset relative to 0x1EB00000 (3dbrew
+// "GSPGPU:WriteHWRegs", https://www.3dbrew.org/wiki/GSPGPU:WriteHWRegs, "GSPGPU:WriteHWRegs
+// WithMask", https://www.3dbrew.org/wiki/GSPGPU:WriteHWRegsWithMask): "The GPU register offset
+// must be <0x420000", the size "must be <=0x80 and word-aligned", the offset word-aligned.
+// Accepted here are the registers the game writes (measured on the host with a logging stand-in,
+// one write of 4 bytes each, before its first frame), by the blocks 3dbrew "GPU/External
+// Registers" (https://www.3dbrew.org/wiki/GPU/External_Registers, "Map") names: the framebuffer
+// setup of both screens ("PDC0" 0x1EF00400 and "PDC1" 0x1EF00500, 0x100 bytes each), the
+// registers listed as written on GPU init (0x1EF00004, 0x1EF00050, 0x1EF00054, 0x1EF01000,
+// 0x1EF01080, 0x1EF010C0, 0x1EF010D0), the control words of both Memory Fill units
+// (0x1EF0001C, 0x1EF0002C: "bit0: start/busy, bit1: finished"), and 0x1EF00C18 in the Transfer
+// Engine block. Every other register stops by name.
+// ASSUMPTION: writing these registers changes nothing the port shows: the screens are taken from
+// the framebuffer info in the shared memory ("After loading this entry data into GSP state, the
+// GSP module then writes this framebuffer state to the LCD registers", 3dbrew "GSP Shared
+// Memory"), the GPU init words configure hardware the port does not model, and GX MemoryFill
+// runs to its end inside its command, so no fill is busy; flips if the game reads one back
+// (ReadHWRegs) or a picture depends on one.
+constexpr uint32_t kHwRegsBase = 0x1EB00000;
+constexpr uint32_t kFillControl0 = 0x1EF0001C, kFillControl1 = 0x1EF0002C;
+bool hw_register_known(uint32_t va) {
+  if (va >= 0x1EF00400 && va < 0x1EF00600) return true;   // framebuffer setup, both screens
+  switch (va) {
+    case 0x1EF00004: case 0x1EF00050: case 0x1EF00054:
+    case 0x1EF01000: case 0x1EF01080: case 0x1EF010C0: case 0x1EF010D0:
+    case kFillControl0: case kFillControl1:
+    case 0x1EF00C18:
+      return true;
+    default:
+      return false;
+  }
+}
+
+// One WriteHWRegs (mask nullptr) or WriteHWRegsWithMask request: checks the words, then each
+// register the request names; nothing is stored (the ASSUMPTION above). A Memory Fill control
+// word whose new bit 0 would be set starts a fill ("A memory fill is triggered by setting bit0
+// in the control register", GPU/External Registers), which this command does not model: stop.
+// The register's old bit 0 is clear, because MemoryFill ends inside its GX command; with a mask
+// the new bit 0 is then data & mask.
+void write_hw_regs(const char* name, const uint32_t* cmd, bool masked) {
+  const uint32_t offset = cmd[1], size = cmd[2], data = cmd[4];
+  const uint32_t mask = masked ? cmd[6] : 0;
+  if (!g_right) hle_stop("%s without the rendering rights", name);
+  if ((offset & 3) != 0 || offset >= 0x420000 || size == 0 || size > 0x80 || (size & 3) != 0 ||
+      size > 0x420000 - offset || cmd[3] != ((size << 14) | 2) || !guest_range_ok(data, size) ||
+      (masked && (cmd[5] != ((size << 14) | 0x402) || !guest_range_ok(mask, size))))
+    hle_stop("%s offset 0x%x size 0x%x descriptors 0x%08x 0x%08x", name, unsigned(offset),
+             unsigned(size), unsigned(cmd[3]), unsigned(masked ? cmd[5] : 0));
+  for (uint32_t i = 0; i < size; i += 4) {
+    const uint32_t va = kHwRegsBase + offset + i;
+    uint32_t value, bits = 0xFFFFFFFFu;
+    memcpy(&value, reinterpret_cast<const void*>(data + i), 4);
+    if (masked) memcpy(&bits, reinterpret_cast<const void*>(mask + i), 4);
+    if (!hw_register_known(va)) hle_stop("%s register 0x%08x", name, unsigned(va));
+    if ((va == kFillControl0 || va == kFillControl1) && (value & bits & 1) != 0)
+      hle_stop("%s register 0x%08x starts a memory fill", name, unsigned(va));
+  }
+}
+
 // "GSP fills the interrupt list, then triggers the event set with RegisterInterruptRelayQueue"
 // (3dbrew "GSP Shared Memory", Interrupt Queue). An index or count of 0x34 or more stops.
 void gsp_raise_interrupt(uint8_t id) {
@@ -538,6 +609,29 @@ void gsp_request(uint32_t* cmd) {
       }
       return;
     }
+    case 0x00010082:  // WriteHWRegs (3dbrew "GSPGPU:WriteHWRegs",
+                      // https://www.3dbrew.org/wiki/GSPGPU:WriteHWRegs)
+      // Word 1 the register offset from 0x1EB00000, 2 the size, 3 the descriptor of static
+      // buffer 0, 4 the data. "This writes the input data to the specified GPU register
+      // address." 3dbrew "GSP Services" (https://www.3dbrew.org/wiki/GSP_Services): the GSP
+      // rights are required. Reply 0x00010040: the result (also Azahar's reply to each of the
+      // game's requests, GDB stub at svc site 0x001c9ce0).
+      write_hw_regs("WriteHWRegs", cmd, false);
+      cmd[0] = ipc_header(0x1, 1, 0);
+      cmd[1] = 0;               // result
+      return;
+    case 0x00020084:  // WriteHWRegsWithMask (3dbrew "GSPGPU:WriteHWRegsWithMask",
+                      // https://www.3dbrew.org/wiki/GSPGPU:WriteHWRegsWithMask)
+      // Words 1-4 as WriteHWRegs, 5 the descriptor of static buffer 1, 6 the mask. "GPU
+      // register = (register & ~maskword) | (data & maskword)." The rights are required (GSP
+      // Services). The page gives the reply header 0x00020080 but lists only the result word;
+      // Azahar (unchanged, Old 3DS mode, GDB stub at the game's svc site 0x001c9d90) answers
+      // all four of the game's requests with header 0x00020040 and result 0, and the game reads
+      // only the result word, so that is the reply here.
+      write_hw_regs("WriteHWRegsWithMask", cmd, true);
+      cmd[0] = ipc_header(0x2, 1, 0);
+      cmd[1] = 0;               // result
+      return;
     case 0x00130042: {  // RegisterInterruptRelayQueue
                         // (3dbrew "GSPGPU:RegisterInterruptRelayQueue",
                         // https://www.3dbrew.org/wiki/GSPGPU:RegisterInterruptRelayQueue)
@@ -546,6 +640,7 @@ void gsp_request(uint32_t* cmd) {
       // shared memory handle. "The specified KEvent handle is used by the application GSP
       // thread, when the event is triggered by GSP module this application thread can then
       // write GX commands to the shared memory." Only flags 1 and descriptor 0x0 are answered.
+      // The result is kRelayFirstResult (see there), not 0.
       // The block is 0x1000 bytes and read-write: GSP writes its interrupt queue and the
       // application writes the framebuffer info and GX command queue (GSP Shared Memory).
       if (g_interrupt_event != nullptr) hle_stop("RegisterInterruptRelayQueue twice");
@@ -560,7 +655,7 @@ void gsp_request(uint32_t* cmd) {
       g_shared->c = 3;             // read-write: 3 in MapMemoryBlock's permissions
       object_retain(g_shared);
       cmd[0] = ipc_header(0x13, 2, 2);
-      cmd[1] = 0;               // result
+      cmd[1] = kRelayFirstResult;
       cmd[2] = 0;               // GSP module thread index
       cmd[3] = 0;               // translation descriptor 0x0: one handle, copied
       cmd[4] = handle_open(g_shared);
