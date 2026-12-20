@@ -156,6 +156,21 @@ bool same(const Flow& a, const Flow& b) {
   return true;
 }
 
+// Whether `after` is `before` after one non-final iteration of the top LOOP: the same IF and CALL
+// stacks, the same LOOP entries and one fewer iteration left on the top one.
+bool same_after_repeat(const Flow& after, const Flow& before) {
+  if (!same_if_call(after, before) || after.loops != before.loops || after.loops == 0) return false;
+  for (uint32_t k = 0; k < after.loops; ++k) {
+    if (after.loop_at[k] != before.loop_at[k] || after.loop_to[k] != before.loop_to[k] ||
+        after.loop_step[k] != before.loop_step[k])
+      return false;
+    const uint32_t want =
+        k + 1 == after.loops ? before.loop_left[k] - 1 : before.loop_left[k];
+    if (after.loop_left[k] != want) return false;
+  }
+  return true;
+}
+
 // An IF's push ("executes instructions until DST, then jumps to DST+NUM") and a CALL's ("Jumps to
 // DST and executes instructions until it reaches DST+NUM instructions", then returns after the
 // CALL). False on a full stack: "A stack overflow discards the oldest element", which runtime/pica
@@ -634,11 +649,22 @@ int block(Walk& w, Text* t, uint32_t start, uint32_t end, uint32_t cont, Flow& f
     }
     if (i.op == kLoop) {  // the body [pc + 1, DST + 1), inclusive of DST
       const uint32_t d = i.to;
-      if (d <= pc || d >= kShaderCodeWords || i.b >= 4) return w.fail(pc);
+      if (d <= pc || d >= end || d >= kShaderCodeWords || i.b >= 4) return w.fail(pc);
       const uint32_t x = w.v.ints[i.b][0], y = w.v.ints[i.b][1], z = w.v.ints[i.b][2];
       Flow fl = f;
       if (!push_loop(fl, d + 1, pc + 1, x, z) || next_pc(fl, pc, kNoJump) != pc + 1)
         return w.fail(pc);
+      // On a repetition the LOOP's PC update wins over the target instruction's jump, so a CALL,
+      // CALLU, CALLC, IFU or IFC at DST does not branch or return there every iteration (its
+      // stack effect may still happen each time); stop at the LOOP when it has an earlier
+      // repetition.
+      if (x != 0) {
+        Ins target;
+        if (decode(w.m, d, &target) &&
+            (target.op == kCall || target.op == kCallc || target.op == kCallu ||
+             target.op == kIfu || target.op == kIfc))
+          return w.fail(pc);
+      }
       // The walk checks the final iteration, where the LOOP stack entry pops.
       Flow fb = fl;
       fb.loop_left[fb.loops - 1] = 0;
@@ -663,6 +689,19 @@ int block(Walk& w, Text* t, uint32_t start, uint32_t end, uint32_t cont, Flow& f
         put(*t, "  }\n");
       }
       if (rb == kEnded) return kEnded;
+      if (rb == kOn && x != 0) {
+        // Walk one earlier repetition too: the final-iteration walk above cannot see a CALL or
+        // IF whose continuation or jump is overridden by the repeat (a CALL whose function ends
+        // at DST, for example). That repetition must reach the LOOP's body start with the same
+        // IF and CALL stacks and only the top LOOP's count decremented.
+        Walk* probe = new Walk(w.m, w.v, w.inputs);
+        probe->steps = w.steps;
+        Flow fn = fl;
+        const int rn = block(*probe, nullptr, pc + 1, d + 1, pc + 1, fn, call);
+        w.steps = probe->steps;
+        delete probe;
+        if (rn == kFail || (rn == kOn && !same_after_repeat(fn, fl))) return w.fail(pc);
+      }
       if (d + 1 < end && !same(fb, f)) return w.fail(pc);
       f = fb;
       pc = d + 1;

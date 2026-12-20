@@ -235,6 +235,82 @@ int main() {
         vec_is(r.out[2], 20, 20, 20, 20));
   CHECK(vsh_line_is(r.glsl, "pica: STOP vertex shader LOOP (0x29) at word 4 frame 0"));
 
+  // A CALL at a LOOP's target: on an earlier repetition the LOOP's PC update (highest priority)
+  // suppresses the CALL's jump, so only the final repetition enters the function. INT0.x = 1:
+  // r0 becomes 20 in the two passes, then the function adds r0 to r1 once, so o0 = 20. The
+  // translation stops at the LOOP.
+  const uint32_t code_loop_call_dst[] = {
+      loop(0, 2),                                 // 0 LOOP i0, DST 2
+      f1(kAdd, vt::r(0), c(1), vt::r(0), 0),     // 1 r0 += 10
+      call(5, 2),                                 // 2 CALL [5, 7) at the LOOP target
+      f1(kMov, o(0), vt::r(1), 0, 0),            // 3 o0 = r1
+      kEnd,                                       // 4
+      f1(kAdd, vt::r(1), vt::r(1), vt::r(0), 0), // 5 r1 += r0
+      kNop};                                      // 6
+  r = run_loop(code_loop_call_dst, 7, 0, 1, 0, 0);
+  CHECK(r.run == pica::kNumRegs && r.glsl != pica::kNumRegs);
+  CHECK(vec_is(r.out[0], 20, 20, 20, 20));
+  CHECK(vsh_line_is(r.glsl, "pica: STOP vertex shader LOOP (0x29) at word 0 frame 0"));
+
+  // An IF at a LOOP's target, its condition false: on the earlier repetition the false branch's
+  // jump to DST is suppressed by the LOOP's repeat; on the final repetition it takes the else
+  // part. INT0.x = 1: r0 becomes 20 in the two passes, the final IF goes to the else part:
+  // o0 = c2 = 20, then o1 = r0 = 20. The translation stops at the LOOP.
+  const uint32_t code_loop_if_dst[] = {
+      loop(0, 3),                              // 0 LOOP i0, DST 3
+      f1(kAdd, vt::r(0), c(1), vt::r(0), 0),  // 1 r0 += 10
+      kNop,                                    // 2
+      ifu(0, 5, 1),                            // 3 IFU b0 clear at the LOOP target
+      f1(kMov, o(2), c(3), 0, 0),              // 4 then part (not taken)
+      f1(kMov, o(0), c(2), 0, 0),              // 5 else part: o0 = 20
+      f1(kMov, o(1), vt::r(0), 0, 0),          // 6 o1 = r0
+      kEnd};                                   // 7
+  r = run_loop(code_loop_if_dst, 8, 0, 1, 0, 0, 0);
+  CHECK(r.run == pica::kNumRegs && r.glsl != pica::kNumRegs);
+  CHECK(vec_is(r.out[0], 20, 20, 20, 20) && vec_is(r.out[1], 20, 20, 20, 20) &&
+        vec_is(r.out[2], 0, 0, 0, 0));
+  CHECK(vsh_line_is(r.glsl, "pica: STOP vertex shader LOOP (0x29) at word 0 frame 0"));
+  // The same with the condition true: the final iteration runs the then part [4, 5), skips the
+  // else part [5, 6), then sets o1: o2 = 30, o0 = 0, o1 = 20. Still stops at the LOOP.
+  r = run_loop(code_loop_if_dst, 8, 0, 1, 0, 0, 1);
+  CHECK(r.run == pica::kNumRegs && r.glsl != pica::kNumRegs);
+  CHECK(vec_is(r.out[0], 0, 0, 0, 0) && vec_is(r.out[2], 30, 30, 30, 30) &&
+        vec_is(r.out[1], 20, 20, 20, 20));
+  CHECK(vsh_line_is(r.glsl, "pica: STOP vertex shader LOOP (0x29) at word 0 frame 0"));
+
+  // A CALL inside a LOOP whose function ends at the LOOP's target: on the earlier repetition
+  // the LOOP's PC update wins over the CALL's return at the target, so the instruction after the
+  // CALL (word 2) runs only on the final repetition. INT0.x = 1: the final pass sets r0 = 10
+  // once, then goes on past the target, so o0 = 10; the translation stops at the LOOP.
+  const uint32_t code_loop_call_ends_at_dst[] = {
+      loop(0, 5),                      // 0 LOOP i0, DST 5
+      call(4, 2),                      // 1 CALL [4, 6); its end is the LOOP target
+      f1(kAdd, vt::r(0), c(1), vt::r(0), 0),  // 2 r0 += 10
+      kNop,                            // 3
+      kNop,                            // 4 function
+      kNop,                            // 5 function end = LOOP target
+      f1(kMov, o(0), vt::r(0), 0, 0),  // 6 o0 = r0
+      kEnd};                           // 7
+  r = run_loop(code_loop_call_ends_at_dst, 8, 0, 1, 0, 0);
+  CHECK(r.run == pica::kNumRegs && r.glsl != pica::kNumRegs);
+  CHECK(vec_is(r.out[0], 10, 10, 10, 10));
+  CHECK(vsh_line_is(r.glsl, "pica: STOP vertex shader LOOP (0x29) at word 0 frame 0"));
+
+  // A LOOP whose DST leaves its CALL's function: vsh_run follows the page's stacks, the CALL
+  // returns at its end before the loop target is reached (o0 = c1 = 10); the translation stops at
+  // the LOOP because its body would leave the function.
+  const uint32_t code_loop_outside[] = {
+      call(3, 3),                              // 0 CALL [3, 6)
+      f1(kMov, o(0), c(1), 0, 0),              // 1 o0 = 10
+      kEnd,                                    // 2
+      loop(0, 7),                              // 3 function: LOOP DST 7 outside [3, 6)
+      f1(kAdd, vt::r(0), c(1), vt::r(0), 0),  // 4
+      kNop};                                   // 5
+  r = run_loop(code_loop_outside, 6, 0, 0, 0, 0);
+  CHECK(r.run == pica::kNumRegs && r.glsl != pica::kNumRegs);
+  CHECK(vec_is(r.out[0], 10, 10, 10, 10));
+  CHECK(vsh_line_is(r.glsl, "pica: STOP vertex shader LOOP (0x29) at word 3 frame 0"));
+
   // aL outside a LOOP, here after one, stops by name in both.
   const uint32_t code_al_after[] = {loop(0, 1), f1(kMov, vt::r(1), c(10), 0, 0),
                                      f1(kMov, o(0), c(10), 0, 0, 3), kEnd};
