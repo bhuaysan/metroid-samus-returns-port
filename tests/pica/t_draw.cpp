@@ -120,7 +120,7 @@ int main() {
   for (int b = 3; b < 12; ++b) CHECK(!d.buffer[b].used);
   CHECK(d.cull == 2 && d.viewport_x == -2 && d.viewport_y == 3 && d.viewport_w == 16 &&
         d.viewport_h == 16);
-  CHECK(d.depth_scale == -1.0f && d.depth_offset == 0.5f);
+  CHECK(d.depth_scale == -1.0f && d.depth_offset == 0.5f && !d.w_buffer);
   CHECK(d.depth_test && d.depth_func == 4 && d.depth_write);
   CHECK(d.colour_write[0] && d.colour_write[1] && d.colour_write[2] && d.colour_write[3]);
   uint32_t xyzw[4];
@@ -208,7 +208,17 @@ int main() {
   CHECK(draw_stops(0x068, 0x400, "pica: STOP VIEWPORT_XY (0x068) frame 2"));
   CHECK(draw_stops(0x04C, 2, "pica: STOP DEPTHMAP_TRANSFORM_ENABLE (0x04C) frame 2"));
   CHECK(draw_stops(0x04E, 0x1000000, "pica: STOP DEPTHMAP_OFFSET (0x04E) frame 2"));
-  CHECK(draw_stops(0x06D, 0, "pica: STOP DEPTHMAP_MODE (0x06D) frame 2"));
+  CHECK(draw_stops(0x06D, 2, "pica: STOP DEPTHMAP_MODE (0x06D) frame 2"));
+  {  // DEPTHMAP_MODE 0 (W-buffer) is accepted; the draw carries the mode.
+    pica::Gpu h;
+    Recorder q;
+    h.set_renderer(&q);
+    setup(h);
+    put(h, 0x06D, 0);
+    put(h, 0x25F, 1);
+    put(h, 0x22F, 1);
+    CHECK(h.status().stop == pica::Stop::kNone && q.draws == 1 && q.last.w_buffer);
+  }
   CHECK(draw_stops(0x107, 0x1F43, "pica: STOP DEPTH_COLOR_MASK (0x107) frame 2"));
   CHECK(draw_stops(0x115, 3, "pica: STOP DEPTHBUFFER_WRITE (0x115) frame 2"));
   CHECK(draw_stops(0x114, 1, "pica: STOP DEPTHBUFFER_READ (0x114) frame 2"));

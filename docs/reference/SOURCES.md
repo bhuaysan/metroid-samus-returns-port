@@ -169,3 +169,5 @@
 - <https://www.3dbrew.org/wiki/GSPGPU:WriteHWRegs> — 2026-12-20 — sha256 8f64901f7b4d715fa516b7e73cf459a1078b91335d8f9691867131f18d046797
 - <https://www.3dbrew.org/wiki/GSPGPU:WriteHWRegsWithMask> — 2026-12-20 — sha256 69a9cda6af88fe8a224e52a048fed1911464578645bd23661d5a0d4117a29f4a
 - <https://www.3dbrew.org/wiki/GSP_Services> — 2026-12-20 — sha256 205ea2fafba96d4fa6ba556320f9cfebe7a9f52c787ce2ce3e8b87dbc2560a6e
+- <https://registry.khronos.org/OpenGL-Refpages/es3.0/html/gl_FragDepth.xhtml> — 2026-12-20 — sha256 4b4c74850ad3bb55db5be5a74105acd628e98bc068436d7d4ae54f56b79f4aee
+- <https://registry.khronos.org/OpenGL-Refpages/es3.0/html/glDepthRangef.xhtml> — 2026-12-20 — sha256 0582cacc4a7a4eff1edf80916230e19e850f139a467cb72bf0d26d116ae7e8fe

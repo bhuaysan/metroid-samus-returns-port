@@ -141,7 +141,8 @@ struct Draw {
   uint8_t cull;
   int32_t viewport_x, viewport_y;
   uint32_t viewport_w, viewport_h;  // along FRAMEBUFFER_DIM's first and second axis
-  float depth_scale, depth_offset;  // depth = scale * z / w + offset (Z-buffer mode)
+  float depth_scale, depth_offset;  // depth map: scale * z / w + offset, times w in W-buffer mode
+  bool w_buffer;                    // DEPTHMAP_MODE: true W-buffer (0), false Z-buffer (1)
   bool depth_test, depth_write, colour_write[4];
   uint8_t depth_func;  // 0 never, 1 always, 2 equal, 3 not equal, 4 less, 5 less or equal, ...
 };

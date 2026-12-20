@@ -647,7 +647,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   const char* units_text = units != 0 ? text_ : nullptr;
   const bool linked = (levers & kLeverSeparable) == 0;
   *stop = programs_.get(c, v, shader, units_text, &program, f.alpha_func, pica::kCountNone,
-                        &shaders_, linked);
+                        &shaders_, linked, d.w_buffer);
   if (*stop != pica::kNumRegs) return false;
   // The uniforms of the draw's program, and of the count's: the values vshader::set_uniforms,
   // fshader::set_uniforms, textures::set_uniforms and fshader::set_fog_uniforms set, through
@@ -666,6 +666,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     set(vs, kUB, &bools);
     set(vs, kUDepth, depth);
     Sent& s = sent(p.linked != 0 ? p.linked : p.fragment);
+    set(s, kUDepth, depth);  // the W-buffer fragment shader reads it too; absent on the Z path
     set(s, kUConst, &c.constant[0][0]);
     set(s, kUBuffer, c.buffer_colour);  // none where no stage reads the buffer
     if (c.lit) {  // lighting on (lighting.h); each only where the program declares it
@@ -731,7 +732,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     if (zero) {
       fshader::Program counter;
       *stop = programs_.get(c, v, shader, units_text, &counter, f.alpha_func,
-                            pica::kCountFactorNonZero, &shaders_, linked);
+                            pica::kCountFactorNonZero, &shaders_, linked, d.w_buffer);
       if (*stop != pica::kNumRegs) return false;
       uniforms(counter);
     }
@@ -809,7 +810,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     const UnknownAlpha& u = unknown_[same];
     fshader::Program counter;
     *stop = programs_.get(c, v, shader, units_text, &counter, f.alpha_func, pica::kCountTagged,
-                          &shaders_, linked);
+                          &shaders_, linked, d.w_buffer);
     if (*stop != pica::kNumRegs) return false;
     glcompat::copy_image_sub_data(u.tag, GL_TEXTURE_2D, 0, 0, 0, 0, u.copy, GL_TEXTURE_2D, 0, 0, 0,
                                   0, GLsizei(u.gw), GLsizei(u.gh), 1);
@@ -963,8 +964,9 @@ bool same_draw(const pica::Draw& a, const pica::Draw& b) {
       a.viewport_x != b.viewport_x || a.viewport_y != b.viewport_y ||
       a.viewport_w != b.viewport_w || a.viewport_h != b.viewport_h ||
       memcmp(&a.depth_scale, &b.depth_scale, 4) != 0 ||
-      memcmp(&a.depth_offset, &b.depth_offset, 4) != 0 || a.depth_test != b.depth_test ||
-      a.depth_write != b.depth_write || a.depth_func != b.depth_func ||
+      memcmp(&a.depth_offset, &b.depth_offset, 4) != 0 || a.w_buffer != b.w_buffer ||
+      a.depth_test != b.depth_test || a.depth_write != b.depth_write ||
+      a.depth_func != b.depth_func ||
       memcmp(a.colour_write, b.colour_write, sizeof a.colour_write) != 0)
     return false;
   for (uint32_t i = 0; i < a.attributes && i < 12; ++i)
@@ -1047,7 +1049,7 @@ bool Pipeline::find_variant(const pica::Gpu& gpu, const Held& h, fshader::Progra
     if (units != 0 && !pica::texunit_glsl(c, v, units, text, sizeof text)) return false;
     fshader::Program p;
     if (programs_.get(c, v, shader, units != 0 ? text : nullptr, &p, f.alpha_func,
-                      pica::kCountNone, &shaders_, linked) != pica::kNumRegs ||
+                      pica::kCountNone, &shaders_, linked, h.d.w_buffer) != pica::kNumRegs ||
         glGetError() != GL_NO_ERROR)
       return false;
     // Without kLeverSeparable a variant whose pair is still queued (fshader.h set_pair_queue: its

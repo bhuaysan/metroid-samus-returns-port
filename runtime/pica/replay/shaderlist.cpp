@@ -815,16 +815,17 @@ bool List::glsl(uint32_t i, char** source) const {
   *source = nullptr;
   if (i >= n_) return false;
   const Program& p = programs_[i];
-  return pica::combiner_glsl(p.c, vertex_.config, p.textures, source, p.alpha_func, p.count) ==
-         pica::kNumRegs;
+  return pica::combiner_glsl(p.c, vertex_.config, p.textures, source, p.alpha_func, p.count,
+                             p.w_buffer) == pica::kNumRegs;
 }
 
 // The program of these inputs, translated as fshader::Cache::get translates them; listed when
 // its text is new. False when combiner_glsl() stops.
 bool List::add_program(const pica::Combiner& c, const char* text, uint8_t alpha_func,
-                       uint8_t count) {
+                       uint8_t count, bool w_buffer) {
   char* source = nullptr;
-  if (pica::combiner_glsl(c, vertex_.config, text, &source, alpha_func, count) != pica::kNumRegs)
+  if (pica::combiner_glsl(c, vertex_.config, text, &source, alpha_func, count, w_buffer) !=
+      pica::kNumRegs)
     return false;
   const uint64_t hash = fnv(source, strlen(source));
   free(source);
@@ -835,7 +836,7 @@ bool List::add_program(const pica::Combiner& c, const char* text, uint8_t alpha_
     if (p == nullptr) return failed_ = true, true;
     programs_ = p, cap_ = cap;
   }
-  programs_[n_++] = {c, text, alpha_func, count, hash};
+  programs_[n_++] = {c, text, alpha_func, count, w_buffer, hash};
   if (count == pica::kCountFactorNonZero) ++counts_n_;
   return true;
 }
@@ -854,10 +855,10 @@ constexpr uint32_t kLights[][2] = {{0x1C0, 0},          {0x1C2, 0},          {0x
 
 // One decoded variant, in pipeline::Pipeline::draw's order: combiner_config(); the alpha test
 // Never makes no program; the texture units the stages read (texunit_coords, texunit_glsl); the
-// program with the fog off and on (fog is set by code per scene, both are listed). When the
-// colour channels depend on the lighting's output with lighting off and the draw gets past
-// fragment_ops() and lighting_off_shown(), the draw counts its fragments; under zero_factor()
-// with the kCountFactorNonZero program, listed too.
+// program with the fog off and on and in Z-buffer and W-buffer mode (fog is set by code per scene
+// and the depth mode per draw; all are listed). When the colour channels depend on the lighting's
+// output with lighting off and the draw gets past fragment_ops() and lighting_off_shown(), the draw
+// counts its fragments; under zero_factor() with the kCountFactorNonZero program, listed too.
 void List::add(const Word* words, uint32_t n) {
   ++variants_;
   add_variant(words, n, skips_);
@@ -898,9 +899,12 @@ bool List::add_variant(const Word* words, uint32_t n, uint32_t* skips) {
                        pica::zero_factor(c, nullptr, nullptr);
   for (int fog = 0; fog < 2; ++fog) {
     c.fog = fog != 0;
-    if (!add_program(c, text, f.alpha_func, pica::kCountNone)) return ++skips[kSkipGlsl], false;
-    if (counted && !add_program(c, text, f.alpha_func, pica::kCountFactorNonZero))
-      return ++skips[kSkipGlsl], false;
+    for (int wb = 0; wb < 2; ++wb) {
+      if (!add_program(c, text, f.alpha_func, pica::kCountNone, wb != 0))
+        return ++skips[kSkipGlsl], false;
+      if (counted && !add_program(c, text, f.alpha_func, pica::kCountFactorNonZero, wb != 0))
+        return ++skips[kSkipGlsl], false;
+    }
   }
   return true;
 }

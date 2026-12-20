@@ -505,32 +505,34 @@ int main() {
     CHECK(vx.glsl_hash == h && vx.inputs == 7);
   }
 
-  // The list: M0 4 (fog off and on, its own alpha test and the override's), M1 2 (its override
-  // variant is the same text; source 1 with lighting off reads (0, 0, 0, 0), so no count
-  // programs), M3 2 (no stage; M4's override is the same text, its own state an alpha test
-  // Never), the room's M0 the same as the ZAR's.
+  // The list, in Z-buffer and W-buffer mode: M0 8 (fog off and on, W-buffer mode off and on, its
+  // own alpha test and the override's), M1 4 (its override variant is the same text; source 1
+  // with lighting off reads (0, 0, 0, 0), so no count programs), M3 4 (no stage; M4's override is
+  // the same text, its own state an alpha test Never), the room's M0 the same as the ZAR's.
   shaderlist::List list;
   CHECK(list.make(fs, "/v.shbin", err, sizeof err));
   CHECK(list.vertex().glsl_hash == vx.glsl_hash);
   CHECK(list.counts().rows == 7 && list.variants() == 9);
   CHECK(list.skipped(shaderlist::kSkipNever) == 1);
-  CHECK(list.size() == 8 && list.count_programs() == 0);
-  uint32_t fog = 0, counted = 0, textured = 0;
+  CHECK(list.size() == 16 && list.count_programs() == 0);
+  uint32_t fog = 0, wbuffer = 0, counted = 0, textured = 0;
   for (uint32_t i = 0; i < list.size(); ++i) {
     fog += list[i].c.fog;
+    wbuffer += list[i].w_buffer;
     counted += list[i].count == pica::kCountFactorNonZero;
     textured += list[i].textures != nullptr;
     // Each entry is what fshader::Cache::get translates: the same text, the same hash.
     char* src = nullptr;
     CHECK(pica::combiner_glsl(list[i].c, list.vertex().config, list[i].textures, &src,
-                              list[i].alpha_func, list[i].count) == pica::kNumRegs);
+                              list[i].alpha_func, list[i].count, list[i].w_buffer) ==
+          pica::kNumRegs);
     uint64_t h = 0xCBF29CE484222325u;
     for (const char* p = src; *p; ++p) h = (h ^ uint8_t(*p)) * 0x100000001B3u;
     free(src);
     CHECK(h == list[i].glsl_hash);
     for (uint32_t j = 0; j < i; ++j) CHECK(list[j].glsl_hash != h);
   }
-  CHECK(fog == 4 && counted == 0 && textured == 6);
+  CHECK(fog == 8 && wbuffer == 8 && counted == 0 && textured == 12);
   CHECK(list.texts() == 1);
   // The texts the links before play compile (shader_link.cpp's jobs): the vertex program's
   // and each entry's are the very texts their hashes are of, so that fshader::prelink saves each

@@ -32,8 +32,10 @@ uint32_t fog_config(const Gpu& gpu, Fog* f);
 // The GLSL ES text of the fog, put before main() of the combiner's fragment shader when
 // Combiner::fog is set: `uniform vec4 pica_fog_colour` (R, G, B, and 1.0 for Z flip else 0.0),
 // `uniform vec4 pica_fog_lut[64]` (entries 2n and 2n+1 as x, y and z, w: value, difference) and
-// `vec4 pica_fog(vec4 colour)`, which reads gl_FragCoord.z (the PICA's depth).
-const char* fog_glsl();
+// `vec4 pica_fog(vec4 colour)`, which reads gl_FragCoord.z (the depth the Z-buffer path writes),
+// or with `w_buffer` (GPUREG_DEPTHMAP_MODE 0) `vec4 pica_fog(vec4 colour, float depth)`, whose
+// `depth` is the clamped W-buffer depth the combiner computes once for gl_FragDepth as well.
+const char* fog_glsl(bool w_buffer = false);
 
 // The same on one fragment: `depth` the depth map's output, `rgba` the combiner's colour, changed
 // in place.

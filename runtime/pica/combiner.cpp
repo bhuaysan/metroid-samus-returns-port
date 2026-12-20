@@ -336,7 +336,7 @@ void combiner_run(const Combiner& c, const float primary[4], const float texel[3
 // with their operands, the combine, then the scale and clamp into `prev`, which the next stage
 // reads as "previous".
 uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textures,
-                       char** source, uint8_t alpha_func, uint8_t count) {
+                       char** source, uint8_t alpha_func, uint8_t count, bool w_buffer) {
   static const char kComp[] = "rgba";
   *source = nullptr;
   const bool primary = (c.sources >> kSrcPrimary & 1) != 0;
@@ -356,13 +356,14 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
   // none): the two are separate programs in one pipeline, and Mesa did not validate a pipeline
   // whose fragment program had fewer inputs than the vertex program had outputs.
   for (uint32_t k = 0; k < v.outputs; ++k) put(t, "in vec4 pica_o%u;\n", k);
+  if (w_buffer) put(t, "uniform vec2 pica_depth;\n");
   put(t,
       "uniform vec4 pica_const[6];\n%slayout(location = 0) out vec4 pica_colour;\n"
       "layout(location = 1) out vec4 pica_tag;\nuniform float pica_tag_value;\n%s%s%s",
       alpha_func != 1 ? "uniform float pica_alpha_ref;\n" : "",
       count == kCountTagged ? "uniform highp sampler2D pica_tag_map;\n" : "",
       textures ? textures : "",
-      c.fog ? fog_glsl() : "");
+      c.fog ? fog_glsl(w_buffer) : "");
   // The buffer only where a stage reads it, so that the GLSL of every other draw, and
   // with it the program caches' keys, stays as it was.
   const bool buffer = (c.sources >> kSrcPreviousBuffer & 1) != 0;
@@ -528,8 +529,24 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
   if (count == kCountTagged)
     put(t, "  if (texelFetch(pica_tag_map, ivec2(gl_FragCoord.xy), 0).r < 0.5) discard;\n");
   if (zero_stage < 6) put(t, "  if (pica_zero) discard;\n");
+  // The W-buffer (GPUREG_DEPTHMAP_MODE 0, 3dbrew GPU/Internal Registers): the depth map's result
+  // is multiplied by the clip-space w, so depth = (scale * z / w + offset) * w = scale * z +
+  // offset * w from the position the shader outputs; z and w are the position components vsh_glsl()
+  // writes to pica_o. It is clamped to [0, 1], the depth buffer's range, as the Z-buffer path
+  // clamps its depth, and written to gl_FragDepth (Khronos OpenGL ES 3.0 gl_FragDepth and
+  // glDepthRangef, both listed in docs/reference/SOURCES.md). With fog the same clamped value is
+  // the fog lookup's depth, the depth map's result under W-buffering (fog_glsl()); Z-buffer mode
+  // keeps reading gl_FragCoord.z.
+  // ASSUMPTION: z and w are interpolated perspective-correctly, like the other varyings; flips if
+  // a 3DS frame's depth-tested edges differ from Azahar's pictures.
+  if (w_buffer)
+    put(t, "  float pica_depth_w = clamp(pica_depth.x * pica_o%u.%c + pica_depth.y * pica_o%u.%c,"
+           " 0.0, 1.0);\n"
+           "  gl_FragDepth = pica_depth_w;\n",
+        v.position[2] / 4, "xyzw"[v.position[2] % 4], v.position[3] / 4,
+        "xyzw"[v.position[3] % 4]);
   put(t, "  pica_colour = %s;\n  pica_tag = vec4(pica_tag_value);\n}\n",
-      c.fog ? "pica_fog(prev)" : "prev");
+      c.fog ? (w_buffer ? "pica_fog(prev, pica_depth_w)" : "pica_fog(prev)") : "prev");
   *source = t.p;
   t.p = nullptr;
   return kNumRegs;

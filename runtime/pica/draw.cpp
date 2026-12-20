@@ -111,14 +111,15 @@ uint32_t attributes(const Gpu& g, Draw* d) {
 //         bits 0-9 X, 16-25 Y, signed; 0x042, 0x044 (2 / size) are not read;
 //   0x04C DEPTHMAP_TRANSFORM_ENABLE bit 0: "depth = GPUREG_DEPTHMAP_SCALE * z / w +
 //         GPUREG_DEPTHMAP_OFFSET. When disabled ... depth = -z / w"; 0x04D, 0x04E float24;
-//         0x06D DEPTHMAP_MODE bit 0 "1 = Z-buffer";
+//         0x06D DEPTHMAP_MODE bit 0: "Depth buffer mode (0 = W-buffer, 1 = Z-buffer)"; in
+//         W-buffer mode the depth map's result is multiplied by the clip-space w;
 //   0x107 DEPTH_COLOR_MASK bit 0 depth test, 4-6 its function, 8-11 R, G, B, A writes, 12 the
 //         depth write; with the test off "it will instead behave as if the depth function were
 //         set to Always", writes included. 0x113 COLORBUFFER_WRITE, 0x114 DEPTHBUFFER_READ and
 //         0x115 DEPTHBUFFER_WRITE enable the buffers' reads and writes as well.
 // What is not implemented stops: 8-bit indices, modes 0 and 2, culling 3 (not on 3dbrew
-// GPU/Internal Registers), W-buffer mode, a stencil write, a depth test without the depth read
-// enabled.
+// GPU/Internal Registers), DEPTHMAP_MODE other than 0 or 1, a stencil write, a depth test without
+// the depth read enabled.
 uint32_t draw_config(const Gpu& g, Draw* d) {
   memset(d, 0, sizeof *d);
   const uint32_t prim = g.reg(0x25E), geo = g.reg(0x229), geo2 = g.reg(0x253);
@@ -157,7 +158,9 @@ uint32_t draw_config(const Gpu& g, Draw* d) {
   d->depth_offset = transform ? f24(g.reg(0x04E)) : 0.0f;
   for (uint32_t id = 0x04D; transform && id <= 0x04E; ++id)
     if (g.reg(id) >> 24 != 0) return id;
-  if (g.reg(0x06D) != 1) return 0x06D;
+  const uint32_t depth_mode = g.reg(0x06D);
+  if (depth_mode > 1) return 0x06D;
+  d->w_buffer = depth_mode == 0;
   const uint32_t mask = g.reg(0x107);
   if ((mask & ~0x1F71u) != 0) return 0x107;
   Framebuffer fb;
