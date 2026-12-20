@@ -1,6 +1,25 @@
 cmake_minimum_required(VERSION 3.20)
 project(romtool LANGUAGES CXX)
 
+# ccache, when it is installed: a fresh clone (the loop makes one per ticket) takes what another
+# clone already compiled from the cache. A clean build of the host targets is about 150 CPU
+# seconds (measured on the host, 16 cores, 2026-12-20, #229). CCACHE_BASEDIR makes the paths
+# relative to the source directory, so clones in other directories share hits; CCACHE_NOHASHDIR
+# keeps the working directory in -g's debug info out of the key. -DMSR_CCACHE=OFF builds without.
+option(MSR_CCACHE "compile through ccache when it is installed" ON)
+if(MSR_CCACHE)
+  find_program(MSR_CCACHE_PROGRAM ccache)
+endif()
+if(MSR_CCACHE AND MSR_CCACHE_PROGRAM)
+  set(msr_launcher "${CMAKE_COMMAND}" -E env "CCACHE_BASEDIR=${CMAKE_SOURCE_DIR}"
+      CCACHE_NOHASHDIR=1 "${MSR_CCACHE_PROGRAM}")
+  set(CMAKE_C_COMPILER_LAUNCHER ${msr_launcher})
+  set(CMAKE_CXX_COMPILER_LAUNCHER ${msr_launcher})
+  message(STATUS "ccache: ${MSR_CCACHE_PROGRAM}")
+else()
+  message(STATUS "ccache: not used")
+endif()
+
 # Host build gate: tools/preflight.sh builds here before the test areas. Each runtime import
 # ticket adds its targets together with the tests that exercise them.
 set(CMAKE_CXX_STANDARD 20)
