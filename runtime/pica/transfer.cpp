@@ -23,8 +23,9 @@ bool transfer_sizes(const Transfer& t, uint32_t* in_bytes, uint32_t* out_bytes) 
     if (t.in_w % 64 != 0 || t.in_w < 64) return false;
     if (t.in_h % 16 != 0 || t.in_h < 32) return false;
     *in_bytes = t.in_w * t.in_h * 4;
-    // ASSUMPTION: the output is the halved image, (w/2) x (h/2); flips if a 2x2
-    // tiled-to-tiled transfer's full-size output fits where the halved one is read.
+    // The output is the (w/2) x (h/2) image: gbatek "3DS GPU", GPU_MEMCOPY_DISPLAY_SIZE,
+    // "Input size before downscale (the output size is the same, unless downscale was used)",
+    // and GPU_MEMCOPY_FLAGS bits 24-25, "2=WidthAndHeight/2". Its RGBA8 span is the halved one.
     *out_bytes = (t.in_w / 2) * (t.in_h / 2) * 4;
     return true;
   }

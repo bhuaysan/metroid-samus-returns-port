@@ -6,8 +6,10 @@
 // no byte of either buffer written. The destination span is the halved image (w/2) x (h/2): a
 // 256x512 input's output is 128x256 (0x20000 bytes), so the one at VRAM + 0x5E0000 ends exactly
 // at VRAM's end 0x1F600000, where a full-size output (0x80000 bytes) would not fit (3dbrew
-// "GPU/External Registers", Transfer flags and "Tiled to tiled"; the ASSUMPTION in
-// runtime/hle/ipc_gsp.cpp). A 64x32 input downscales to 32x16 at the linear heap's end.
+// "GPU/External Registers", Transfer flags and "Tiled to tiled"; gbatek "3DS GPU",
+// GPU_MEMCOPY_DISPLAY_SIZE, "the output size is the same, unless downscale was used", and
+// GPU_MEMCOPY_FLAGS bits 24-25, "2=WidthAndHeight/2"). A 64x32 input downscales to 32x16 at the
+// linear heap's end.
 void test_main(void) {
   dt_setup(1);
   vb_done = gsp_new_event();

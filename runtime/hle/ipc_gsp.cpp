@@ -298,8 +298,10 @@ void gx_display_transfer(const uint32_t* entry) {
     // flags exactly 0x02000020, input and output dimensions the same; the width a multiple of
     // 64 pixels and >= 64, the height a multiple of 16 pixels and >= 32 so that the halved
     // output is whole 8x8 tiles, neither above 2048. Every other tiled->tiled form stops.
-    // ASSUMPTION: the output is the halved image, (w/2) x (h/2); flips if a 2x2
-    // tiled-to-tiled transfer's full-size output fits where the halved one is read.
+    // The output is the (w/2) x (h/2) image: gbatek "3DS GPU", GPU_MEMCOPY_DISPLAY_SIZE, "Input
+    // size before downscale (the output size is the same, unless downscale was used)", and
+    // GPU_MEMCOPY_FLAGS bits 24-25, "Output Downscale (0=No, 1=Height/2, 2=WidthAndHeight/2,
+    // 3=Invalid)". So the RGBA8 destination span is (w/2) * (h/2) * 4 bytes.
     if (flags != 0x02000020u || in_w != out_w || in_h != out_h || in_w < 64 ||
         in_w % 64 != 0 || in_h < 32 || in_h % 16 != 0 || in_w > 2048 || in_h > 2048)
       hle_stop("DisplayTransfer %ux%u to %ux%u flags 0x%08x", unsigned(in_w), unsigned(in_h),

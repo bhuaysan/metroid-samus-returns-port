@@ -34,9 +34,10 @@ struct Transfer {
 // second a multiple of 16 and >= 32 ("Tiled to tiled": "Width dimensions must be >= 64", "Height
 // dimensions must be >= 32", "Width dimensions are required to be aligned to 64 bytes when
 // doing RGB8/RGBA8 transfers", read as pixels as the tiled->linear widths above; the halved
-// output's rows must be whole 8x8 tiles), neither above 2048.
-// ASSUMPTION: the output is the halved image, (w/2) x (h/2); flips if a 2x2 tiled-to-tiled
-// transfer's full-size output fits where the halved one is read. Returns true with the bytes it
+// output's rows must be whole 8x8 tiles), neither above 2048. The output is the (w/2) x (h/2)
+// image: gbatek "3DS GPU", GPU_MEMCOPY_DISPLAY_SIZE, "Input size before downscale (the output
+// size is the same, unless downscale was used)", and GPU_MEMCOPY_FLAGS bits 24-25, "Output
+// Downscale (0=No, 1=Height/2, 2=WidthAndHeight/2, 3=Invalid)". Returns true with the bytes it
 // reads and writes, else false.
 bool transfer_sizes(const Transfer& t, uint32_t* in_bytes, uint32_t* out_bytes);
 
