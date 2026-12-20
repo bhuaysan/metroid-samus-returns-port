@@ -415,6 +415,35 @@ else
   echo "FAIL: a build of the gate does not take its jobs from tools/jobs.sh"; fail=1
 fi
 
+# (5c) ccache: CMakeLists.txt compiles through ccache when it is on the PATH (a stand-in here),
+# with CCACHE_BASEDIR at the source directory and CCACHE_NOHASHDIR=1; -DMSR_CCACHE=OFF and a
+# PATH without it compile directly. Configure only, in scratch directories.
+CC_T=$FIX/cc-launcher; rm -rf "$CC_T"; mkdir -p "$CC_T/bin"
+printf '#!/bin/sh\nexec "$@"\n' >"$CC_T/bin/ccache"; chmod +x "$CC_T/bin/ccache"
+cc_conf() { # cc_conf <dir> <cmake args...>
+  d=$1; shift
+  cmake -S "$ROOT" -B "$d" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo "$@" >"$d.log" 2>&1
+}
+if PATH="$CC_T/bin:$PATH" cc_conf "$CC_T/on" && grep -q -- "-- ccache: $CC_T/bin/ccache" "$CC_T/on.log" &&
+   grep -q "CCACHE_BASEDIR=$ROOT CCACHE_NOHASHDIR=1 $CC_T/bin/ccache" "$CC_T/on/build.ninja"; then
+  echo "ok:   with ccache on the PATH the host build compiles through it (base dir, no dir hash)"
+else
+  echo "FAIL: CMake with ccache on the PATH:"; tail -n 5 "$CC_T/on.log" | sed 's/^/      /'; fail=1
+fi
+if PATH="$CC_T/bin:$PATH" cc_conf "$CC_T/off" -DMSR_CCACHE=OFF && grep -q -- '-- ccache: not used' "$CC_T/off.log" &&
+   ! grep -q CCACHE_BASEDIR "$CC_T/off/build.ninja"; then
+  echo "ok:   -DMSR_CCACHE=OFF compiles without ccache"
+else
+  echo "FAIL: CMake with -DMSR_CCACHE=OFF still uses ccache"; fail=1
+fi
+if cc_conf "$CC_T/none" -DMSR_CCACHE_PROGRAM=MSR_CCACHE_PROGRAM-NOTFOUND &&
+   grep -q -- '-- ccache: not used' "$CC_T/none.log" && ! grep -q CCACHE_BASEDIR "$CC_T/none/build.ninja"; then
+  echo "ok:   without a ccache program the host build compiles directly"
+else
+  echo "FAIL: CMake without a ccache program"; tail -n 5 "$CC_T/none.log" | sed 's/^/      /'; fail=1
+fi
+rm -rf "$CC_T"
+
 # (6) fetch-reference: only https URLs on the allow-list, no redirect to another host, saved
 # pages under private/reference/, one SOURCES.md line per URL. A stand-in named curl in PATH
 # answers the download, so these tests never touch the network.
