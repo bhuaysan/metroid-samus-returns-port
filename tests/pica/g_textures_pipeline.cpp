@@ -47,15 +47,32 @@ const uint32_t kSetup[][2] = {
     {0x0C0, 0x00030003}, {0x080, 0x00011001}, {0x064, 1}, {0x082, 8u << 16 | 8}, {0x083, 0},
     {0x084, 0}, {0x085, 0x18040000 >> 3}, {0x08E, pica::kTexRGBA8}};
 
-void draw(pica::Gpu& g, pipeline::Pipeline& p) {
+void draw(pica::Gpu& g, pipeline::Pipeline& p, bool three_units = false) {
   g.set_renderer(&p);
   for (const auto& r : kSetup) put(g, r[0], r[1]);
   for (uint32_t i = 1; i < 6; ++i) put(g, pica::texenv_reg(i), 0x0FFF0FFF);
+  if (three_units) {
+    // Units 1 and 2 on the same image, with the same steps as unit 0; stage 0 RGB
+    // Modulate(texture 0, texture 1), alpha Replace(texture 2) reads all three units.
+    for (uint32_t n = 1; n < 3; ++n) {
+      put(g, pica::texunit_reg(n, 0), 0);
+      put(g, pica::texunit_reg(n, 1), 8u << 16 | 8);
+      put(g, pica::texunit_reg(n, 2), 0);
+      put(g, pica::texunit_reg(n, 3), 0);
+      put(g, pica::texunit_reg(n, 4), (pica::kVramPhysical + 0x40000) >> 3);
+      put(g, pica::texunit_reg(n, 5), pica::kTexRGBA8);
+    }
+    put(g, 0x080, 0x00011007);
+    put(g, 0x0C0, 0x00050043);
+    put(g, 0x0C2, 0x00000001);
+  }
   const uint32_t code[] = {f1(kMov, o(0), v(0), 0, 0), f1(kMov, o(1), v(1), 0, 0),
-                           f1(kMov, o(2), v(1), 0, 0), kEnd};
+                           f1(kMov, o(2), v(1), 0, 0),
+                           three_units ? f1(kMov, o(3), v(1), 0, 0) : kEnd,
+                           f1(kMov, o(4), v(1), 0, 0), kEnd};
   const uint32_t d = desc(kAll);
-  load(g, code, 4, &d, 1);
-  config(g, 0, 0, 3, kMap);
+  load(g, code, three_units ? 6 : 4, &d, 1);
+  config(g, 0, 0, three_units ? 5 : 3, kMap);
   put(g, 0x25F, 1);
   put(g, 0x22F, 1);
 }
@@ -196,6 +213,16 @@ int main() {
         }
       CHECK(wrong == 0);
       memcpy(mem(0x18010200), quad, sizeof quad);
+    }
+    // All three texture units read: the texture text outgrows the old fixed buffers, and the
+    // draw still reaches the colour buffer.
+    {
+      pica::Gpu h;
+      const uint32_t made = p.programs().size();
+      draw(h, p, true);
+      CHECK(h.status().stop == pica::Stop::kNone && p.programs().size() == made + 1);
+      glReadPixels(0, 0, 16, 16, GL_RGBA, GL_UNSIGNED_BYTE, px);
+      CHECK(px[4 * (16 * 3 + 12) + 3] == 0xFF);
     }
     // A MEMORY-like write through the pipeline drops it; the next draw decodes again.
     p.written(0x18040000 + 100, 4);

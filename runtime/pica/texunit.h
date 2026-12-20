@@ -52,6 +52,10 @@ uint32_t texunit_config(const Gpu& gpu, uint32_t n, TexUnit* t);
 // mapped (the draw then stops at SH_OUTMAP_O0).
 bool texunit_coords(const VshConfig& v, uint32_t n, uint8_t uv[2]);
 
+// Capacity of a buffer that holds texunit_glsl()'s text for all three units (checked in
+// tests/pica/t_texunit.cpp).
+constexpr size_t kTexunitGlslMax = 2048;
+
 // GLSL ES text for combiner_glsl()'s `textures`, for the units in `units` (bit n: unit n,
 // whose coordinates texunit_coords() found): `uniform sampler2D pica_sampler<n>`, `uniform float
 // pica_bias[3]`, `uniform vec4 pica_border[3]`, `uniform int pica_border_axes`

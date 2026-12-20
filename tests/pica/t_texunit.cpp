@@ -279,6 +279,15 @@ int main() {
     CHECK(pica::vsh_config(g, &v) == pica::kNumRegs);
     CHECK(pica::texunit_glsl(c, v, 1, text, sizeof text));
     CHECK(!pica::texunit_glsl(c, v, 1, text, 40) && strlen(text) < 40);
+    // All three units: the text outgrows the old buffer capacity and fits the shared
+    // kTexunitGlslMax; a buffer too small must still fail.
+    c.sources = pica::kTextureSources;
+    char all[pica::kTexunitGlslMax];
+    CHECK(pica::texunit_glsl(c, v, 7, all, sizeof all));
+    CHECK(strlen(all) > 1024 && strlen(all) + 1 <= sizeof all);
+    CHECK(strstr(all, "uniform sampler2D pica_sampler1;") != nullptr &&
+          strstr(all, "return texture(pica_sampler1,") != nullptr);
+    CHECK(!pica::texunit_glsl(c, v, 7, text, sizeof text));
   }
   return pass("texunit");
 }

@@ -35,6 +35,7 @@
 
 #include "combiner.h"
 #include "fog.h"
+#include "texunit.h"
 #include "vshader.h"
 
 namespace fshader {
@@ -110,7 +111,7 @@ class Cache {
   uint32_t n_ = 0, cap_ = 0;
   // The texture text of the last get() and its FNV-1a, so that a draw with the same text (most
   // draws) compares it instead of hashing it byte by byte.
-  char text_[1024] = {};
+  char text_[pica::kTexunitGlslMax] = {};
   uint64_t text_hash_ = 0;
   bool text_held_ = false;
   Stage* vertex_ = nullptr;

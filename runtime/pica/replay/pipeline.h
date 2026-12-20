@@ -421,7 +421,7 @@ class Pipeline final : public pica::Renderer {
   static_assert(sizeof(TextFrom) == 20);
   TextFrom text_from_ = {};
   bool text_made_ = false;
-  char text_[1024] = {};
+  char text_[pica::kTexunitGlslMax] = {};
   // Makes room for `bytes` in stream w (bound to `target`), all in its present store or else
   // in a new one; false when they are more than kStreamBytes.
   bool reserve(int w, uint32_t target, uint64_t bytes);

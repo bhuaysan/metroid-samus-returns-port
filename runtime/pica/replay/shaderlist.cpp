@@ -888,7 +888,7 @@ bool List::add_variant(const Word* words, uint32_t n, uint32_t* skips) {
       if ((units >> u & 1) && !pica::texunit_coords(vertex_.config, u, uv))
         return ++skips[kSkipTexcoords], false;
     }
-    char buf[1024];
+    char buf[pica::kTexunitGlslMax];
     if (!pica::texunit_glsl(c, vertex_.config, units, buf, sizeof buf))
       return ++skips[kSkipTexcoords], false;
     text = intern(buf);
