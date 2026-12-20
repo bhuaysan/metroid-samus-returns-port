@@ -54,6 +54,12 @@ linear heap after applying every MEMORY record in order, then the last line.
              depth running from 0 to 1 across the buffer's first axis, and a fog table of our own
              sent in frame 2's list; DIR/want-bottom.png as computed here (the table read at each
              pixel centre's depth)
+  w-buffer-fog
+             the same as fog in W-buffer mode (DEPTHMAP_MODE 0), with the depth map's scale -1
+             and offset 0.25 and vertex w 2 (clip x and y doubled): the W depth scale * z +
+             offset * w runs 0 to 1 across the buffer where the Z depth scale * z / w + offset
+             runs 0 to 0.5; DIR/want-bottom.png as computed here (the table read at each pixel
+             centre's clamped W depth, with Z flip on the second half)
   cull       the same as triangle with FACECULLING_CONFIG 1, "Front Face (Counter Clockwise)"
              (3dbrew), and the second triangle's indices in the other order: the first runs
              counter-clockwise in the window's axes (x right, y up the rows) and is culled, the
@@ -997,6 +1003,25 @@ FOG_SETUP = [r for r in TRI_SETUP if r[0] not in (0x227, 0x25F, 0x22F, 0x231, 0x
              (0x22F, 1), (0x231, 1), (0x0E1, FOG_COLOURS[1]), (0x0E0, FOG_MODES[1]),
              (0x227, 0x8800050C), (0x25F, 1), (0x22F, 1), (0x231, 1), (0x111, 1)]
 
+# 'w-buffer-fog': FOG_SETUP in W-buffer mode with the depth map of 'w-buffer' (scale -1, offset
+# 0.25) and vertex w 2; clip x and y are doubled so the quads cover the same pixels, and
+# z = -x_ndc / 2 gives W depth = scale * z + offset * w = (x_ndc + 1) / 2, where the Z depth
+# scale * z / w + offset would be half that.
+WBUF_FOG_W = 2.0
+
+
+def wbuffer_fog_setup():
+    out = []
+    for reg, value in FOG_SETUP:
+        if reg == 0x06D:
+            value = 0
+        elif reg == 0x04C:
+            value = 1
+        out.append((reg, value))
+        if reg == 0x04C:
+            out += [(0x04D, f24(WBUF_SCALE)), (0x04E, f24(WBUF_OFFSET))]
+    return out
+
 
 def fog_factor(depth, flip):
     """The table read at a depth, apart from runtime/pica: 128 entries over 0..1,
@@ -1017,6 +1042,26 @@ def fog_pixels(vram):
         fog = [(FOG_COLOURS[t] >> s & 0xFF) / 255 for s in (0, 8, 16)]
         for x in range(240):
             f = fog_factor((x + 0.5) / 240, t == 1)
+            c = [const[k] * f + fog[k] * (1 - f) for k in range(3)] + [1.0]
+            o = BOTTOM_IN - VRAM + 4 * tiled_index(x, 319 - y, 240)
+            vram[o:o + 4] = bytes(min(255, int(c[k] * 255 + 0.5)) for k in (3, 2, 1, 0))
+
+
+def wbuffer_fog_pixels(vram):
+    """The two quads of 'w-buffer-fog' into the bottom buffer: rows 0-159 without Z flip,
+    160-319 with it; pixel (x, y) has window x_ndc = 2 * (x + 0.5) / 240 - 1, vertex
+    z = -x_ndc / 2 and w = 2, so its clamped W-buffer depth WBUF_SCALE * z + WBUF_OFFSET * w
+    = (x_ndc + 1) / 2 = (x + 0.5) / 240, where the fog table is read; RGB = colour * f + fog *
+    (1 - f), alpha 1."""
+    const = [(TRI_CONSTANT >> s & 0xFF) / 255 for s in (0, 8, 16)]
+    for y in range(320):
+        t = 0 if y < 160 else 1
+        fog = [(FOG_COLOURS[t] >> s & 0xFF) / 255 for s in (0, 8, 16)]
+        for x in range(240):
+            x_ndc = 2 * (x + 0.5) / 240 - 1
+            z = -x_ndc / 2
+            d = min(1.0, max(0.0, WBUF_SCALE * z + WBUF_OFFSET * WBUF_FOG_W))
+            f = fog_factor(d, t == 1)
             c = [const[k] * f + fog[k] * (1 - f) for k in range(3)] + [1.0]
             o = BOTTOM_IN - VRAM + 4 * tiled_index(x, 319 - y, 240)
             vram[o:o + 4] = bytes(min(255, int(c[k] * 255 + 0.5)) for k in (3, 2, 1, 0))
@@ -1093,9 +1138,10 @@ def frames(kind):
           ranged(MEMORY, L + LINEAR_SIZE - 4, counter(4, 7)),       # the heap's last word
           (FBINFO, fb)]
     f3 = [(FBINFO, fb)]
-    if kind in ('triangle', 'cull', 'fragment', 'fog', 'after-invalidate', 'after-read',
-                'texcopy-alpha', 'texcopy-into-drawn'):
-        setup = {'triangle': TRI_SETUP, 'fragment': FRAG_SETUP, 'fog': FOG_SETUP}.get(kind, TRI_SETUP)
+    if kind in ('triangle', 'cull', 'fragment', 'fog', 'w-buffer-fog', 'after-invalidate',
+                'after-read', 'texcopy-alpha', 'texcopy-into-drawn'):
+        setup = {'triangle': TRI_SETUP, 'fragment': FRAG_SETUP, 'fog': FOG_SETUP,
+                 'w-buffer-fog': wbuffer_fog_setup()}.get(kind, TRI_SETUP)
         if kind == 'cull':
             setup = [(0x040, 1)] + setup
         if kind == 'texcopy-alpha':
@@ -1130,6 +1176,14 @@ def frames(kind):
             # Two quads, x from -1 to 1 at depth 0 to 1 (z = -depth, w = 1, the depth map off):
             # the first over y -1..0 (rows 0-159), the second over 0..1.
             verts = b''.join(struct.pack('<8f', x, y, -(x + 1) / 2, 1, 1, 1, 1, 1)
+                             for y0, y1 in ((-1, 0), (0, 1))
+                             for x, y in ((-1, y0), (1, y0), (1, y1), (-1, y1)))
+            indices = words(0x00010000, 0x00000002, 0x00030002, 0x00050004, 0x00040006,
+                            0x00070006)
+        if kind == 'w-buffer-fog':
+            # The same two quads with w = 2, clip x and y doubled and z = -x_ndc / 2.
+            verts = b''.join(struct.pack('<8f', WBUF_FOG_W * x, WBUF_FOG_W * y, -x / 2,
+                                         WBUF_FOG_W, 1, 1, 1, 1)
                              for y0, y1 in ((-1, 0), (0, 1))
                              for x, y in ((-1, y0), (1, y0), (1, y1), (-1, y1)))
             indices = words(0x00010000, 0x00000002, 0x00030002, 0x00050004, 0x00040006,
@@ -1369,6 +1423,8 @@ def expected(fr, kind, directory):
                 wbuffer_rasterize(vram)
             elif t == LIST and kind == 'fog' and k == 2:
                 fog_pixels(vram)
+            elif t == LIST and kind == 'w-buffer-fog' and k == 2:
+                wbuffer_fog_pixels(vram)
             elif t == LIST and kind in ('textured', 'textured-texcopy'):
                 tex_rasterize(vram, mem, k)
             elif t == LIST and kind == 'orient':
@@ -1377,7 +1433,7 @@ def expected(fr, kind, directory):
                 break
         if last.startswith('pica: STOP'):
             break
-        if (kind, k) in (('screens', 1), ('crop-height', 1), ('fbload', 1), ('screens-ab', 1), ('triangle', 3), ('cull', 3), ('textured', 3), ('textured-texcopy', 3), ('fragment', 3), ('w-buffer', 3), ('fog', 3), ('orient', 3)):
+        if (kind, k) in (('screens', 1), ('crop-height', 1), ('fbload', 1), ('screens-ab', 1), ('triangle', 3), ('cull', 3), ('textured', 3), ('textured-texcopy', 3), ('fragment', 3), ('w-buffer', 3), ('fog', 3), ('w-buffer-fog', 3), ('orient', 3)):
             if kind == 'screens-ab':
                 screen_mem = vram
                 at_list = (('top', TOP_AB_LEFT, 400), ('bottom', BOTTOM_AB, 320))
@@ -1394,7 +1450,7 @@ def expected(fr, kind, directory):
     # texcopy-alpha: its draws reach memory at the end, in GL's pixels (and without the first
     # triangle's alpha): the memory line is not computed.
     if kind in ('triangle', 'cull', 'textured', 'textured-texcopy', 'fragment', 'w-buffer', 'fog',
-                'texcopy-alpha'):
+                'w-buffer-fog', 'texcopy-alpha'):
         return shots + last + '\n'
     return shots + 'pica-replay: memory VRAM crc32 %08X linear heap crc32 %08X\n%s\n' % (
         zlib.crc32(vram), zlib.crc32(linear), last)
@@ -1402,7 +1458,8 @@ def expected(fr, kind, directory):
 
 def main(argv):
     kinds = ('end', 'draw', 'triangle', 'cull', 'textured', 'fragment', 'w-buffer', 'depthmap-mode',
-             'mask', 'equation', 'repeats', 'fog', 'orient', 'transfer', 'rgba4', 'rgba8x2', 'screens',
+             'mask', 'equation', 'repeats', 'fog', 'w-buffer-fog', 'orient', 'transfer', 'rgba4',
+             'rgba8x2', 'screens',
              'crop-height', 'fbinfo', 'fbload', 'screens-ab', 'fbinfo-dma3-linear', 'fbinfo-ab-bottom',
              'texcopy', 'texcopy-flags', 'texcopy-fbinfo', 'texcopy-overlap', 'texcopy-alpha',
              'texcopy-into-drawn', 'textured-texcopy', 'outside', 'after-invalidate', 'after-read', 'bad-header',

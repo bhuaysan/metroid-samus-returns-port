@@ -565,6 +565,34 @@ else
   echo "FAIL: pica-replay fog (exit $rc, compares $cb $ct):"
   cat "$FIX/rec-fog.got" "$FIX/rec-fog-b.txt" "$FIX/rec-fog-t.txt" | sed 's/^/      /'; fail=1
 fi
+{ ( fail=0  # job w-buffer-fog
+rm -rf "$FIX/rec-w-buffer-fog"
+genfix "$FIX/rec-w-buffer-fog" python3 tests/pica/make-capture.py "$FIX/rec-w-buffer-fog" w-buffer-fog >"$FIX/rec-w-buffer-fog.want"
+# W-buffer (DEPTHMAP_MODE 0) fog: two quads with w 2 (clip x and y doubled, z = -x_ndc / 2) and
+# the depth map's scale -1, offset 0.25, so W depth scale * z + offset * w runs 0 to 1 where Z
+# depth scale * z / w + offset runs 0 to 0.5; the second half has Z flip. The bottom screen at
+# the end of frame 3 equals, within 2 per channel, make-capture.py's golden read at the W depth,
+# in the default and separable pipelines; the top screen is unchanged.
+set +e
+LIBGL_ALWAYS_SOFTWARE=1 "$PR" replay "$FIX/rec-w-buffer-fog" 3 "$FIX/rec-w-buffer-fog/top.png" "$FIX/rec-w-buffer-fog/bottom.png" \
+  >"$FIX/rec-w-buffer-fog.got" 2>&1; rc=$?
+"$PR" compare "$FIX/rec-w-buffer-fog/bottom.png" "$FIX/rec-w-buffer-fog/want-bottom.png" 2 >"$FIX/rec-w-buffer-fog-b.txt" 2>&1; cb=$?
+"$PR" compare "$FIX/rec-w-buffer-fog/top.png" "$FIX/rec-w-buffer-fog/want-top.png" 0 >"$FIX/rec-w-buffer-fog-t.txt" 2>&1; ct=$?
+LIBGL_ALWAYS_SOFTWARE=1 PICA_REPLAY_SEPARABLE=1 "$PR" replay "$FIX/rec-w-buffer-fog" 3 \
+  "$FIX/rec-w-buffer-fog/sep-top.png" "$FIX/rec-w-buffer-fog/sep-bottom.png" >"$FIX/rec-w-buffer-fog.sep.got" 2>&1; src=$?
+"$PR" compare "$FIX/rec-w-buffer-fog/sep-bottom.png" "$FIX/rec-w-buffer-fog/want-bottom.png" 2 >"$FIX/rec-w-buffer-fog-b-sep.txt" 2>&1; cb2=$?
+"$PR" compare "$FIX/rec-w-buffer-fog/sep-top.png" "$FIX/rec-w-buffer-fog/want-top.png" 0 >"$FIX/rec-w-buffer-fog-t-sep.txt" 2>&1; ct2=$?
+set -e
+if [ "$rc" -eq 0 ] && grep -v '^pica-replay: memory ' "$FIX/rec-w-buffer-fog.got" | cmp -s "$FIX/rec-w-buffer-fog.want" - &&
+   [ "$cb" -eq 0 ] && [ "$ct" -eq 0 ] && [ "$(tail -n 1 "$FIX/rec-w-buffer-fog.got")" = "pica: END after 4 frames" ] &&
+   [ "$src" -eq 0 ] && [ "$cb2" -eq 0 ] && [ "$ct2" -eq 0 ] && [ "$(tail -n 1 "$FIX/rec-w-buffer-fog.sep.got")" = "pica: END after 4 frames" ]; then
+  echo "ok:   pica-replay draws W-buffer fog at the W depth, with Z flip, like the synthetic golden"
+else
+  echo "FAIL: pica-replay w-buffer-fog (exit $rc $src, compares $cb $ct $cb2 $ct2):"
+  cat "$FIX/rec-w-buffer-fog.got" "$FIX/rec-w-buffer-fog-b.txt" "$FIX/rec-w-buffer-fog-t.txt" \
+      "$FIX/rec-w-buffer-fog.sep.got" "$FIX/rec-w-buffer-fog-b-sep.txt" "$FIX/rec-w-buffer-fog-t-sep.txt" | sed 's/^/      /'; fail=1
+fi
+exit "$fail" ) >"$J/w-buffer-fog.out" 2>&1 && echo 0 >"$J/w-buffer-fog.rc.tmp" || echo $? >"$J/w-buffer-fog.rc.tmp"; mv "$J/w-buffer-fog.rc.tmp" "$J/w-buffer-fog.rc"; } &
 # The orientation: an "L" and a 16x16 texture whose texels all differ, drawn into the bottom
 # screen's buffer, transferred and presented. The bottom screen at the end of frame 3 equals,
 # exactly, the image tests/pica/make-capture.py paints in the screen's own axes (the L upright,
@@ -1020,6 +1048,7 @@ pj_join w-buffer
 pj_join repeats
 pj_join equation
 pj_join fog
+pj_join w-buffer-fog
 pj_join orient
 pj_join mask
 pj_join changes

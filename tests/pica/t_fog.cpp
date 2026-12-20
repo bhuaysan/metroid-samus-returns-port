@@ -207,7 +207,23 @@ int main() {
     c.fog = true;
     CHECK(pica::combiner_glsl(c, v, nullptr, &src) == pica::kNumRegs);
     CHECK(strstr(src, pica::fog_glsl()) != nullptr &&
-          strstr(src, "pica_colour = pica_fog(prev);") != nullptr);
+          strstr(src, "pica_colour = pica_fog(prev);") != nullptr &&
+          strstr(src, "gl_FragCoord.z") != nullptr);
+    free(src);
+    // W-buffer mode: the clamped W depth is computed once from the position outputs and passed
+    // to pica_fog, which does not read gl_FragCoord.z.
+    pica::VshConfig wv = {};
+    wv.outputs = 1;
+    wv.position[0] = 0;
+    wv.position[1] = 1;
+    wv.position[2] = 2;
+    wv.position[3] = 3;
+    CHECK(pica::combiner_glsl(c, wv, nullptr, &src, 1, pica::kCountNone, true) == pica::kNumRegs);
+    CHECK(strstr(src, "float pica_depth_w = clamp(pica_depth.x * pica_o0.z + pica_depth.y * pica_o0.w, 0.0, 1.0);") != nullptr &&
+          strstr(src, "gl_FragDepth = pica_depth_w;") != nullptr &&
+          strstr(src, "pica_colour = pica_fog(prev, pica_depth_w);") != nullptr &&
+          strstr(src, "pica_fog(vec4 colour, float depth)") != nullptr &&
+          strstr(src, "gl_FragCoord.z") == nullptr);
     free(src);
   }
   return pass("fog");
