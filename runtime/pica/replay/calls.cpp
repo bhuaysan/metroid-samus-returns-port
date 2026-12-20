@@ -13,7 +13,7 @@ enum Op : uint32_t {
   kEnable, kDisable, kEnablei, kDisablei, kViewport, kFrontFace, kCullFace, kDepthFunc,
   kDepthMask, kColourMask, kColourMaski, kBlendFunc, kBlendEq, kBlendColour, kUseProgram,
   kBindPipeline, kUniform, kActiveTexture, kBindTexture, kBindSampler, kSamplerI, kSamplerF,
-  kBindBuffer, kBindBufferRange, kAttrib4fv, kAttribPointer, kEnableArray, kDisableArray,
+  kSamplerFv, kBindBuffer, kBindBufferRange, kAttrib4fv, kAttribPointer, kEnableArray, kDisableArray,
   kDrawRange, kDrawInstanced, kHole
 };
 
@@ -186,6 +186,12 @@ void Log::sampler_parameterf(uint32_t sampler, uint32_t pname, float value) {
   LIST(kSamplerF, 4);
   p[1] = sampler, p[2] = pname, p[3] = bits(value);
 }
+void Log::sampler_parameterfv(uint32_t sampler, uint32_t pname, const float value[4]) {
+  if (!on_) return glSamplerParameterfv(sampler, pname, value);
+  LIST(kSamplerFv, 7);
+  p[1] = sampler, p[2] = pname;
+  for (int i = 0; i < 4; ++i) p[3 + i] = bits(value[i]);
+}
 void Log::bind_buffer(uint32_t target, uint32_t buffer) {
   if (!on_) return glBindBuffer(target, buffer);
   LIST(kBindBuffer, 3);
@@ -285,6 +291,12 @@ uint32_t Log::run() {
       case kBindSampler: glBindSampler(p[1], p[2]); p += 3; break;
       case kSamplerI: glSamplerParameteri(p[1], p[2], GLint(p[3])); p += 4; break;
       case kSamplerF: glSamplerParameterf(p[1], p[2], real(p[3])); p += 4; break;
+      case kSamplerFv: {
+        const float v[4] = {real(p[3]), real(p[4]), real(p[5]), real(p[6])};
+        glSamplerParameterfv(p[1], p[2], v);
+        p += 7;
+        break;
+      }
       case kBindBuffer: glBindBuffer(p[1], p[2]); p += 3; break;
       case kBindBufferRange:
         glBindBufferRange(p[1], p[2], p[3], GLintptr(p[4]), GLsizeiptr(p[5]));

@@ -54,6 +54,7 @@ class Log {
   void bind_sampler(uint32_t unit, uint32_t sampler);
   void sampler_parameteri(uint32_t sampler, uint32_t pname, int32_t value);
   void sampler_parameterf(uint32_t sampler, uint32_t pname, float value);
+  void sampler_parameterfv(uint32_t sampler, uint32_t pname, const float value[4]);
   void bind_buffer(uint32_t target, uint32_t buffer);
   void bind_buffer_range(uint32_t target, uint32_t index, uint32_t buffer, uint32_t offset,
                          uint32_t size);

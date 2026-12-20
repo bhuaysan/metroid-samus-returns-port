@@ -27,6 +27,15 @@ EGLContext create_context(EGLDisplay display, EGLConfig config, EGLContext share
 // the app made itself asks for 3.2 and is called as 3.2).
 int minor();
 
+// Whether the current context has GL_CLAMP_TO_BORDER and GL_TEXTURE_BORDER_COLOR: core on 3.2
+// (and on a context the app made itself), or GL_EXT_texture_border_clamp / GL_OES_texture_border_clamp
+// on 3.1. PICA_GL_NO_BORDER_CLAMP=1 in the environment forces false, so the shader fallback is
+// tested on a host whose driver has the extension. Specs:
+// https://registry.khronos.org/OpenGL/extensions/EXT/EXT_texture_border_clamp.txt and
+// https://registry.khronos.org/OpenGL/extensions/OES/OES_texture_border_clamp.txt, both listed in
+// docs/reference/SOURCES.md.
+bool border_clamp();
+
 // With a context current: if it is 3.1 and lacks an extension the calls below need, prints
 // `pica: STOP <what>` and returns false with `why` set; true otherwise (nothing to check on 3.2).
 // On success the entry points are resolved (once per process).

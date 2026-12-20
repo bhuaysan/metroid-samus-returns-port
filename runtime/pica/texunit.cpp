@@ -42,16 +42,19 @@ uint32_t texunit_config(const Gpu& g, uint32_t n, TexUnit* t) {
     return texunit_reg(n, 1);
   // PARAM: only the filters, the ETC1 field, the wraps and the mipmap filter may be set.
   // The wraps are 3-bit fields; 6 and 7 are repeat on both sides of both axes, S and T each by
-  // its own field (the pages list 0-3 only). 1 (clamp to border) stops. ASSUMPTION: 4 and 5 have
-  // a repeating low side and a clamping high side (to the edge, to the border colour), with
-  // filtering at that edge unknown, and 6 and 7 are repeat; flips if a saved page or a 3DS frame
-  // shows otherwise.
+  // its own field (the pages list 0-3 only). 4 and 5 stop. ASSUMPTION: 4 and 5 have a repeating
+  // low side and a clamping high side (to the edge, to the border colour), with filtering at
+  // that edge unknown, and 6 and 7 are repeat; flips if a saved page or a 3DS frame shows
+  // otherwise.
   const auto wrap = [](uint32_t w) { return uint8_t(w >= 6 ? uint32_t(kWrapRepeat) : w); };
   t->wrap_t = wrap(param >> 8 & 7);
   t->wrap_s = wrap(param >> 12 & 7);
+  const uint32_t border = g.reg(texunit_reg(n, 0));
+  for (uint32_t k = 0; k < 4; ++k)
+    t->border_colour[k] = float(border >> (8 * k) & 0xFF) / 255.0f;
   const uint32_t etc1 = param >> 4 & 3;
   if ((param & ~0x01007736u) != 0 || (etc1 != (t->format == kTexETC1 ? 2u : 0u)) ||
-      t->wrap_s == 1 || t->wrap_s > 3 || t->wrap_t == 1 || t->wrap_t > 3)
+      t->wrap_s > 3 || t->wrap_t > 3)
     return texunit_reg(n, 2);
   t->mag_linear = param >> 1 & 1;
   t->min_linear = param >> 2 & 1;
@@ -105,7 +108,11 @@ bool texunit_glsl(const Combiner& c, const VshConfig& v, uint32_t units, char* o
   // program's interface, combiner_glsl()).
   (void)c;
   const uint32_t declared = (1u << v.outputs) - 1;
-  if (!add(out, size, &at, "uniform float pica_bias[3];\n")) return false;
+  if (!add(out, size, &at,
+           "uniform float pica_bias[3];\n"
+           "uniform vec4 pica_border[3];\n"
+           "uniform int pica_border_axes;\n"))
+    return false;
   for (uint32_t n = 0; n < 3; ++n) {
     uint8_t uv[2];
     if (!(units >> n & 1)) continue;
@@ -115,9 +122,15 @@ bool texunit_glsl(const Combiner& c, const VshConfig& v, uint32_t units, char* o
     if (!add(out, size, &at,
              "uniform sampler2D pica_sampler%u;\n"
              "vec4 pica_texture%u() {\n"
-             "  return texture(pica_sampler%u, vec2(pica_o%u.%c, pica_o%u.%c), pica_bias[%u]);\n"
+             "  vec2 pica_uv = vec2(pica_o%u.%c, pica_o%u.%c);\n"
+             "  if ((pica_border_axes & %d) != 0 && (pica_uv.x < 0.0 || pica_uv.x >= 1.0))\n"
+             "    return pica_border[%u];\n"
+             "  if ((pica_border_axes & %d) != 0 && (pica_uv.y < 0.0 || pica_uv.y >= 1.0))\n"
+             "    return pica_border[%u];\n"
+             "  return texture(pica_sampler%u, pica_uv, pica_bias[%u]);\n"
              "}\n",
-             n, n, n, uv[0] / 4, "xyzw"[uv[0] % 4], uv[1] / 4, "xyzw"[uv[1] % 4], n))
+             n, n, uv[0] / 4, "xyzw"[uv[0] % 4], uv[1] / 4, "xyzw"[uv[1] % 4],
+             1u << (2 * n), n, 2u << (2 * n), n, n, n))
       return false;
   }
   return true;

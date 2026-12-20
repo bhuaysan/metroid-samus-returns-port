@@ -7,16 +7,22 @@
 #include <string.h>
 #include <sys/resource.h>
 
+#include "glcompat.h"
 #include "profile.h"
 #include "texture.h"
 
 namespace textures {
 namespace {
 
-// GPUREG_TEXUNITi_PARAM's wraps as GL's (texunit.h): 0 clamp to edge, 2 repeat, 3 mirrored.
-GLint wrap(uint8_t w) {
-  return w == pica::kWrapRepeat ? GL_REPEAT : w == pica::kWrapMirror ? GL_MIRRORED_REPEAT
-                                                                     : GL_CLAMP_TO_EDGE;
+// GPUREG_TEXUNITi_PARAM's wraps as GL's (texunit.h): 0 clamp to edge, 2 repeat, 3 mirrored,
+// and 1 clamp to border where the context has it, else clamp to edge for the shader fallback
+// (texunit_glsl()).
+// ASSUMPTION: linear filtering at the edge blends with the border colour as GL does; flips if a 3DS frame's edge texels differ from Azahar's.
+GLint wrap(uint8_t w, bool border_clamp) {
+  return w == pica::kWrapRepeat     ? GL_REPEAT
+         : w == pica::kWrapMirror   ? GL_MIRRORED_REPEAT
+         : w == pica::kWrapBorder && border_clamp ? GL_CLAMP_TO_BORDER
+                                                   : GL_CLAMP_TO_EDGE;
 }
 
 // Decodes level after level into a new GL texture; false (nothing kept) when texture_decode()
@@ -153,11 +159,23 @@ uint32_t Cache::bind(uint32_t n, const pica::TexUnit& t, const uint8_t* src, cal
   const GLint min = t.min_linear
                         ? (t.mip_linear ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR_MIPMAP_NEAREST)
                         : (t.mip_linear ? GL_NEAREST_MIPMAP_LINEAR : GL_NEAREST_MIPMAP_NEAREST);
+  const bool border_clamp = glcompat::border_clamp();
   // The sampler's parameters are sent only when they differ from those it was sent last; the
-  // samplers are this cache's own objects, set nowhere else.
-  const Sampler want = {min, t.mag_linear ? GL_LINEAR : GL_NEAREST, GLint(wrap(t.wrap_s)),
-                        GLint(wrap(t.wrap_t)), float(t.min_level), float(t.levels - 1), true};
+  // samplers are this cache's own objects, set nowhere else. A border colour change is sampler
+  // state even when the context has no GL border clamp: the shader fallback's uniform uses it
+  // (texunit_glsl()) and sampler_calls_ reports the change like the other parameters.
+  Sampler want = {};
+  want.min = min;
+  want.mag = t.mag_linear ? GL_LINEAR : GL_NEAREST;
+  want.wrap_s = GLint(wrap(t.wrap_s, border_clamp));
+  want.wrap_t = GLint(wrap(t.wrap_t, border_clamp));
+  want.min_lod = float(t.min_level);
+  want.max_lod = float(t.levels - 1);
+  memcpy(want.border, t.border_colour, sizeof want.border);
+  want.set = true;
   Sampler& had = sampled_[n];
+  const bool border_changed =
+      !had.set || memcmp(had.border, want.border, sizeof want.border) != 0;
   if (!had.set || had.min != want.min) gl.sampler_parameteri(s, GL_TEXTURE_MIN_FILTER, want.min);
   if (!had.set || had.mag != want.mag) gl.sampler_parameteri(s, GL_TEXTURE_MAG_FILTER, want.mag);
   if (!had.set || had.wrap_s != want.wrap_s) gl.sampler_parameteri(s, GL_TEXTURE_WRAP_S, want.wrap_s);
@@ -166,8 +184,11 @@ uint32_t Cache::bind(uint32_t n, const pica::TexUnit& t, const uint8_t* src, cal
     gl.sampler_parameterf(s, GL_TEXTURE_MIN_LOD, want.min_lod);
   if (!had.set || had.max_lod != want.max_lod)
     gl.sampler_parameterf(s, GL_TEXTURE_MAX_LOD, want.max_lod);
+  if (border_changed && border_clamp)
+    gl.sampler_parameterfv(s, GL_TEXTURE_BORDER_COLOR, want.border);
   if (!had.set || had.min != want.min || had.mag != want.mag || had.wrap_s != want.wrap_s ||
-      had.wrap_t != want.wrap_t || had.min_lod != want.min_lod || had.max_lod != want.max_lod)
+      had.wrap_t != want.wrap_t || had.min_lod != want.min_lod || had.max_lod != want.max_lod ||
+      border_changed)
     ++sampler_calls_;
   had = want;
   bound_[n] = texture;
