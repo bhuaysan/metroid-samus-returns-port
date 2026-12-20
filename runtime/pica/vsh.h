@@ -33,6 +33,7 @@ struct VshConfig {
   uint8_t view[3];      // the same for the view vector's x, y, z (semantics 0x12-0x14)
   uint32_t semantics;   // bit S: an output component carries semantic S (0x00-0x17)
   float c[kFloatUniforms][4];  // c0-c95: a float32 uniform's bits, a float24 one through f24()
+  uint8_t ints[4][4];   // i0-i3: X, Y, Z, W bytes (GPUREG_VSH_INTUNIFORM_I0-3); LOOP reads X-Y-Z
 };
 
 // Decodes the registers into `v`. Returns kNumRegs when they select what runtime/pica
