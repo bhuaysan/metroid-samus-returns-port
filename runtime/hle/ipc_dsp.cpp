@@ -87,6 +87,8 @@ constexpr uint32_t kFrameSamples = 160;
 // the DSP clears the dirty word and queue bitmap after applying them; flips if a saved page or
 // the game shows another mask or word order.
 constexpr uint32_t kDirtyCoefficients = 1u << 2;
+constexpr uint32_t kDirtyUpdate = 1u << 3;     // +176, +188 bit 1 and +190 of the playing buffer
+constexpr uint32_t kDirtyFlush = 1u << 4;      // no field: the queued buffers
 constexpr uint32_t kDirtyActive = 1u << 16;
 constexpr uint32_t kDirtyInterpolation = 1u << 17;
 constexpr uint32_t kDirtyRate = 1u << 18;
@@ -98,10 +100,10 @@ constexpr uint32_t kDirtyGains = 7u << 25;
 constexpr uint32_t kDirtySync = 1u << 28;
 constexpr uint32_t kDirtyReset = 1u << 29;
 constexpr uint32_t kDirtyEmbedded = (1u << 21) | (1u << 30);
-constexpr uint32_t kDirtyKnown = kDirtyCoefficients | kDirtyActive | kDirtyInterpolation |
-                                 kDirtyRate | kDirtyQueue | kDirtyFilterEnable |
-                                 kDirtySimpleFilter | kDirtyBiquadFilter | kDirtyGains |
-                                 kDirtySync | kDirtyReset | kDirtyEmbedded;
+constexpr uint32_t kDirtyKnown = kDirtyCoefficients | kDirtyUpdate | kDirtyFlush | kDirtyActive |
+                                 kDirtyInterpolation | kDirtyRate | kDirtyQueue |
+                                 kDirtyFilterEnable | kDirtySimpleFilter | kDirtyBiquadFilter |
+                                 kDirtyGains | kDirtySync | kDirtyReset | kDirtyEmbedded;
 
 struct DspBuffer {
   uint32_t address, samples;   // physical address, sample count (page: Buffer +0, +4)
@@ -338,6 +340,9 @@ void dsp_input_apply(uint32_t i, uint8_t* c, const uint8_t* coefficients) {
   if ((dirty & kDirtyGains) != 0 && (dirty & kDirtyGains) != kDirtyGains)
     hle_stop("DSP input %u: gain dirty flags 0x%08x, not all three", unsigned(i),
              unsigned(dirty & kDirtyGains));
+  // The order within one dirty word: the reset bit and flush (bit 4) before the embedded buffer
+  // (bits 21 and 30), and the embedded buffer before the queue (bit 19), so that "flush, then
+  // set the first buffer" in one word plays the new buffer.
   // ASSUMPTION: the reset dirty bit forgets the playing buffer, its queued entries and the
   // filter histories without changing the other fields; flips if a saved page or the game shows
   // a different reset.
@@ -346,6 +351,12 @@ void dsp_input_apply(uint32_t i, uint8_t* c, const uint8_t* coefficients) {
     in.position = 0;
     for (DspBuffer& q : in.queue) q.pending = false;
     dsp_filter_clear(in);
+  }
+  // ASSUMPTION: bit 4 drops the queued buffers and keeps the playing one; flips if the game's
+  // sound after a voice stop plays a dropped buffer, or a recording shows the playing buffer cut
+  // at once.
+  if (dirty & kDirtyFlush) {
+    for (DspBuffer& q : in.queue) q.pending = false;
   }
   if (dirty & kDirtyCoefficients) memcpy(in.coefficients, coefficients, kCoefficientSize);
   if (dirty & kDirtyEmbedded) {   // +164 position, +172 address, +176 count, +180..+190
@@ -373,6 +384,27 @@ void dsp_input_apply(uint32_t i, uint8_t* c, const uint8_t* coefficients) {
     dsp_buffer_begin(in);
     in.buffer_id = in.playing.id;   // the first buffer: no buffer-id flag (the page)
     for (DspBuffer& q : in.queue) q.pending = false;   // a new embedded buffer starts a new list
+  }
+  // ASSUMPTION: bit 3 updates the playing buffer only when +190 equals its id, taking the sample
+  // count at +176 and the looping flag at +188 bit 1 as the game's setter writes them; flips if
+  // a recording shows the old length or loop kept.
+  // ASSUMPTION: a new sample count at or below the current play position ends the buffer at
+  // once, even when looping; flips if a recording shows the buffer wrapping at the new count or
+  // ending later.
+  if (dirty & kDirtyUpdate) {
+    uint16_t id, flags;
+    memcpy(&id, c + 190, 2);
+    memcpy(&flags, c + 188, 2);
+    const uint32_t samples = dsp_swapped(c + 176);
+    if (in.has_buffer && id == in.playing.id) {
+      in.playing.samples = samples;
+      in.playing.looping = (flags & 2) != 0;
+      in.embedded_flags = uint16_t((in.embedded_flags & ~2u) | (flags & 2));
+      if ((in.position >> 16) >= samples) {
+        in.has_buffer = false;
+        in.position = 0;
+      }
+    }
   }
   if (dirty & kDirtyQueue) {      // +74 the bitmap of new entries, +76 + 20 j the entries
     uint16_t bitmap;
