@@ -741,6 +741,9 @@ PY
     python3 tests/capture-heap-check.py heap "$FIX/cap-h" >"$FIX/capture-heap-h.txt" 2>&1
     sh tools/run-guest.sh "$FIX/guest/f_capture_heap_edge.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 3 --capture "$FIX/cap-he" >"$FIX/guest-cap-he.txt" 2>&1; che=$?
     python3 tests/capture-heap-edge-check.py "$FIX/cap-he" >"$FIX/capture-heap-edge.txt" 2>&1
+    rm -rf "$FIX/cap-fl"
+    sh tools/run-guest.sh "$FIX/guest/f_capture_flush.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 2 --capture "$FIX/cap-fl" >"$FIX/guest-cap-fl.txt" 2>&1; cfl=$?
+    python3 tests/capture-flush-check.py "$FIX/cap-fl" >"$FIX/capture-flush.txt" 2>&1
     set -e
     if [ "$ch" -eq 4 ] && grep -qx 'CAPTURE HEAP: PASS 4 frames, the model equals the guest heap at 3 commands' "$FIX/capture-heap-h.txt"; then
       echo "ok:   the capture rebuilds the guest's linear heap at each command (edge pages, blocks, halves)"
@@ -751,6 +754,11 @@ PY
       echo "ok:   the capture records a change in the first or last byte of a page and of a block"
     else
       echo "FAIL: the capture of f_capture_heap_edge (exit $che):"; cat "$FIX/capture-heap-edge.txt"; fail=1
+    fi
+    if [ "$cfl" -eq 4 ] && grep -qx 'CAPTURE FLUSH: PASS 3 frames, 7 heap records, the model equals the guest heap at 2 commands' "$FIX/capture-flush.txt"; then
+      echo "ok:   a flush outside a GX command records only the changed blocks, cut to its range"
+    else
+      echo "FAIL: the capture of f_capture_flush (exit $cfl):"; cat "$FIX/capture-flush.txt"; fail=1
     fi
     # A killed run leaves whole frames: both files are flushed at every frame's end.
     rm -rf "$FIX/cap-k"
