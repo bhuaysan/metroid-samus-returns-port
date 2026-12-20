@@ -11,8 +11,10 @@
 // clamped (lighting_fragment()), each term pinned by hand, and through combiner_run(). A read of
 // source 2 (the secondary colour): what stops for it, the lights and the D0 table it hands on,
 // one table lookup (lighting_lut_at()) and the secondary colour per fragment
-// (lighting_colours()), by hand; the normal map's settings. The base setup is a draw setup (two
-// directional lights, ambient only, every lookup table off).
+// (lighting_colours()), by hand; the normal map's settings. Fresnel selector 1 with one light:
+// what stops, the FR table and shape, the inputs it needs, its primary alpha per fragment and
+// through combiner_run(). The base setup is a draw setup (two directional lights, ambient only,
+// every lookup table off).
 #include <math.h>
 
 #include <initializer_list>
@@ -98,8 +100,8 @@ int main() {
       {0x1C3, kConfig0 | 1u << 16, 0x1C3, kShadow},       // shadow on the primary colour
       {0x1C3, kConfig0 | 1u << 19, 0x1C3, kShadow},       // shadow on the alpha
       {0x1C3, kConfig0 | 1u << 24, 0x1C3, kShadow},       // shadow map unit 1
-      {0x1C3, kConfig0 | 1u << 2, 0x1C3, kFresnel},       // fresnel primary alpha
       {0x1C3, kConfig0 | 2u << 2, 0x1C3, kFresnel},       // fresnel secondary alpha
+      {0x1C3, kConfig0 | 3u << 2, 0x1C3, kFresnel},       // fresnel both alphas
       {0x1C3, kConfig0 | 1u << 28, pica::kNumRegs, kPrimary},  // bump mode 1, unit 0
       {0x1C3, kConfig0 | 5u << 28 | 2u << 22, pica::kNumRegs, kPrimary},  // unit 2, bit 30
       {0x1C3, kConfig0 | 1u << 28 | 3u << 22, 0x1C3, kUnlisted},  // bump map unit 3
@@ -244,8 +246,8 @@ int main() {
   }
   // D1, RB, RG and RR (CONFIG1 bits 17, 20-22): each scales only specular1 (lighting.cpp's
   // assumption), so it stops only where source 2 is read and an enabled light's specular1 is
-  // not 0; with a 0 specular1 or no source 2 read it cannot change a colour. FR (bit 19) still
-  // stops.
+  // not 0; with a 0 specular1 or no source 2 read it cannot change a colour. FR (bit 19) with
+  // selector 0 still stops; selector 1 is tested below.
   for (const uint32_t bit : {17u, 20u, 21u, 22u}) {
     const struct {
       uint32_t stage, specular1, want;
@@ -770,6 +772,363 @@ int main() {
     CHECK(vec(out, 0x90 / 255.0f * 0.5f, 0x50 / 255.0f * 0.25f, 0x30 / 255.0f * 0.75f));
     pica::combiner_run(c, primary, texel, out);
     CHECK(vec(out, 0x10 / 255.0f * 0.5f, 0x10 / 255.0f * 0.25f, 0x10 / 255.0f * 0.75f));
+  }
+  // Fresnel selector 1 with one light (runtime/pica/lighting.cpp): accepted with FR on, reads
+  // the FR table (table 3) at input 0-3 with the D0 abs rule and scale, reads 1.0 where the
+  // environment configuration has no FR table; stops at more than one light, selector 2/3,
+  // input 4/5/6/7, scale 4/5, or FR off; the vertex inputs follow lit_needs_view()/lit_needs_quat().
+  {
+    static const char kFrMulti[] = "Fresnel with more than one light: not implemented";
+    static const char kFrInput[] =
+        "selects an FR input of the spot direction or the tangent: not implemented";
+    static const char kFrOff[] = "selects fresnel with the FR table disabled: not implemented";
+    auto fr_base = [](pica::Gpu& g, uint32_t env, uint32_t sel, uint32_t scale = 0) {
+      base(g);
+      set(g, 0x1C2, 0);  // one light: light 2 from the low nibble of PERMUTATION 0x52
+      set(g, 0x1C3, kConfig0 | 1u << 2 | env << 4);
+      set(g, 0x1C4, kConfig1 & ~(1u << 19));  // FR on
+      set(g, 0x1D1, sel << 12);
+      set(g, 0x1D2, scale << 12);
+    };
+    // One light, FR available in configurations 1, 3, 5, 6 and 8 (configuration 7): shape and
+    // the FR table (table 3), not D0's (table 0). Input N . V (2) needs the view vector.
+    for (uint32_t env : {1u, 3u, 5u, 6u, 8u}) {
+      pica::Gpu g;
+      fr_base(g, env, 2);
+      set(g, 0x1C5, 0u << 8);
+      set(g, 0x1C8, 0x111111);
+      set(g, 0x1C5, 3u << 8);
+      set(g, 0x1C8, 0xABCDEF);
+      pica::Combiner c;
+      const uint32_t got = pica::combiner_config(g, &c);
+      if (got != pica::kNumRegs) printf("FR env %u: 0x%03X %s\n", env, got,
+                                        c.stop_why ? c.stop_why : "-");
+      CHECK(got == pica::kNumRegs && c.lit && c.stop_why == nullptr);
+      CHECK((c.lit_shape & pica::kLitFresnel) != 0 &&
+            pica::lit_fr_selector(c.lit_shape) == 2 &&
+            (c.lit_shape & pica::kLitFrAbs) != 0 && pica::lit_fr_scale(c.lit_shape) == 1.0f);
+      CHECK(pica::lit_needs_quat(c.lit_shape) && pica::lit_needs_view(c.lit_shape));
+      CHECK(c.lit_lut[0] == 0 && c.lit_fr_lut[0] == float(0xABCDEF));
+      CHECK(c.lit_lut[1] == 0 && c.lit_fr_lut[1] == 0);
+    }
+    // Configurations 0, 2 and 4 have no FR table: accepted, FR reads 1.0 (no FR shape bits).
+    for (uint32_t env : {0u, 2u, 4u}) {
+      pica::Gpu g;
+      fr_base(g, env, 2);
+      pica::Combiner c;
+      const uint32_t got = pica::combiner_config(g, &c);
+      if (got != pica::kNumRegs)
+        printf("FR no table env %u: 0x%03X %s\n", env, got, c.stop_why ? c.stop_why : "-");
+      CHECK(got == pica::kNumRegs && c.lit && (c.lit_shape & pica::kLitFresnel) == 0);
+    }
+    // Two lights: stop at NUM_LIGHTS with the ticket's reason.
+    {
+      pica::Gpu g;
+      base(g);
+      set(g, 0x1C3, kConfig0 | 1u << 2 | 1u << 4);
+      set(g, 0x1C4, kConfig1 & ~(1u << 19));
+      pica::Combiner c;
+      CHECK(pica::combiner_config(g, &c) == 0x1C2 && c.stop_why != nullptr &&
+            strcmp(c.stop_why, kFrMulti) == 0);
+    }
+    // Selector 2 and 3 still stop at CONFIG0.
+    for (uint32_t fresh : {2u, 3u}) {
+      pica::Gpu g;
+      fr_base(g, 1, 2);
+      set(g, 0x1C3, kConfig0 | fresh << 2 | 1u << 4);
+      pica::Combiner c;
+      CHECK(pica::combiner_config(g, &c) == 0x1C3 && c.stop_why != nullptr &&
+            strcmp(c.stop_why, kFresnel) == 0);
+    }
+    // FR off (CONFIG1 bit 19 set) with selector 1: stop by name at CONFIG1.
+    {
+      pica::Gpu g;
+      fr_base(g, 1, 2);
+      set(g, 0x1C4, kConfig1);
+      pica::Combiner c;
+      CHECK(pica::combiner_config(g, &c) == 0x1C4 && c.stop_why != nullptr &&
+            strcmp(c.stop_why, kFrOff) == 0);
+    }
+    // FR input selector: 0-3 pass, 4 and 5 stop by name, 6 and 7 are unlisted; scale 4 and 5
+    // stop at LUTINPUT_SCALE, 0-3, 6 and 7 pass.
+    for (uint32_t sel = 0; sel < 8; ++sel) {
+      pica::Gpu g;
+      fr_base(g, 1, sel);
+      pica::Combiner c;
+      const uint32_t got = pica::combiner_config(g, &c);
+      if (sel < 4) {
+        CHECK(got == pica::kNumRegs && c.lit && pica::lit_fr_selector(c.lit_shape) == sel);
+      } else if (sel == 4 || sel == 5) {
+        CHECK(got == 0x1D1 && c.stop_why != nullptr && strcmp(c.stop_why, kFrInput) == 0);
+      } else {
+        CHECK(got == 0x1D1 && c.stop_why != nullptr && strcmp(c.stop_why, kUnlisted) == 0);
+      }
+    }
+    for (uint32_t scale = 0; scale < 8; ++scale) {
+      pica::Gpu g;
+      fr_base(g, 1, 2, scale);
+      pica::Combiner c;
+      const uint32_t got = pica::combiner_config(g, &c);
+      if (scale == 4 || scale == 5) {
+        CHECK(got == 0x1D2 && c.stop_why != nullptr && strcmp(c.stop_why, kUnlisted) == 0);
+      } else {
+        CHECK(got == pica::kNumRegs && c.lit && pica::lit_fr_scale(c.lit_shape) ==
+                                                     (scale == 6 ? 0.25f
+                                                      : scale == 7 ? 0.5f
+                                                                  : float(1u << scale)));
+      }
+    }
+    // The FR inputs and the vertex outputs they need: N . H, V . H and N . V need the view;
+    // L . N does not for a directional light. N . H, V . H and L . N need the light's vector,
+    // so its entry is present even with diffuse and specular 0. A positional light under L . N
+    // is evaluated per fragment: its stored vector is the raw position (w 1) and it needs view.
+    for (uint32_t sel = 0; sel < 4; ++sel) {
+      pica::Gpu g;
+      fr_base(g, 1, sel);
+      set(g, 0x142, 0);  // light 2 diffuse 0
+      set(g, 0x140, 0);  // specular0 0 (source 2 is not read anyway)
+      pica::Combiner c;
+      CHECK(pica::combiner_config(g, &c) == pica::kNumRegs && c.lit);
+      CHECK(pica::lit_needs_quat(c.lit_shape));
+      CHECK(pica::lit_needs_view(c.lit_shape) == (sel == 0 || sel == 1 || sel == 2));
+      CHECK((c.lit_light[1][3] != 0) == (sel != 2));
+    }
+    {
+      // Light 2 positional, position (0, 3, 5), FR input L . N.
+      pica::Gpu g;
+      fr_base(g, 1, 3);
+      set(g, 0x142, 0);
+      set(g, 0x140, 0);
+      set(g, pica::light_reg(2) + 9, 0);
+      set(g, pica::light_reg(2) + 4, 0x42000000);  // Y 3.0 (float1.5.10 0x4200 in bits 16-31)
+      set(g, pica::light_reg(2) + 5, 0x4500);      // Z 5.0
+      pica::Combiner c;
+      const uint32_t got = pica::combiner_config(g, &c);
+      if (got != pica::kNumRegs)
+        printf("positional FR L.N: 0x%03X %s\n", got, c.stop_why ? c.stop_why : "-");
+      CHECK(got == pica::kNumRegs && c.lit);
+      CHECK((c.lit_shape & pica::kLitPositional) != 0 && pica::lit_needs_view(c.lit_shape));
+      CHECK(vec(c.lit_light[0], 0, 3, 5) && c.lit_light[0][3] == 1);
+      CHECK(c.lit_light[1][3] == 1);
+    }
+    // A zero-colour light whose vector a Fresnel input reads still contributes the FR term:
+    // its per-light shadow, spot light and distance attenuation enabled stop at CONFIG1, as on
+    // a coloured light. With FR unavailable or input N . V (no light vector read), they pass.
+    {
+      const struct {
+        uint32_t bit;
+        const char* why;
+      } flags[] = {
+          {2, kLightShadow},  // light 2's shadow
+          {10, kSpot},        // light 2's spot light
+          {26, kAtten},       // light 2's distance attenuation
+      };
+      for (uint32_t sel : {0u, 1u, 3u}) {
+        for (const auto& f : flags) {
+          pica::Gpu g;
+          fr_base(g, 1, sel);
+          for (uint32_t k = 0; k < 4; ++k) set(g, pica::light_reg(2) + k, 0);
+          set(g, 0x1C4, (kConfig1 & ~(1u << 19)) & ~(1u << f.bit));
+          pica::Combiner c;
+          const uint32_t got = pica::combiner_config(g, &c);
+          const bool ok = got == 0x1C4 && c.stop_why != nullptr &&
+                          strcmp(c.stop_why, f.why) == 0;
+          if (!ok)
+            printf("FR zero light sel %u bit %u: 0x%03X %s\n", sel, f.bit, got,
+                   c.stop_why ? c.stop_why : "-");
+          CHECK(ok);
+        }
+        pica::Gpu g;
+        fr_base(g, 1, sel);
+        for (uint32_t k = 0; k < 4; ++k) set(g, pica::light_reg(2) + k, 0);
+        pica::Combiner c;
+        CHECK(pica::combiner_config(g, &c) == pica::kNumRegs && c.lit &&
+              c.lit_light[1][3] != 0);
+      }
+      for (uint32_t env : {0u, 2u, 4u, 1u}) {
+        const uint32_t sel = env == 1 ? 2 : 3;
+        for (const auto& f : flags) {
+          pica::Gpu g;
+          fr_base(g, env, sel);
+          for (uint32_t k = 0; k < 4; ++k) set(g, pica::light_reg(2) + k, 0);
+          set(g, 0x1C4, (kConfig1 & ~(1u << 19)) & ~(1u << f.bit));
+          pica::Combiner c;
+          const uint32_t got = pica::combiner_config(g, &c);
+          if (got != pica::kNumRegs)
+            printf("FR no light vector env %u sel %u bit %u: 0x%03X %s\n", env, sel, f.bit,
+                   got, c.stop_why ? c.stop_why : "-");
+          CHECK(got == pica::kNumRegs && c.lit && c.stop_why == nullptr);
+        }
+      }
+    }
+    // A draw that reads only source 2 does not read the FR term (the primary alpha): a
+    // zero-colour light whose vector would feed FR adds nothing, so its per-light factors and
+    // its unused vector pass as before.
+    {
+      const uint32_t bits[] = {2u, 10u, 26u};  // light 2 shadow, spot light, attenuation
+      for (uint32_t bit : bits) {
+        pica::Gpu g;
+        fr_base(g, 1, 3);  // FR available, input L . N
+        set(g, 0x0C0, 0x0E300E32);  // source 2 only
+        for (uint32_t k = 0; k < 4; ++k) set(g, pica::light_reg(2) + k, 0);
+        set(g, 0x1C4, (kConfig1 & ~(1u << 19)) & ~(1u << bit));
+        pica::Combiner c;
+        const uint32_t got = pica::combiner_config(g, &c);
+        if (got != pica::kNumRegs)
+          printf("FR source 2 zero light bit %u: 0x%03X %s\n", bit, got,
+                 c.stop_why ? c.stop_why : "-");
+        CHECK(got == pica::kNumRegs && c.stop_why == nullptr && c.lit);
+        CHECK((c.lit_shape & pica::kLitFresnel) == 0 && c.lit_light[1][3] == 0);
+      }
+      // The unused light's vector is not checked: Z upper bits, a non-finite component and
+      // 0x1D4 other than 1 all pass on that draw.
+      for (uint32_t n = 0; n < 3; ++n) {
+        pica::Gpu g;
+        fr_base(g, 1, 3);
+        set(g, 0x0C0, 0x0E300E32);
+        for (uint32_t k = 0; k < 4; ++k) set(g, pica::light_reg(2) + k, 0);
+        if (n == 0) set(g, pica::light_reg(2) + 5, 0x10000);
+        else if (n == 1) set(g, pica::light_reg(2) + 4, 0x7C00);
+        else set(g, 0x1D4, 0);
+        pica::Combiner c;
+        const uint32_t got = pica::combiner_config(g, &c);
+        if (got != pica::kNumRegs)
+          printf("FR source 2 zero light vector case %u: 0x%03X %s\n", n, got,
+                 c.stop_why ? c.stop_why : "-");
+        CHECK(got == pica::kNumRegs && c.stop_why == nullptr && c.lit);
+      }
+    }
+    // A positional light with a diffuse colour still stops (unchanged): checked in the lit[]
+    // table above. Both tables at once: environment configuration 3, D0 and FR on, source 2 and
+    // source 1 read; D0 table 0 and FR table 3 are separate.
+    {
+      pica::Gpu g;
+      fr_base(g, 3, 2);
+      // Stage 0 reads source 2's RGB and source 1's alpha.
+      set(g, 0x0C0, 0x0EE10E32);
+      set(g, 0x1C4, kConfig1 & ~(1u << 19) & ~(1u << 16));  // FR and D0 on
+      set(g, 0x1D1, 2u << 12 | 2u);  // FR N . V, D0 N . V
+      set(g, 0x1C5, 0u << 8);
+      set(g, 0x1C8, 0x123456);
+      set(g, 0x1C5, 3u << 8);
+      set(g, 0x1C8, 0x654321);
+      pica::Combiner c;
+      const uint32_t got = pica::combiner_config(g, &c);
+      if (got != pica::kNumRegs)
+        printf("FR and D0: 0x%03X %s\n", got, c.stop_why ? c.stop_why : "-");
+      CHECK(got == pica::kNumRegs && c.lit);
+      CHECK((c.lit_shape & (pica::kLitD0 | pica::kLitFresnel)) ==
+            (pica::kLitD0 | pica::kLitFresnel));
+      CHECK(c.lit_lut[0] == float(0x123456) && c.lit_fr_lut[0] == float(0x654321));
+    }
+    // Per fragment (lighting_colours()): the FR table is the identity under unsigned indexing
+    // (entry i: value 16 i, delta 8), input N . V with view (0, 3, 4) (V^ = (0, 0.6, 0.8)) and
+    // normal (0, 0, 1): 0.8; abs off halves it to 0.4; scale 0.5x halves it; scale 2x clamps at
+    // 1; negative with abs on clamps to 0, abs off gives 0.6; with no FR table alpha is 1.0
+    // unscaled; N . H gives 0.75895, V . H 0.94868, L . N 0.8; a positional light uses P + view.
+    auto fr_gpu = [&](pica::Gpu& g, uint32_t env, uint32_t sel, uint32_t scale, bool abs_off) {
+      fr_base(g, env, sel, scale);
+      if (abs_off) set(g, 0x1D0, 1u << 13);
+      set(g, 0x1C0, 0);
+      set(g, pica::light_reg(2) + 3, 0);  // ambient 0: primary RGB black
+      set(g, pica::light_reg(2) + 2, 0);  // diffuse 0
+      set(g, 0x1C5, 3u << 8);
+      for (uint32_t i = 0; i < 256; ++i) set(g, 0x1C8 + i % 8, 16 * i | 8u << 12);
+    };
+    auto fr_alpha = [&](const pica::Combiner& c, const float q[4], const float view[3]) {
+      const float up[3] = {0, 0, 0};
+      float primary[4], secondary[4];
+      pica::lighting_colours(c.lit_shape, c.lit_primary, c.lit_light, c.lit_spec, c.lit_lut,
+                             c.lit_fr_lut, q, view, up, primary, secondary);
+      CHECK(secondary[3] == 1.0f);
+      return primary[3];
+    };
+    const float k = sqrtf(0.9f);
+    const float qz[4] = {0, 0, 1, 0}, q6[4] = {0.3f / k, 0, k, 0};
+    const float v34[3] = {0, 3, 4}, vback[3] = {0, -6, -8};
+    for (uint32_t sel = 0; sel < 4; ++sel) {
+      pica::Gpu g;
+      fr_gpu(g, 1, sel, 0, false);
+      pica::Combiner c;
+      CHECK(pica::combiner_config(g, &c) == pica::kNumRegs);
+      const float want = sel == 0 ? 0.7589466f : sel == 1 ? 0.9486833f : sel == 2 ? 0.8f : 0.8f;
+      const float got = fr_alpha(c, sel == 0 || sel == 3 ? q6 : qz, v34);
+      if (fabsf(got - want) > 1e-5f) printf("FR sel %u alpha %.7f want %.7f\n", sel, double(got),
+                                             double(want));
+      CHECK(fabsf(got - want) <= 1e-5f);
+    }
+    {
+      pica::Gpu g;
+      fr_gpu(g, 1, 2, 0, false);
+      pica::Combiner c;
+      CHECK(pica::combiner_config(g, &c) == pica::kNumRegs);
+      CHECK(near(fr_alpha(c, qz, v34), 0.8f));
+      set(g, 0x1D2, 7u << 12);  // 0.5x
+      CHECK(pica::combiner_config(g, &c) == pica::kNumRegs);
+      CHECK(near(fr_alpha(c, qz, v34), 0.4f));
+      set(g, 0x1D2, 1u << 12);  // 2x: 1.6 clamps to 1
+      CHECK(pica::combiner_config(g, &c) == pica::kNumRegs);
+      CHECK(fr_alpha(c, qz, v34) == 1.0f);
+      set(g, 0x1D2, 0);
+      set(g, 0x1D0, 1u << 13);  // abs off: signed table gives x / 2
+      CHECK(pica::combiner_config(g, &c) == pica::kNumRegs);
+      CHECK(near(fr_alpha(c, qz, v34), 0.4f));
+      CHECK(near(fr_alpha(c, qz, vback), 0.6f));
+      set(g, 0x1D0, 0);  // abs on: negative gives 0
+      CHECK(pica::combiner_config(g, &c) == pica::kNumRegs);
+      CHECK(fr_alpha(c, qz, vback) == 0.0f);
+    }
+    // No FR table: FR reads 1.0, not scaled (0.5x, negative input).
+    {
+      pica::Gpu g;
+      fr_gpu(g, 0, 2, 7, false);
+      pica::Combiner c;
+      CHECK(pica::combiner_config(g, &c) == pica::kNumRegs &&
+            (c.lit_shape & pica::kLitFresnel) == 0);
+      const float up[3] = {0, 0, 0};
+      float primary[4], secondary[4];
+      pica::lighting_colours(c.lit_shape, c.lit_primary, c.lit_light, c.lit_spec, c.lit_lut,
+                             c.lit_fr_lut, qz, vback, up, primary, secondary);
+      CHECK(primary[3] == 1.0f && secondary[3] == 1.0f);
+    }
+    // Positional light under L . N and N . H: X = -view; P = (0, 3, 5); view (0, -3, -4) gives
+    // X = (0, 3, 4), L = P - X = (0, 0, 1). L . N = 1; N . H = 0.2 / sqrt(0.4) = 0.31623.
+    for (uint32_t sel : {0u, 3u}) {
+      pica::Gpu g;
+      fr_gpu(g, 1, sel, 0, false);
+      set(g, pica::light_reg(2) + 9, 0);
+      set(g, pica::light_reg(2) + 4, 0x42000000);
+      set(g, pica::light_reg(2) + 5, 0x4500);
+      pica::Combiner c;
+      CHECK(pica::combiner_config(g, &c) == pica::kNumRegs &&
+            (c.lit_shape & pica::kLitPositional) != 0);
+      const float vp[3] = {0, -3, -4};
+      const float got = fr_alpha(c, qz, vp);
+      const float want = sel == 3 ? 1.0f : 0.3162278f;
+      if (fabsf(got - want) > 1e-5f)
+        printf("FR positional sel %u alpha %.7f want %.7f\n", sel, double(got), double(want));
+      CHECK(fabsf(got - want) <= 1e-5f);
+    }
+    // Through combiner_run(): stage 0 RGB Replace of texture 0, alpha Replace of source 1's
+    // alpha; the FR value comes out as the result's alpha.
+    {
+      pica::Gpu g;
+      fr_gpu(g, 1, 2, 0, false);
+      set(g, 0x0C0, 0x0EE10E33);  // RGB source 3, alpha source 1
+      set(g, 0x0C2, 0);
+      pica::Combiner c;
+      CHECK(pica::combiner_config(g, &c) == pica::kNumRegs && c.lit);
+      const float primary[4] = {0, 0, 0, 0};
+      const float texel[3][4] = {{0.25f, 0.5f, 0.75f, 0.5f}, {}, {}};
+      const float up[3] = {0, 0, 0};
+      float lit[4], lit2[4], out[4];
+      pica::lighting_colours(c.lit_shape, c.lit_primary, c.lit_light, c.lit_spec, c.lit_lut,
+                             c.lit_fr_lut, qz, v34, up, lit, lit2);
+      pica::combiner_run(c, primary, texel, out, lit, lit2);
+      CHECK(near(out[0], 0.25f) && near(out[1], 0.5f) && near(out[2], 0.75f) &&
+            near(out[3], 0.8f));
+      CHECK(near(lit[3], 0.8f) && lit2[3] == 1.0f);
+    }
   }
   // Lighting on, no stage reading source 1 or 2 (the Hylia lab's draws): nothing is checked, so
   // registers that would stop change nothing.

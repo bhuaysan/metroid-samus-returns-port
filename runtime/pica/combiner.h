@@ -72,17 +72,20 @@ struct Combiner {
   const char* stop_why;
   // Lighting on and source 1 or 2 read (lighting_check() passed): source 1 is the fragment
   // primary colour, `lit_primary` (its ambient part, the same for every fragment, R, G, B, A in
-  // 0..1) plus the diffuse terms of the lights in `lit_light`; source 2 the secondary colour, the
-  // specular terms of the lights in `lit_light` and `lit_spec` with the D0 table `lit_lut`; what
-  // the program computes `lit_shape`; all as lighting_setup() gives them. Uniforms in the GLSL
-  // (`uniform vec4 pica_lit`, `pica_light[16]`, `pica_spec[16]`, `pica_lut_d0[64]`), inputs of
-  // lighting_colours(). Else false and sources 1 and 2 read as (0, 0, 0, 0).
+  // 0..1) plus the diffuse terms of the lights in `lit_light`, its alpha the Fresnel value where
+  // lit_shape has kLitFresnel; source 2 the secondary colour, the specular terms of the lights
+  // in `lit_light` and `lit_spec` with the D0 table `lit_lut` and, for Fresnel, the FR table
+  // `lit_fr_lut`; what the program computes `lit_shape`; all as lighting_setup() gives them.
+  // Uniforms in the GLSL (`uniform vec4 pica_lit`, `pica_light[16]`, `pica_spec[16]`,
+  // `pica_lut_d0[64]`, `pica_lut_fr[64]`), inputs of lighting_colours(). Else false and sources 1
+  // and 2 read as (0, 0, 0, 0).
   bool lit;
   uint32_t lit_shape;
   float lit_primary[4];
   float lit_light[2 * kMaxLights][4];
   float lit_spec[2 * kMaxLights][4];
   float lit_lut[256];
+  float lit_fr_lut[256];
 };
 
 // The first register of stage i's five (SOURCE, OPERAND, COMBINER, COLOR, SCALE follow it).
@@ -107,8 +110,10 @@ uint32_t combiner_config(const Gpu& gpu, Combiner* c);
 // vec4 pica_lit` and, when combiner_lit_mapped(), the diffuse terms of `uniform vec4
 // pica_light[16]` (lighting.h, kMaxLights) over the interpolated quaternion; source 2 with c.lit
 // the specular terms of the same lights, `uniform vec4 pica_spec[16]` and the D0 table `uniform
-// vec4 pica_lut_d0[64]` (where c.lit_shape uses it); the result to `out vec4 pica_colour`. The
-// text depends on `v`, `c` and c.lit_shape but not on the lights' values: those are uniforms.
+// vec4 pica_lut_d0[64]` (where c.lit_shape uses it); source 1's alpha with kLitFresnel from
+// `uniform vec4 pica_lut_fr[64]`, the FR table, at its input and scale; the result to `out vec4
+// pica_colour`. The text depends on `v`, `c` and c.lit_shape but not on the lights' values:
+// those are uniforms.
 // A texture source N calls `vec4 pica_texture<N>()`, which `textures` must define (GLSL text put
 // before main(); the texture units' GLSL supplies it); nullptr when `c` reads no texture.
 // `alpha_func` is the alpha test's function (Fragment::alpha_func): with any but Always (1) the
@@ -129,8 +134,8 @@ uint32_t combiner_config(const Gpu& gpu, Combiner* c);
 // depth scale and offset; the same clamped depth is passed to pica_fog() when c.fog is set.
 // Without it the shader text is as it was for the Z-buffer path.
 // Returns kNumRegs, or SH_OUTMAP_O0 (0x050) when a stage reads the primary colour and `v` does
-// not map all four of its components, or when c.lit_light holds a light and not
-// combiner_lit_mapped().
+// not map all four of its components, or when c.lit_light holds a light or c.lit_shape needs
+// Fresnel (lit_needs_quat()) and not combiner_lit_mapped().
 enum : uint8_t { kCountNone = 0, kCountTagged = 1, kCountFactorNonZero = 2 };
 uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textures,
                        char** source, uint8_t alpha_func = 1, uint8_t count = kCountNone,
@@ -153,7 +158,8 @@ void combiner_run(const Combiner& c, const float primary[4], const float texel[3
                   float out[4], const float* lit = nullptr, const float* lit2 = nullptr);
 
 // Whether `v` maps the vertex outputs the lighting of `c` reads per fragment: the quaternion's
-// four components, and the view vector's three where lit_needs_view(c.lit_shape).
+// four components (needed for the lights or Fresnel), and the view vector's three where
+// lit_needs_view(c.lit_shape).
 bool combiner_lit_mapped(const Combiner& c, const VshConfig& v);
 
 // The fragment operations and fragment-stage features beyond the combiner: kNumRegs when the
