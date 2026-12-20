@@ -278,8 +278,9 @@ void gx_memory_fill(const uint32_t* entry) {
 // Memory", https://www.3dbrew.org/wiki/GSP_Shared_Memory, DisplayTransfer; 3dbrew "GPU/External
 // Registers", https://www.3dbrew.org/wiki/GPU/External_Registers, Transfer Engine). The transfer
 // is acknowledged and not done: neither buffer is read or written, it counts as finished at once
-// and queues PPF (4) through gsp_complete. Only the documented tiled->linear transfers that
-// "Has interrupt" are accepted; every other mode or pair of formats stops.
+// and queues PPF (4) through gsp_complete. Accepted: the documented tiled->linear transfers
+// that "Has interrupt", and the tiled->tiled RGBA8 to RGBA8 transfer with the 2x2 downscale
+// ("Tiled to tiled"); every other mode or pair of formats stops.
 void gx_display_transfer(const uint32_t* entry) {
   // PPF is not PDC: "other interrupts are only sent to the process with rendering rights"
   // (GSP Shared Memory, Interrupt Queue).
@@ -288,32 +289,56 @@ void gx_display_transfer(const uint32_t* entry) {
   const uint32_t in_w = entry[3] & 0xFFFF, in_h = entry[3] >> 16;
   const uint32_t out_w = entry[4] & 0xFFFF, out_h = entry[4] >> 16;
   const uint32_t in_fmt = flags >> 8 & 7, out_fmt = flags >> 12 & 7;
-  // Transfer flags: bit 0 flip, bit 2 crop, bits 8-10 and 12-14 the formats, bits 24-25 the
-  // downscale (1 2x1, 2 2x2, "3 = invalid"); every other bit is another mode (linear->tiled,
-  // TextureCopy, tiled->tiled, 32x32 blocks) or "Not writable" (GPU/External Registers, Transfer
-  // flags). Formats 0-4: RGBA8, RGB8, RGB565, RGB5A1, RGBA4 (Framebuffer color formats). "Has
-  // interrupt": RGBA8 to any, RGB8 to RGB8, a 16-bit format to a 16-bit one.
-  const bool pair = in_fmt == 0 || (in_fmt == 1 && out_fmt == 1) || (in_fmt >= 2 && out_fmt >= 2);
-  // Tiled to linear: "Output dimensions must not be bigger than input ones", "Width
-  // dimensions must be >= 64", "Height dimensions must be >= 16"; bit 2 "is required when the
-  // output width is less than the input width". With a downscale "input and output dimensions
-  // should be the same ... and width/2 must also follow alignment constraints" (GPU/External
-  // Registers, Tiled to linear).
-  // ASSUMPTION: width alignment is checked in pixels, the stricter reading; the page says
-  // "aligned to 16 bytes when doing RGB8 transfers" and "aligned to 8 bytes" otherwise; flips if
-  // the game sends a width that is a multiple of 8 pixels but not 16 in an RGB8 transfer.
-  const uint32_t align = in_fmt == 1 || out_fmt == 1 ? 16 : 8;
-  const uint32_t scale = flags >> 24 & 3;
-  if (scale == 3 || (scale != 0 && (in_w != out_w || in_h != out_h || in_w / 2 % align != 0)) ||
-      (flags & ~0x03007705u) != 0 || in_fmt > 4 || out_fmt > 4 || !pair || out_w > in_w ||
-      out_h > in_h || out_w < 64 || out_h < 16 || in_w % align != 0 || out_w % align != 0 ||
-      (out_w < in_w && (flags & 4) == 0))
-    hle_stop("DisplayTransfer %ux%u to %ux%u flags 0x%08x", unsigned(in_w), unsigned(in_h),
-             unsigned(out_w), unsigned(out_h), unsigned(flags));
-  static constexpr uint64_t kBytes[5] = {4, 3, 2, 2, 2};   // per pixel, by format
-  if (!gx_buffer_ok(src, uint64_t(in_w) * in_h * kBytes[in_fmt]) ||
-      !gx_buffer_ok(dst, uint64_t(out_w) * out_h * kBytes[out_fmt]))
-    hle_stop("DisplayTransfer 0x%08x to 0x%08x", unsigned(src), unsigned(dst));
+  if ((flags & 0x20) != 0) {   // tiled->tiled
+    // "Tiled to tiled" (GPU/External Registers): "Officially this is always used with 2x2
+    // downscale", "Output dimensions should not be bigger than input ones", "Width dimensions
+    // must be >= 64", "Height dimensions must be >= 32", "Width dimensions are required to be
+    // aligned to 64 bytes when doing RGB8/RGBA8 transfers" (read as pixels, as the ASSUMPTION in
+    // the tiled->linear branch below says). Accepted: RGBA8 to RGBA8 with the 2x2 downscale,
+    // flags exactly 0x02000020, input and output dimensions the same; the width a multiple of
+    // 64 pixels and >= 64, the height a multiple of 16 pixels and >= 32 so that the halved
+    // output is whole 8x8 tiles, neither above 2048. Every other tiled->tiled form stops.
+    // The output is the (w/2) x (h/2) image: gbatek "3DS GPU", GPU_MEMCOPY_DISPLAY_SIZE, "Input
+    // size before downscale (the output size is the same, unless downscale was used)", and
+    // GPU_MEMCOPY_FLAGS bits 24-25, "Output Downscale (0=No, 1=Height/2, 2=WidthAndHeight/2,
+    // 3=Invalid)". So the RGBA8 destination span is (w/2) * (h/2) * 4 bytes.
+    if (flags != 0x02000020u || in_w != out_w || in_h != out_h || in_w < 64 ||
+        in_w % 64 != 0 || in_h < 32 || in_h % 16 != 0 || in_w > 2048 || in_h > 2048)
+      hle_stop("DisplayTransfer %ux%u to %ux%u flags 0x%08x", unsigned(in_w), unsigned(in_h),
+               unsigned(out_w), unsigned(out_h), unsigned(flags));
+    if (!gx_buffer_ok(src, uint64_t(in_w) * in_h * 4) ||
+        !gx_buffer_ok(dst, uint64_t(in_w / 2) * (in_h / 2) * 4))
+      hle_stop("DisplayTransfer 0x%08x to 0x%08x", unsigned(src), unsigned(dst));
+  } else {
+    // Transfer flags: bit 0 flip, bit 2 crop, bits 8-10 and 12-14 the formats, bits 24-25 the
+    // downscale (1 2x1, 2 2x2, "3 = invalid"); every other bit is another mode (linear->tiled,
+    // TextureCopy, 32x32 blocks) or "Not writable" (GPU/External Registers, Transfer flags).
+    // Formats 0-4: RGBA8, RGB8, RGB565, RGB5A1, RGBA4 (Framebuffer color formats). "Has
+    // interrupt": RGBA8 to any, RGB8 to RGB8, a 16-bit format to a 16-bit one.
+    const bool pair = in_fmt == 0 || (in_fmt == 1 && out_fmt == 1) || (in_fmt >= 2 && out_fmt >= 2);
+    // Tiled to linear: "Output dimensions must not be bigger than input ones", "Width
+    // dimensions must be >= 64", "Height dimensions must be >= 16"; bit 2 "is required when the
+    // output width is less than the input width". With a downscale "input and output dimensions
+    // should be the same ... and width/2 must also follow alignment constraints" (GPU/External
+    // Registers, Tiled to linear).
+    // ASSUMPTION: width alignment is checked in pixels, the stricter reading; the page says
+    // "aligned to 16 bytes when doing RGB8 transfers" and "aligned to 8 bytes" otherwise for
+    // tiled->linear, and "aligned to 64 bytes when doing RGB8/RGBA8 transfers" for tiled->tiled;
+    // flips if the game sends a tiled->linear RGB8 width that is a multiple of 8 pixels but not
+    // 16, or a tiled->tiled RGBA8 width that is a multiple of 16 pixels but not 64.
+    const uint32_t align = in_fmt == 1 || out_fmt == 1 ? 16 : 8;
+    const uint32_t scale = flags >> 24 & 3;
+    if (scale == 3 || (scale != 0 && (in_w != out_w || in_h != out_h || in_w / 2 % align != 0)) ||
+        (flags & ~0x03007705u) != 0 || in_fmt > 4 || out_fmt > 4 || !pair || out_w > in_w ||
+        out_h > in_h || out_w < 64 || out_h < 16 || in_w % align != 0 || out_w % align != 0 ||
+        (out_w < in_w && (flags & 4) == 0))
+      hle_stop("DisplayTransfer %ux%u to %ux%u flags 0x%08x", unsigned(in_w), unsigned(in_h),
+               unsigned(out_w), unsigned(out_h), unsigned(flags));
+    static constexpr uint64_t kBytes[5] = {4, 3, 2, 2, 2};   // per pixel, by format
+    if (!gx_buffer_ok(src, uint64_t(in_w) * in_h * kBytes[in_fmt]) ||
+        !gx_buffer_ok(dst, uint64_t(out_w) * out_h * kBytes[out_fmt]))
+      hle_stop("DisplayTransfer 0x%08x to 0x%08x", unsigned(src), unsigned(dst));
+  }
   // GSP loads the framebuffer info "once the GPU finishes processing GX commands 3 or 4"
   // (GSP Shared Memory, Framebuffer Info): what it would load now.
   capture_framebuffer_info();
