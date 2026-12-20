@@ -24,9 +24,11 @@ const char* const kOpNames[64] = {
     "MAD",   "MAD",  "MAD",  "MAD"};
 
 // The opcodes runtime/pica implements; every other one stops by name.
-constexpr uint32_t kAdd = 0x00, kDp3 = 0x01, kDp4 = 0x02, kMul = 0x08, kMax = 0x0C, kRcp = 0x0E,
-                   kRsq = 0x0F, kMova = 0x12, kMov = 0x13, kNop = 0x21, kEnd = 0x22, kMad = 0x38;
-constexpr uint32_t kCall = 0x24, kIfu = 0x27, kIfc = 0x28, kCmp = 0x2E;
+constexpr uint32_t kAdd = 0x00, kDp3 = 0x01, kDp4 = 0x02, kMul = 0x08, kMax = 0x0C, kMin = 0x0D,
+                   kRcp = 0x0E, kRsq = 0x0F, kMova = 0x12, kMov = 0x13, kNop = 0x21, kEnd = 0x22,
+                   kMad = 0x38;
+constexpr uint32_t kCall = 0x24, kCallc = 0x25, kCallu = 0x26, kIfu = 0x27, kIfc = 0x28,
+                   kLoop = 0x29, kCmp = 0x2E;
 
 // One instruction, decoded ("Instruction formats", "Operand descriptors"):
 //   format 1 (ADD, DP3, DP4, MUL, MAX) and 1u (RCP, RSQ, MOVA, MOV, no SRC2): bits 0-6 the
@@ -38,8 +40,9 @@ constexpr uint32_t kCall = 0x24, kIfu = 0x27, kIfc = 0x28, kCmp = 0x2E;
 //     component 0's source in bits 6-7, 1's in 4-5, 2's in 2-3, 3's in 0-1 (0 x, 1 y, 2 z, 3 w).
 //   format 1c (CMP, opcodes 0x2E-0x2F): format 1's descriptor, SRC2, SRC1 and IDX_1, bits 21-23
 //     CMPY, 24-26 CMPX, the comparisons for the sources' y and x;
-//   format 2 (CALL, IFC) and 3 (IFU): bits 0-7 NUM, 10-21 DST, the target word; format 2 bits
-//     22-23 CONDOP, 24 REFY, 25 REFX; format 3 bits 22-25 the bool uniform.
+//   format 2 (CALL, CALLC, IFC) and 3 (CALLU, IFU, LOOP): bits 0-7 NUM, 10-21 DST, the target
+//     word; format 2 bits 22-23 CONDOP, 24 REFY, 25 REFX; format 3 bits 22-25 the bool uniform
+//     or (LOOP) integer uniform.
 // A source is v0-v15 (0x00-0x0F), r0-r15 (0x10-0x1F) or c0-c95 (0x20-0x7F); a destination o0-o15
 // (0x00-0x0F) or r0-r15 (0x10-0x1F). `rel` is the source that the address register IDX
 // (0 none, 1 a0.x, 2 a0.y, 3 aL) applies to: the one with 7 bits.
@@ -65,15 +68,19 @@ bool decode(const ShaderMemory& m, uint32_t pc, Ins* i) {
       i->cmpy = w >> 21 & 7;
       i->cmpx = w >> 24 & 7;
       break;
-    case kCall: case kIfu: case kIfc:
+    case kCall: case kCallc: case kCallu: case kIfu: case kIfc: case kLoop:
       i->num = w & 0xFF;
       i->to = w >> 10 & 0xFFF;
+      if (i->op == kLoop) {
+        i->b = w >> 22 & 0xF;
+        return true;
+      }
       i->condop = w >> 22 & 3;
       i->refy = w >> 24 & 1;
       i->refx = w >> 25 & 1;
       i->b = w >> 22 & 0xF;
       return true;
-    case kAdd: case kDp3: case kDp4: case kMul: case kMax:
+    case kAdd: case kDp3: case kDp4: case kMul: case kMax: case kMin:
     case kRcp: case kRsq: case kMova: case kMov:
       desc = m.opdesc[w & 0x7F];
       i->n = i->op >= kRcp ? 1 : 2;
@@ -108,27 +115,38 @@ bool decode(const ShaderMemory& m, uint32_t pc, Ins* i) {
   return true;
 }
 
-// Why an instruction stops although its opcode is implemented: aL, which only LOOP sets ("aL can
-// only be set indirectly by the LOOP instruction"; runtime/pica has no LOOP), names a constant;
-// a comparison 6 or 7 ("??", "6 and 7 seem to always return true"); a CALL or IF whose range
-// leaves the code memory.
+// Why an instruction stops although its opcode is implemented: a comparison 6 or 7 ("??",
+// "6 and 7 seem to always return true"); a CALL or IF whose range leaves the code memory; a
+// LOOP whose target leaves the code memory or names an integer uniform beyond i0-i3. Whether a
+// source with aL is inside a LOOP is checked where the control stacks are known.
 bool runnable(const Ins& i) {
-  return i.idx != 3 && i.cmpx < 6 && i.cmpy < 6 && i.to + i.num <= kShaderCodeWords;
+  if (i.cmpx >= 6 || i.cmpy >= 6) return false;
+  if (i.op == kLoop) return i.b < 4 && i.to < kShaderCodeWords;
+  if (i.op == kCall || i.op == kCallc || i.op == kCallu || i.op == kIfu || i.op == kIfc)
+    return i.to + i.num <= kShaderCodeWords;
+  return true;
 }
 
-// The flow-control stacks of "Control Flow" ("4-deep CALL stack", "8-deep IF stack"): an entry
-// pops when its stack's copy of the PC reaches `at`, and the copy goes on at `to`.
+// The flow-control stacks of "Control Flow" ("4-deep CALL stack", "8-deep IF stack", "4-deep
+// LOOP stack"): an IF or CALL entry pops when its stack's copy of the PC reaches `at`, and the
+// copy goes on at `to`; a LOOP entry with `left` iterations remaining jumps back to `to` when
+// the PC reaches `at` (after incrementing aL by `step`), and pops when none remain.
 struct Flow {
-  uint32_t ifs, calls;
+  uint32_t ifs, calls, loops;
   uint32_t if_at[8], if_to[8], call_at[4], call_to[4];
+  uint32_t loop_at[4], loop_to[4], loop_left[4], loop_step[4];
 };
 
 bool same(const Flow& a, const Flow& b) {
-  if (a.ifs != b.ifs || a.calls != b.calls) return false;
+  if (a.ifs != b.ifs || a.calls != b.calls || a.loops != b.loops) return false;
   for (uint32_t k = 0; k < a.ifs; ++k)
     if (a.if_at[k] != b.if_at[k] || a.if_to[k] != b.if_to[k]) return false;
   for (uint32_t k = 0; k < a.calls; ++k)
     if (a.call_at[k] != b.call_at[k] || a.call_to[k] != b.call_to[k]) return false;
+  for (uint32_t k = 0; k < a.loops; ++k)
+    if (a.loop_at[k] != b.loop_at[k] || a.loop_to[k] != b.loop_to[k] ||
+        a.loop_left[k] != b.loop_left[k] || a.loop_step[k] != b.loop_step[k])
+      return false;
   return true;
 }
 
@@ -148,6 +166,15 @@ bool push_call(Flow& f, uint32_t at, uint32_t to) {
   f.call_to[f.calls++] = to;
   return true;
 }
+// A LOOP's push: total iterations INT.x + 1, of which `left` remain after the first.
+bool push_loop(Flow& f, uint32_t at, uint32_t to, uint32_t left, uint32_t step) {
+  if (f.loops == 4) return false;
+  f.loop_at[f.loops] = at;
+  f.loop_to[f.loops] = to;
+  f.loop_left[f.loops] = left;
+  f.loop_step[f.loops++] = step;
+  return true;
+}
 
 constexpr uint32_t kNoJump = 0xFFFFFFFF;
 
@@ -161,9 +188,20 @@ constexpr uint32_t kNoJump = 0xFFFFFFFF;
 // IF, CALL, JMP, original PC (lowest)." kNoJump where "If the CALL stack is popped four times in a
 // row, the fourth update to its copy of the PC is missed (the third PC update will be
 // propagated). Probably a hardware bug."
-uint32_t next_pc(Flow& f, uint32_t pc, uint32_t jump) {
+uint32_t next_pc(Flow& f, uint32_t pc, uint32_t jump, int32_t* al = nullptr) {
   const uint32_t n = pc + 1;
   uint32_t if_pc = n, call_pc = n, pops = 0;
+  if (f.loops != 0 && f.loop_at[f.loops - 1] == n) {
+    const uint32_t top = f.loops - 1;
+    if (al) *al += int32_t(f.loop_step[top]);
+    // A LOOP that repeats has the highest priority (above IF, CALL and JMP) and goes back to
+    // its body start; when none remain it pops and leaves the PC at n for the other checks.
+    if (f.loop_left[top] != 0) {
+      --f.loop_left[top];
+      return f.loop_to[top];
+    }
+    --f.loops;
+  }
   const bool if_pop = f.ifs != 0 && f.if_at[f.ifs - 1] == n;
   if (if_pop) if_pc = f.if_to[--f.ifs];
   while (f.calls != 0 && f.call_at[f.calls - 1] == call_pc) {
@@ -220,7 +258,10 @@ void source(Text& t, const Ins& i, uint32_t s, uint32_t* inputs) {
   } else if (raw < 0x20) {
     put(t, "r[%u]", raw - 0x10);
   } else if (s == i.rel && i.idx != 0) {
-    put(t, "crel(%u, a0.%c)", raw - 0x20, i.idx == 1 ? 'x' : 'y');
+    if (i.idx == 3)
+      put(t, "crel(%u, aL)", raw - 0x20);
+    else
+      put(t, "crel(%u, a0.%c)", raw - 0x20, i.idx == 1 ? 'x' : 'y');
   } else {
     put(t, "c[%u]", raw - 0x20);
   }
@@ -236,10 +277,12 @@ void source(Text& t, const Ins& i, uint32_t s, uint32_t* inputs) {
 // rcp(0)/rsq(0), where a later 0 product is 0 rather than NaN; flips if a 3DS frame shows NaN.
 // Semantics per "Instructions": DP3/DP4 write the dot product to every component, RCP
 // and RSQ use SRC1's first component, MAX is "max violates IEEE but match GLSL spec" (the
-// page's results: max(0, NaN) = NaN, max(NaN, 0) = 0, i.e. SRC1 > SRC2 ? SRC1 : SRC2), MAD is
-// SRC1 * SRC2 + SRC3, MOVA "Casts the float value given by SRC1 to an integer (truncating the
-// fractional part) and assigns the result to (a0.x, a0.y, _, _), respecting the destination
-// component mask".
+// page's results: max(0, NaN) = NaN, max(NaN, 0) = 0, i.e. SRC1 > SRC2 ? SRC1 : SRC2), MIN is
+// "DST[i] = MIN(SRC1[i], SRC2[i])" (the page's "min violates IEEE but match GLSL spec" results:
+// min(0, NaN) = NaN, min(NaN, 0) = 0, i.e. SRC1 < SRC2 ? SRC1 : SRC2), MAD is SRC1 * SRC2 +
+// SRC3, MOVA "Casts the float value given by SRC1 to an integer (truncating the fractional
+// part) and assigns the result to (a0.x, a0.y, _, _), respecting the destination component
+// mask".
 // The components of r0-r15 that may hold an infinity where the instruction runs (bit 4 * reg +
 // component, x first; taint_after() below). A product reads through pmul()/pdot3()/pdot4() only
 // when both factors have a component among them, through pmulf()/pdot3f()/pdot4f() when one
@@ -287,6 +330,7 @@ void statement(Text& t, const Ins& i, uint32_t* inputs, uint64_t taint) {
   static const char* const kDp4Parts[] = {"vec4(pdot4(", ", ", "))"};
   static const char* const kMulParts[] = {"pmul(", ", ", ")"};
   static const char* const kMaxParts[] = {"vmax(", ", ", ")"};
+  static const char* const kMinParts[] = {"vmin(", ", ", ")"};
   static const char* const kRcpParts[] = {"vec4(prcp((", ").x))"};
   static const char* const kRsqParts[] = {"vec4(prsq((", ").x))"};
   static const char* const kMovParts[] = {"", ""};
@@ -316,6 +360,7 @@ void statement(Text& t, const Ins& i, uint32_t* inputs, uint64_t taint) {
     case kDp4: parts = exact ? kDp4Parts : half ? kDp4Half : kDp4Ieee; break;
     case kMul: parts = exact ? kMulParts : half ? kMulHalf : kMulIeee; break;
     case kMax: parts = kMaxParts; break;
+    case kMin: parts = kMinParts; break;
     case kRcp: parts = kRcpParts; break;
     case kRsq: parts = kRsqParts; break;
     case kMov: parts = kMovParts; break;
@@ -328,12 +373,13 @@ void statement(Text& t, const Ins& i, uint32_t* inputs, uint64_t taint) {
   put(t, "%s).%s;\n", parts[i.n], mask);
 }
 
-// An IF's condition in GLSL: IFU's bool uniform; IFC's "Conditions", CONDOP 0 "cmp.x == REFX ||
-// cmp.y == REFY", 1 the same with &&, 2 "cmp.x == REFX", 3 "cmp.y == REFY".
+// A flow instruction's condition in GLSL: IFU/CALLU's bool uniform; IFC/CALLC's "Conditions",
+// CONDOP 0 "cmp.x == REFX || cmp.y == REFY", 1 the same with &&, 2 "cmp.x == REFX", 3
+// "cmp.y == REFY".
 void condition(Text& t, const Ins& i) {
   const char* x = i.refx ? "true" : "false";
   const char* y = i.refy ? "true" : "false";
-  if (i.op == kIfu)
+  if (i.op == kIfu || i.op == kCallu)
     put(t, "(pica_b & %u) != 0", 1u << i.b);
   else if (i.condop < 2)
     put(t, "cmp.x == %s %s cmp.y == %s", x, i.condop == 0 ? "||" : "&&", y);
@@ -345,7 +391,7 @@ void condition(Text& t, const Ins& i) {
 // comparison results.
 struct State {
   float r[16][4], o[16][4];
-  int32_t a0[2];
+  int32_t a0[2], aL;
   bool cmp[2];
 };
 
@@ -356,7 +402,7 @@ bool compare(uint32_t op, float a, float b) {
 
 bool holds(const State& st, const VshConfig& v, const Ins& i) {
   const bool x = st.cmp[0] == (i.refx != 0), y = st.cmp[1] == (i.refy != 0);
-  if (i.op == kIfu) return (v.bools >> i.b & 1) != 0;
+  if (i.op == kIfu || i.op == kCallu) return (v.bools >> i.b & 1) != 0;
   return i.condop == 0 ? x || y : i.condop == 1 ? x && y : i.condop == 2 ? x : y;
 }
 
@@ -374,7 +420,8 @@ void read(const State& st, const VshConfig& v, const float in[16][4], const Ins&
   } else if (raw < 0x20) {
     p = st.r[raw - 0x10];
   } else {
-    int32_t a = s == i.rel && i.idx != 0 ? st.a0[i.idx - 1] : 0;
+    int32_t a = 0;
+    if (s == i.rel && i.idx != 0) a = i.idx == 3 ? st.aL : st.a0[i.idx - 1];
     if (a < -128 || a > 127) a = 0;
     const uint32_t k = uint32_t(int32_t(raw - 0x20) + a) & 0x7F;
     p = k > 95 ? kOnes : v.c[k];
@@ -428,6 +475,7 @@ void execute(State& st, const VshConfig& v, const float in[16][4], const Ins& i)
         r[k] = i.op == kAdd   ? a[k] + b[k]
                : i.op == kMul ? pmul(a[k], b[k])
                : i.op == kMax ? (a[k] > b[k] ? a[k] : b[k])
+               : i.op == kMin ? (a[k] < b[k] ? a[k] : b[k])
                : i.op == kMad ? pmul(a[k], b[k]) + c[k]
                               : a[k];
   }
@@ -436,8 +484,8 @@ void execute(State& st, const VshConfig& v, const float in[16][4], const Ins& i)
     if (i.mask >> (3 - k) & 1) d[k] = r[k];
 }
 
-// The most instructions a translation walks, or a vertex runs, before it stops: far more than any
-// program of 512 words takes without a loop.
+// The most instructions a translation walks (each loop body once), or a vertex runs, before it
+// stops: more than a program of 512 words takes without loops; nested loops past it stop.
 constexpr uint32_t kSteps = 1u << 16;
 
 // The translation's walk over the program's structure (vsh_glsl): a block of instructions
@@ -452,10 +500,11 @@ enum : int { kFail, kEnded, kOn };
 // before it (`taint`). The page's "Floating-Point Behavior" gives the infinities of finite
 // operands: "rcp(0)" and "rcp(-0)" = "+inf", "rsq(-0)" = "+inf" (and rsq(0)); of the implemented
 // opcodes only RCP and RSQ make one, so what they write may be infinite, and so may every ADD,
-// DP3, DP4, MUL, MAD, MAX or MOV component that reads one (an infinity carries through them:
-// "max(0, +inf)" = "+inf"), through swizzles. A component written from none of these is finite
-// again. block() carries the set along the paths it walks: the registers start as zeros, an IF
-// leaves what either part leaves, a CALL's function is walked from each call's own set.
+// DP3, DP4, MUL, MAD, MAX, MIN or MOV component that reads one (an infinity carries through
+// them: "max(0, +inf)" = "+inf"), through swizzles. A component written from none of these is
+// finite again. block() carries the set along the paths it walks: the registers start as zeros,
+// an IF leaves what either part leaves, a CALL's function is walked from each call's own set, a
+// LOOP conservatively starts with every component possibly infinite.
 // ASSUMPTION: the inputs v0-v15 and the uniforms c0-c95 are finite, and no sum or product of
 // finite values overflows to infinity; flips if a draw's attribute or uniform is +-inf or NaN
 // (vsh_run() then differs from the GL program), or a program scales values past 3.4e38 (the GL
@@ -472,7 +521,7 @@ uint64_t taint_after(const Ins& i, uint64_t taint) {
       if (tainted(i, 0, read, taint) || tainted(i, 1, read, taint)) comps = 0xF;
       break;
     }
-    case kAdd: case kMul: case kMax: case kMov: case kMad:
+    case kAdd: case kMul: case kMax: case kMin: case kMov: case kMad:
       for (uint32_t c = 0; c < 4; ++c)
         for (uint32_t s = 0; s < i.n; ++s)
           if (tainted(i, s, 1u << c, taint)) comps |= 1u << c;
@@ -487,8 +536,9 @@ uint64_t taint_after(const Ins& i, uint64_t taint) {
 
 struct Walk {
   const ShaderMemory& m;
+  const VshConfig& v;
   uint32_t* inputs;
-  uint32_t steps = 0, stop = kNumRegs, functions = 0;
+  uint32_t steps = 0, stop = kNumRegs, functions = 0, loop_names = 0;
   uint64_t taint = 0;  // taint_after(): the set where the walk is
   uint32_t fn_at[kShaderCodeWords] = {}, fn_num[kShaderCodeWords] = {};
   // Per function: the sets of all its calls together. A function's text is written once, at its
@@ -501,7 +551,8 @@ struct Walk {
   // (block(), "one IF for two").
   uint32_t if_pc = kNoJump, if_end = 0;
   Text if_cond, if_then, if_else;
-  Walk(const ShaderMemory& memory, uint32_t* in) : m(memory), inputs(in) {}
+  Walk(const ShaderMemory& memory, const VshConfig& config, uint32_t* in)
+      : m(memory), v(config), inputs(in) {}
   uint64_t all_calls(uint32_t at, uint32_t num) const {
     if (known == nullptr) return 0;  // the first walk: this call's own set
     for (uint32_t k = 0; k < known->functions; ++k)
@@ -521,6 +572,7 @@ int block(Walk& w, Text* t, uint32_t start, uint32_t end, uint32_t cont, Flow& f
   for (uint32_t pc = start; pc < end;) {
     Ins i;
     if (++w.steps > kSteps || !decode(w.m, pc, &i) || !runnable(i)) return w.fail(pc);
+    if (i.idx == 3 && f.loops == 0) return w.fail(pc);
     const uint32_t after = pc + 1 < end ? pc + 1 : cont;
     if (i.op == kEnd) {  // the vertex ends: only in main(), not in a function (it would return)
       if (call) return w.fail(pc);
@@ -571,7 +623,42 @@ int block(Walk& w, Text* t, uint32_t start, uint32_t end, uint32_t cont, Flow& f
       pc = e;
       continue;
     }
-    if (i.op == kCall) {  // the function [DST, DST + NUM), made the first time it is called
+    if (i.op == kLoop) {  // the body [pc + 1, DST + 1), inclusive of DST
+      const uint32_t d = i.to;
+      if (d <= pc || d >= kShaderCodeWords || i.b >= 4) return w.fail(pc);
+      const uint32_t x = w.v.ints[i.b][0], y = w.v.ints[i.b][1], z = w.v.ints[i.b][2];
+      Flow fl = f;
+      if (!push_loop(fl, d + 1, pc + 1, x, z) || next_pc(fl, pc, kNoJump) != pc + 1)
+        return w.fail(pc);
+      // The walk checks the final iteration, where the LOOP stack entry pops.
+      Flow fb = fl;
+      fb.loop_left[fb.loops - 1] = 0;
+      const uint32_t next = d + 1 < end ? d + 1 : cont;
+      // A value written in an earlier iteration may reach an instruction before it is written
+      // again: every temporary may hold an infinity within the loop.
+      w.taint = ~uint64_t(0);
+      uint32_t name = 0;
+      if (t) {
+        name = w.loop_names++;
+        put(*t, "  aL = %u;\n", y);
+        put(*t, "  for (int pica_l%u = 0; pica_l%u <= %u; ++pica_l%u) {\n", name, name, x, name);
+      }
+      const int rb = block(w, t, pc + 1, d + 1, next, fb, call);
+      if (rb == kFail) return kFail;
+      if (t) {
+        if (rb == kOn) put(*t, "    aL += %u;\n", z);
+        put(*t, "  }\n");
+      }
+      if (rb == kEnded) return kEnded;
+      if (d + 1 < end && !same(fb, f)) return w.fail(pc);
+      f = fb;
+      pc = d + 1;
+      continue;
+    }
+    if (i.op == kCall || i.op == kCallc || i.op == kCallu) {
+      // The function [DST, DST + NUM), made the first time it is called; CALLC/CALLU only call
+      // it when their condition holds.
+      const bool conditional = i.op != kCall;
       const uint32_t d = i.to, e = i.to + i.num;
       Flow fc = f;
       if (i.num == 0 || !push_call(fc, e, pc + 1) || next_pc(fc, pc, d) != d) return w.fail(pc);
@@ -583,12 +670,25 @@ int block(Walk& w, Text* t, uint32_t start, uint32_t end, uint32_t cont, Flow& f
         w.fn_num[k] = i.num;
         body = &w.fn[w.functions++];
       }
+      const uint64_t before = w.taint;
       w.fn_taint[k] |= w.taint;
       // The walk that writes the function's text starts from all its calls' sets (and so goes on
       // from what any of them may leave); every other walk from this call's own.
       if (body != nullptr) w.taint |= w.all_calls(d, i.num);
       if (block(w, body, d, e, after, fc, true) != kOn) return kFail;
-      if (t) put(*t, "  f%u_%u();\n", d, i.num);
+      if (conditional) {
+        if (!same(fc, f)) return w.fail(pc);
+        w.taint |= before;  // the condition's false path leaves the state as it was
+      }
+      if (t) {
+        if (!conditional) {
+          put(*t, "  f%u_%u();\n", d, i.num);
+        } else {
+          Text cond;
+          condition(cond, i);
+          put(*t, "  if (%s) {\n    f%u_%u();\n  }\n", cond.p, d, i.num);
+        }
+      }
       f = fc;
       ++pc;
       continue;
@@ -649,24 +749,29 @@ uint32_t vsh_config(const Gpu& g, VshConfig* v) {
   if ((seen & 0xF) != 0xF) return 0x050;
   v->semantics = seen;
   memcpy(v->c, g.vsh_floats(), sizeof v->c);  // decoded once per uniform write
+  for (uint32_t k = 0; k < 4; ++k) {
+    const uint32_t r = g.reg(0x2B1 + k);
+    for (uint32_t c = 0; c < 4; ++c) v->ints[k][c] = uint8_t(r >> (8 * c));
+  }
   return kNumRegs;
 }
 
 // The translation: main() is the block from the entry point to its END (walked by block()), each
 // instruction a statement over the registers as GLSL variables, each IF an if/else, each CALL a
-// function; the END writes the outputs (pica_end()) and returns. The registers start as zeros,
-// the comparison results as false.
+// function, each LOOP a for over its INT.x+1 iterations with aL from INT.y stepped by INT.z; the
+// END writes the outputs (pica_end()) and returns. The registers and aL start as zeros, the
+// comparison results as false.
 uint32_t vsh_glsl(const Gpu& g, const VshConfig& v, char** source, uint32_t* inputs) {
   *source = nullptr;
   *inputs = 0;
   // The first walk only finds each function's calls (Walk::fn_taint); its text is dropped.
-  Walk* first = new Walk(g.vsh(), inputs);
+  Walk* first = new Walk(g.vsh(), v, inputs);
   Text body;
   Flow f = {};
   int r = block(*first, &body, v.entry, kShaderCodeWords, kShaderCodeWords, f, false);
   Walk* w = first;
   if (r == kEnded) {
-    w = new Walk(g.vsh(), inputs);
+    w = new Walk(g.vsh(), v, inputs);
     w->known = first;
     body.n = 0;
     f = {};
@@ -697,12 +802,14 @@ uint32_t vsh_glsl(const Gpu& g, const VshConfig& v, char** source, uint32_t* inp
       "vec4 r[16];\n"
       "vec4 o[16];\n"
       "ivec2 a0;\n"
+      "int aL;\n"
       "bvec2 cmp;\n"
       "vec4 crel(int i, int a) {\n"
       "  int k = (i + (a < -128 || a > 127 ? 0 : a)) & 127;\n"
       "  return k > 95 ? vec4(1.0) : c[k];\n"
       "}\n"
       "vec4 vmax(vec4 a, vec4 b) { return mix(b, a, greaterThan(a, b)); }\n"
+      "vec4 vmin(vec4 a, vec4 b) { return mix(b, a, lessThan(a, b)); }\n"
       "int mova(float f) { return isnan(f) ? 0 : int(clamp(trunc(f), -32768.0, 32767.0)); }\n"
       "vec4 pmul(vec4 a, vec4 b) {\n"
       "  vec4 z = vec4(equal(a, vec4(0.0))) * vec4(isinf(b)) +\n"
@@ -749,6 +856,7 @@ uint32_t vsh_glsl(const Gpu& g, const VshConfig& v, char** source, uint32_t* inp
       "    o[i] = vec4(0.0);\n"
       "  }\n"
       "  a0 = ivec2(0);\n"
+      "  aL = 0;\n"
       "  cmp = bvec2(false);\n"
       "%s"
       "}\n",
@@ -772,6 +880,7 @@ uint32_t vsh_run(const Gpu& g, const VshConfig& v, const float in[16][4], float 
     const uint32_t stop = vsh_stop(pc, g.vsh().code[pc] >> 26);
     Ins i;
     if (++steps > kSteps || !decode(g.vsh(), pc, &i) || !runnable(i)) return stop;
+    if (i.idx == 3 && f.loops == 0) return stop;
     uint32_t jump = kNoJump;
     if (i.op == kEnd) break;
     if (i.op == kIfu || i.op == kIfc) {
@@ -782,10 +891,20 @@ uint32_t vsh_run(const Gpu& g, const VshConfig& v, const float in[16][4], float 
     } else if (i.op == kCall) {
       if (!push_call(f, i.to + i.num, pc + 1)) return stop;
       jump = i.to;
+    } else if (i.op == kCallc || i.op == kCallu) {
+      if (holds(st, v, i)) {
+        if (!push_call(f, i.to + i.num, pc + 1)) return stop;
+        jump = i.to;
+      }
+    } else if (i.op == kLoop) {
+      const uint32_t d = i.to;
+      if (d <= pc || d >= kShaderCodeWords || i.b >= 4) return stop;
+      if (!push_loop(f, d + 1, pc + 1, v.ints[i.b][0], v.ints[i.b][2])) return stop;
+      st.aL = int32_t(v.ints[i.b][1]);
     } else if (i.op != kNop) {
       execute(st, v, in, i);
     }
-    pc = next_pc(f, pc, jump);
+    pc = next_pc(f, pc, jump, &st.aL);
     if (pc == kNoJump) return stop;
   }
   memcpy(out, st.o, sizeof st.o);

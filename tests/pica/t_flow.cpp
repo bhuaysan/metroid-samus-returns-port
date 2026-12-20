@@ -1,7 +1,9 @@
-// The vertex shader's flow control on the CPU (runtime/pica/vsh.h): CMP, IFU, IFC and
-// CALL in the reference interpreter vsh_run(), each result worked out by hand from 3dbrew
-// GPU/Shader Instruction Set ("Comparison operator", "Conditions", "Control Flow", saved at
-// https://www.3dbrew.org/wiki/GPU/Shader_Instruction_Set); the programs whose flow the GLSL
+// The vertex shader's flow control on the CPU (runtime/pica/vsh.h): CMP, IFU, IFC, CALL,
+// CALLU, CALLC and LOOP in the reference interpreter vsh_run(), each result worked out by hand
+// from 3dbrew GPU/Shader Instruction Set ("Comparison operator", "Conditions", "Control Flow",
+// saved at https://www.3dbrew.org/wiki/GPU/Shader_Instruction_Set) and the integer uniform
+// registers from 3dbrew GPU/Internal Registers (GPUREG_SH_INTUNIFORM_Ii, saved at
+// https://www.3dbrew.org/wiki/GPU/Internal_Registers); the programs whose flow the GLSL
 // translation cannot express, where vsh_glsl() stops and the interpreter does what the page's
 // stacks do; and what stops both.
 #include "vsh_test.h"
@@ -74,6 +76,33 @@ Run run(const uint32_t* code, uint32_t n, uint32_t bools, const float v0[4]) {
   return r;
 }
 
+// Program with integer uniform `index` = (x, y, z), constants c10-c15 and c20-c23 for LOOP.
+Run run_loop(const uint32_t* code, uint32_t n, uint32_t index, uint32_t x, uint32_t y,
+             uint32_t z) {
+  pica::Gpu g;
+  load(g, code, n, kD, 1);
+  uniforms(g);
+  const uint32_t at[8] = {10, 11, 12, 13, 14, 15, 20, 21};
+  const float val[8] = {0, 10, 0, 20, 0, 30, 0, 3};
+  for (uint32_t k = 0; k < 8; ++k) uniform(g, at[k], val[k], val[k], val[k], val[k]);
+  uniform(g, 22, 4, 4, 4, 4);
+  uniform(g, 23, 5, 5, 5, 5);
+  int_uniform(g, index, x, y, z);
+  config(g, 0, 0, 7, kMap);
+  pica::VshConfig v;
+  CHECK(pica::vsh_config(g, &v) == pica::kNumRegs);
+  float in[16][4] = {};
+  Run r;
+  memset(&r, 0, sizeof r);
+  r.run = pica::vsh_run(g, v, in, r.out);
+  char* src = nullptr;
+  uint32_t inputs;
+  r.glsl = pica::vsh_glsl(g, v, &src, &inputs);
+  CHECK((r.glsl == pica::kNumRegs) == (src != nullptr));
+  free(src);
+  return r;
+}
+
 }  // namespace
 
 int main() {
@@ -118,6 +147,68 @@ int main() {
                             ifu(14, 6, 0), f1(kMov, o(1), c(1), 0, 0), kNop, kEnd};
   r = run(bools, 7, 0x8000, v0);
   CHECK(r.run == pica::kNumRegs && r.out[0][0] == 10 && r.out[1][0] == 0);
+
+  // CALLU b3: the function [4, 7) runs when b3 is set, and does nothing when it is clear.
+  const uint32_t code_callu[] = {
+      callu(3, 4, 3),                  f1(kMov, o(1), c(1), 0, 0), kEnd,
+      kNop,                            f1(kMov, o(0), c(1), 0, 0), f1(kAdd, o(2), c(1), v(0), 0),
+      kNop};
+  r = run(code_callu, 7, 0x8, a);
+  CHECK(r.run == pica::kNumRegs && r.glsl == pica::kNumRegs);
+  CHECK(vec_is(r.out[0], 10, 10, 10, 10) && vec_is(r.out[1], 10, 10, 10, 10));
+  CHECK(vec_is(r.out[2], 12, 11, 10, 10));
+  r = run(code_callu, 7, 0, a);
+  CHECK(r.run == pica::kNumRegs && r.glsl == pica::kNumRegs);
+  CHECK(vec_is(r.out[0], 0, 0, 0, 0) && vec_is(r.out[1], 10, 10, 10, 10));
+  CHECK(vec_is(r.out[2], 0, 0, 0, 0));
+
+  // CALLC CONDOP X REFX 1: the function [5, 8) runs when cmp.x (<) is true, else nothing.
+  const uint32_t code_callc[] = {
+      cmp(2, 5, c(0), v(0), 0),        callc(2, 1, 0, 5, 3), f1(kMov, o(1), c(1), 0, 0),
+      kEnd,                            kNop,                  f1(kMov, o(0), c(1), 0, 0),
+      f1(kAdd, o(2), c(1), v(0), 0),   kNop};
+  r = run(code_callc, 8, 0, a);
+  CHECK(r.run == pica::kNumRegs && r.glsl == pica::kNumRegs);
+  CHECK(vec_is(r.out[0], 10, 10, 10, 10) && vec_is(r.out[1], 10, 10, 10, 10));
+  CHECK(vec_is(r.out[2], 12, 11, 10, 10));
+  r = run(code_callc, 8, 0, b);
+  CHECK(r.run == pica::kNumRegs && r.glsl == pica::kNumRegs);
+  CHECK(vec_is(r.out[0], 0, 0, 0, 0) && vec_is(r.out[1], 10, 10, 10, 10));
+  CHECK(vec_is(r.out[2], 0, 0, 0, 0));
+
+  // LOOP: INT0.x = 2 (three iterations), aL = 1 + k * 2, indexing c11, c13, c15 = 10, 20, 30.
+  const uint32_t code_loop[] = {
+      loop(0, 2),                      f1(kMov, vt::r(1), c(10), 0, 0, 3),
+      f1(kAdd, vt::r(0), vt::r(0), vt::r(1), 0),   f1(kMov, o(0), vt::r(0), 0, 0), kEnd};
+  r = run_loop(code_loop, 5, 0, 2, 1, 2);
+  CHECK(r.run == pica::kNumRegs && r.glsl == pica::kNumRegs);
+  CHECK(vec_is(r.out[0], 60, 60, 60, 60));
+
+  // A LOOP inside a CALL, ending at the function's last instruction: INT1.x = 2, aL = 1 + k,
+  // indexing c21, c22, c23 = 3, 4, 5; the function returns to the caller after the loop.
+  const uint32_t code_loop_call[] = {
+      call(8, 3), f1(kMov, o(0), vt::r(0), 0, 0), kEnd,
+      kNop,       kNop,                           kNop,
+      kNop,       kNop,                           loop(1, 10),
+      f1(kMov, vt::r(1), c(20), 0, 0, 3),         f1(kAdd, vt::r(0), vt::r(0), vt::r(1), 0)};
+  r = run_loop(code_loop_call, 11, 1, 2, 1, 1);
+  CHECK(r.run == pica::kNumRegs && r.glsl == pica::kNumRegs);
+  CHECK(vec_is(r.out[0], 12, 12, 12, 12));
+
+  // aL outside a LOOP, here after one, stops by name in both.
+  const uint32_t code_al_after[] = {loop(0, 1), f1(kMov, vt::r(1), c(10), 0, 0),
+                                     f1(kMov, o(0), c(10), 0, 0, 3), kEnd};
+  r = run_loop(code_al_after, 4, 0, 0, 0, 0);
+  CHECK(r.run == r.glsl);
+  CHECK(vsh_line_is(r.run, "pica: STOP vertex shader MOV (0x13) at word 2 frame 0"));
+
+  // Five nested LOOPs: the LOOP stack holds 4, so the fifth stops in both.
+  const uint32_t loops5[] = {loop(0, 9), loop(0, 8), loop(0, 7), loop(0, 6), loop(0, 5),
+                             kNop,       kNop,       kNop,       kNop,       kNop,
+                             kEnd};
+  r = run(loops5, 11, 0, a);
+  CHECK(r.run == r.glsl);
+  CHECK(vsh_line_is(r.run, "pica: STOP vertex shader LOOP (0x29) at word 4 frame 0"));
 
   // Flow the translation cannot express. The page's stacks decide what the interpreter does.
   // A CALL as the last instruction of an IF's body: after it, the IF stack pops (it has the

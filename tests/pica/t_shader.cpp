@@ -160,6 +160,40 @@ int main() {
     CHECK(pica::vsh_config(k, &v) == s.stop);
   }
 
+  // MIN with a negated and swizzled source: -c1.wzyx = (-8, -2, 1, -0.5), v0 = (1, 2, 3, 4),
+  // so MIN(-c1.wzyx, v0) = (-8, -2, 1, -0.5), and the same on GLSL (g_vsh_ops).
+  {
+    pica::Gpu n;
+    const uint32_t code[] = {f1(kMin, o(0), vt::c(1), vt::v(0), 0), kEnd};
+    const uint32_t d[] = {desc(kAll, sel(3, 2, 1, 0), true)};
+    load(n, code, 2, d, 1);
+    uniform(n, 1, 0.5f, -1, 2, 8);
+    config(n, 0, 0, 7, kMap);
+    pica::VshConfig m;
+    CHECK(pica::vsh_config(n, &m) == pica::kNumRegs);
+    float got[16][4];
+    CHECK(pica::vsh_run(n, m, kIn, got) == pica::kNumRegs);
+    CHECK(got[0][0] == -8 && got[0][1] == -2 && got[0][2] == 1 && got[0][3] == -0.5f);
+    char* src = nullptr;
+    uint32_t inputs = 0;
+    CHECK(pica::vsh_glsl(n, m, &src, &inputs) == pica::kNumRegs && src != nullptr);
+    CHECK(strstr(src, "vmin(") != nullptr);
+    free(src);
+  }
+  // The integer uniform registers i0-i3: X, Y, Z, W in bits 0-7 ... 24-31.
+  {
+    pica::Gpu n;
+    int_uniform(n, 0, 2, 1, 2, 0);
+    int_uniform(n, 3, 0xA1, 0xB2, 0xC3, 0xD4);
+    load(n, kCodeA, 1, kDescA, 1);
+    config(n, 0, 0, 7, kMap);
+    pica::VshConfig m;
+    CHECK(pica::vsh_config(n, &m) == pica::kNumRegs);
+    CHECK(m.ints[0][0] == 2 && m.ints[0][1] == 1 && m.ints[0][2] == 2 && m.ints[0][3] == 0);
+    CHECK(m.ints[3][0] == 0xA1 && m.ints[3][1] == 0xB2 && m.ints[3][2] == 0xC3 &&
+          m.ints[3][3] == 0xD4);
+  }
+
   // Program A on the interpreter, from entry point 0.
   CHECK(pica::vsh_config(g, &v) == pica::kNumRegs);
   v.entry = 0;
