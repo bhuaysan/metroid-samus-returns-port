@@ -24,8 +24,10 @@
 // until set).
 #define DV_LINEAR_SIZE 0x300000u
 
-// The input dirty masks ipc_dsp.cpp assumes; a voice start sets all four below.
+// The input dirty masks ipc_dsp.cpp assumes; a voice start sets the masks of dv_start below.
 #define DV_COEFFS (1u << 2)
+#define DV_UPDATE (1u << 3)      // bit 3: update the playing buffer
+#define DV_FLUSH (1u << 4)       // bit 4: flush the queued buffers
 #define DV_ACTIVE (1u << 16)
 #define DV_INTERP (1u << 17)
 #define DV_RATE (1u << 18)
