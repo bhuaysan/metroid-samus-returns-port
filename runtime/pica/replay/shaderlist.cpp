@@ -855,10 +855,10 @@ constexpr uint32_t kLights[][2] = {{0x1C0, 0},          {0x1C2, 0},          {0x
 
 // One decoded variant, in pipeline::Pipeline::draw's order: combiner_config(); the alpha test
 // Never makes no program; the texture units the stages read (texunit_coords, texunit_glsl); the
-// program with the fog off and on (fog is set by code per scene, both are listed). When the
-// colour channels depend on the lighting's output with lighting off and the draw gets past
-// fragment_ops() and lighting_off_shown(), the draw counts its fragments; under zero_factor()
-// with the kCountFactorNonZero program, listed too.
+// program with the fog off and on and in Z-buffer and W-buffer mode (fog is set by code per scene
+// and the depth mode per draw; all are listed). When the colour channels depend on the lighting's
+// output with lighting off and the draw gets past fragment_ops() and lighting_off_shown(), the draw
+// counts its fragments; under zero_factor() with the kCountFactorNonZero program, listed too.
 void List::add(const Word* words, uint32_t n) {
   ++variants_;
   add_variant(words, n, skips_);
