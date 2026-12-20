@@ -209,7 +209,8 @@ void sensors_present(bool gyro, bool accel);
 // when there is no queue or that sensor is not enabled - a disabled sensor reports nothing.
 bool sensor_push(int type, int64_t t_ns, float x, float y, float z);
 bool sensor_enabled(int type);
-// Waits up to `ms` for the sensor to be enabled (on) or disabled; true when it is.
+// Waits up to `ms` for the sensor to be enabled and its event rate set (on) or disabled; true
+// when it is.
 bool sensor_wait_enabled(int type, bool on, int ms);
 int sensor_rate_us(int type);  // the rate setEventRate set while enabled, 0 when off
 int sensor_enables();          // enableSensor calls so far

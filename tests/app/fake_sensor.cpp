@@ -210,8 +210,13 @@ bool sensor_enabled(int type) {
 }
 
 bool sensor_wait_enabled(int type, bool on, int ms) {
-  for (int i = 0; i <= ms; ++i) {
-    if (sensor_enabled(type) == on) return true;
+  const int i = type == ASENSOR_TYPE_GYROSCOPE ? 0 : 1;
+  for (int n = 0; n <= ms; ++n) {
+    {
+      std::lock_guard<std::mutex> l(g_mu);
+      // enableSensor and setEventRate are separate calls; a sensor is on once both ran.
+      if (g_enabled[i] == on && (!on || g_rate[i] > 0)) return true;
+    }
     const timespec t = {0, 1000000};
     nanosleep(&t, nullptr);
   }
