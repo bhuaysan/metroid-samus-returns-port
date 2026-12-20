@@ -50,6 +50,7 @@ grep -q -a "$WANT" "$LIB/libmsr.so" ||
 "$BT/aapt2" link -o "$OUT/base.apk" --manifest app/AndroidManifest.xml -I "$JAR"
 javac --release 11 -Xlint:-options -cp "$JAR" -d "$OUT/classes" \
   app/src/dev/msr/app/Main.java app/src/dev/msr/app/Input.java \
+  app/src/dev/msr/app/Start.java \
   app/src/dev/msr/app/Settings.java app/src/dev/msr/app/Volume.java \
   app/src/dev/msr/app/GameImport.java app/src/dev/msr/app/SharedFolder.java \
   app/src/dev/msr/app/SettingsScreen.java app/src/dev/msr/app/SettingsText.java \

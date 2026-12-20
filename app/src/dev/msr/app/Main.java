@@ -67,10 +67,16 @@
 //            (0x22F) forced by the test hook ..."; 0 or less: none
 //   shaders  1: link the program list before a developer run of an image and a RomFS in files/
 //            (default 0)
+// and (am start ... --ez <name> true):
+//   synthetic true: run the synthetic program f_boundary_draw from the native-library directory,
+//            with an empty image and RomFS, whether a game is imported or not; it needs no
+//            storage access and no shared folder, and is refused together with image or romfs
+//            (default false)
 // and (am start ... --es <name> <value>), each a plain file or directory name in the app's
 // private files directory, never a path (app/push-game.sh puts the files there):
-//   image    the program the guest runs, e.g. code.elf (default: the synthetic program
-//            f_boundary_draw from the native-library directory)
+//   image    the program the guest runs, e.g. code.elf (default: none). The synthetic program
+//            f_boundary_draw in the native-library directory is reached with --ez synthetic
+//            true, not with an empty image.
 //   romfs    the guest's --romfs, <name>:<offset>:<size> (default: none)
 //   vertex   the vertex program's path in the RomFS for --ei shaders 1 (default: none)
 //   save     the guest's --save-dir (default save); a new name gives a run without save files.
@@ -994,10 +1000,18 @@ public final class Main extends Activity {
         final Intent i = getIntent();
         final Settings cfg;
         String image = text(i, "image", ""), romfs = text(i, "romfs", "");
+        final boolean synthetic = i.getBooleanExtra("synthetic", false);
+        // Refuse a bad combination before any storage access or shared folder work; with no
+        // extras this is the import path.
+        final Start.Decision asked = Start.decide(synthetic, image, romfs, false);
+        if (asked.refused()) {
+            refuse(asked.refused);
+            return;
+        }
         String sharedSave = "", gameRomfs = "";
         try {
             cfg = settings(i);
-            if (image.isEmpty() && romfs.isEmpty()) {
+            if (asked.kind == Start.IMPORT_SCREEN) {
                 // The imported game's ROM is read from Samus-Returns/ and the saves go there, so
                 // the storage access comes first, then the shared folder setup.
                 if (!hasStorage()) {
@@ -1018,19 +1032,21 @@ public final class Main extends Activity {
             return;
         }
         answeredStorage();
+        final Start.Decision decided = Start.decide(synthetic, image, romfs,
+                                                    !gameRomfs.isEmpty());
+        final boolean imported = decided.kind == Start.IMPORTED;
         // A developer's run of an image and a RomFS in files/ links the list when asked with
         // --ei shaders 1; an imported game links its list before its first run in this activity.
-        final boolean devList = i.getIntExtra("shaders", 0) == 1 && !image.isEmpty()
-                && !romfs.isEmpty() && gameRomfs.isEmpty();
-        final String gameSpec = !gameRomfs.isEmpty() ? gameRomfs
+        final boolean devList = i.getIntExtra("shaders", 0) == 1
+                && decided.kind == Start.DEVELOPER && !image.isEmpty() && !romfs.isEmpty();
+        final String gameSpec = imported ? gameRomfs
                 : devList ? new File(getFilesDir(), romfs).getPath() : "";
         if (!shadersChecked && !gameSpec.isEmpty()) {
             final String fImage = image, fRomfs = romfs, fShared = sharedSave, fGame = gameRomfs;
             // The imported game's code.elf is beside its RomFS; the developer run gives the
             // vertex program's path in the RomFS.
-            final String vertex = gameRomfs.isEmpty()
-                    ? text(i, "vertex", "")
-                    : new File(gameDir(), "code.elf").getPath();
+            final String vertex = imported ? new File(gameDir(), "code.elf").getPath()
+                    : text(i, "vertex", "");
             final long code;
             try {
                 code = versionCode();

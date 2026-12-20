@@ -316,6 +316,20 @@ else
   echo "FAIL: PadTest (exit $tpad):"; sed 's/^/      /' "$JD/out.txt"; fail=1
 fi
 
+# Which run the shell starts on the host JVM (tests/app/StartTest.java over
+# app/src/dev/msr/app/Start.java): synthetic with or without an imported game, imported game,
+# import screen, developer image, and the refusal of synthetic with image or romfs.
+JD=$FIX/app/java-start; rm -rf "$JD"; mkdir -p "$JD"
+set +e
+{ javac -encoding UTF-8 -d "$JD" app/src/dev/msr/app/Start.java tests/app/StartTest.java &&
+  timeout -s KILL 60 java -cp "$JD" dev.msr.app.StartTest; } >"$JD/out.txt" 2>&1; tstart=$?
+set -e
+if [ "$tstart" -eq 0 ] && [ "$(tail -n 1 "$JD/out.txt")" = "PASS start" ]; then
+  echo "ok:   the run a start asks for: synthetic whether a game is imported or not, imported game, import screen, developer image, synthetic with image or romfs refused by name (StartTest)"
+else
+  echo "FAIL: StartTest (exit $tstart):"; sed 's/^/      /' "$JD/out.txt"; fail=1
+fi
+
 # Volume keys on the host JVM (tests/app/VolumeTest.java over app/src/dev/msr/app/Volume.java).
 JD=$FIX/app/java-volume; rm -rf "$JD"; mkdir -p "$JD"
 set +e
