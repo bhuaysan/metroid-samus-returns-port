@@ -12,8 +12,8 @@
 #   SUM      the SHA-256 of the appended tar (checked on the device before anything is unpacked)
 #   SKIP     the head's length in bytes (the tar starts after it)
 #   sh tools/linux/package.sh [--bin DIR] [--guest FILE] [OUT]
-#     --bin DIR     msr-linux and msr-import already built (default: build/linux-arm64,
-#                   where the arm64 programs are built for the device)
+#     --bin DIR     msr-linux and msr-import already built (default: sh tools/linux/build.sh
+#                   fills build/linux-arm64)
 #     --guest FILE  the guest (default build/guest/guest)
 #     OUT           the folder to make (default build/linux-release; made anew)
 set -eu

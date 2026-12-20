@@ -1,0 +1,2 @@
+FROM docker.io/library/debian:12
+RUN apt-get update && apt-get install -y --no-install-recommends g++ make libegl-dev libgles-dev libdrm-dev libgbm-dev libasound2-dev pkg-config && rm -rf /var/lib/apt/lists/*
