@@ -34,7 +34,7 @@ while IFS= read -r p || [ -n "$p" ]; do
   [ -n "$p" ] || continue
   case "$p" in
     tests/run.sh|tests/lib.sh|tools/preflight.sh|tools/install-hooks.sh|tools/test-areas.sh|\
-    tools/guard-repo.sh|CMakeLists.txt)
+    tools/guard-repo.sh|tools/jobs.sh|CMakeLists.txt)
       everything=1 ;;
     tests/romtool/*|romtool/*) add romtool ;;
     # Runtime areas, ready for their import tickets (only areas actually in ALL are selected).

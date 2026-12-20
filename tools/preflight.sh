@@ -17,6 +17,18 @@
 #
 # Exit: 0 green · 1 a gate failed · 2 a wrong argument or a missing prerequisite.
 set -u
+# The gate runs beside other work (the loop's sessions, a desktop). It starts itself again under
+# nice, so every program it runs yields to interactive work. MSR_NICE=<n> sets the increment
+# (default 10); 0 keeps the priority. MSR_NICED marks the second start, and a preflight inside one
+# (tests/tools) is not lowered twice.
+MSR_NICE=${MSR_NICE:-10}
+case "$MSR_NICE" in
+  '' | *[!0-9]*) echo "preflight: MSR_NICE must be a number from 0 to 19, not '$MSR_NICE'"; exit 2 ;;
+esac
+[ "$MSR_NICE" -le 19 ] || { echo "preflight: MSR_NICE must be a number from 0 to 19, not '$MSR_NICE'"; exit 2; }
+if [ "$MSR_NICE" -gt 0 ] && [ -z "${MSR_NICED:-}" ] && command -v nice >/dev/null 2>&1; then
+  MSR_NICED=$MSR_NICE exec nice -n "$MSR_NICE" sh "$0" "$@"
+fi
 cd "$(dirname "$0")/.."
 
 MODE=full
@@ -90,8 +102,11 @@ if [ ! -f "$BUILD/CMakeCache.txt" ]; then
   cmake -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo >"$log" 2>&1 ||
     { say "FAIL: cmake configure"; sed 's/^/      /' "$log"; exit 1; }
 fi
-if cmake --build "$BUILD" --parallel >"$log" 2>&1; then
-  say "ok:   build ($BUILD)"
+# The compile jobs at once: tools/jobs.sh (half the cores, capped by the free memory; MSR_JOBS
+# sets it). A bare --parallel is cores + 2 with Ninja.
+jobs=$(sh tools/jobs.sh) || exit 2
+if cmake --build "$BUILD" --parallel "$jobs" >"$log" 2>&1; then
+  say "ok:   build ($BUILD, $jobs jobs)"
 else
   say "FAIL: build"
   sed 's/^/      /' "$log"
@@ -114,7 +129,7 @@ else
 fi
 gate "repository guard" "GUARD: ok" sh tools/guard-repo.sh
 
-say "time  $MODE stage: $(( $(date +%s) - t_stage )) s (${times#, })"
+say "time  $MODE stage: $(( $(date +%s) - t_stage )) s (${times#, }; $jobs jobs, nice ${MSR_NICED:-0})"
 if [ "$fail" -ne 0 ]; then
   say "PREFLIGHT: FAIL"
   exit 1
