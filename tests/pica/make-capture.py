@@ -74,6 +74,12 @@ linear heap after applying every MEMORY record in order, then the last line.
              plain) from tiled buffers we filled, with framebuffer info for both screens; also
              writes DIR/want-top.png and DIR/want-bottom.png, the screens at the end of frame 1,
              for `pica-replay replay DIR 1 DIR/top.png DIR/bottom.png`
+  crop-height
+             the same as end, and frame 1 sends a 240x400 to 240x320 tiled RGBA8 to linear RGB8
+             DisplayTransfer with crop (flags 0x1004) into the bottom screen's framebuffer: the
+             output is the input's first 320 lines; also writes DIR/want-bottom.png, the bottom
+             screen at the end of frame 1, for `pica-replay replay DIR 1 DIR/top.png
+             DIR/bottom.png`
   fbinfo     the same as screens, with a top-screen format that is not implemented
   fbload     the same as screens, but every FBINFO has both flags clear (no screen is loaded
              there) and GSP's load at the VBlank pair, an FBLOAD with both flags set, comes
@@ -221,6 +227,20 @@ def screens_frame(kind):
             (FBINFO, shown),
             gx(0x01000103, BOTTOM_IN, BOTTOM_OUT, 320 << 16 | 240, 320 << 16 | 240, 0x1000),
             (FBINFO, shown)] + load + [(FBINFO, shown)]
+
+
+def crop_height_frame():
+    """Frame 1 of 'crop-height': a 240x400 tiled RGBA8 buffer transferred plain to the top
+    screen's 240x400 RGB8 framebuffer and with crop bit 2 to the bottom screen's 240x320
+    framebuffer (flags 0x1004), whose height is below the input's."""
+    src = tiled(240, 400, lambda x, y: (x & 0xFF, y & 0xFF, (x ^ y) & 0xFF))
+    info = words(0x100, 0, TOP_OUT, TOP_OUT, 0x2D0, 0x121, 0, 0, *[0] * 8,
+                 0x100, 0, BOTTOM_OUT, 0, 0x2D0, 0x101, 0, 0, *[0] * 8)
+    return [ranged(MEMORY, TOP_IN, src),
+            gx(0x01000103, TOP_IN, TOP_OUT, 400 << 16 | 240, 400 << 16 | 240, 0x1000),
+            (FBINFO, info),
+            gx(0x01000103, TOP_IN, BOTTOM_OUT, 400 << 16 | 240, 320 << 16 | 240, 0x1004),
+            (FBINFO, info)]
 
 
 def screens_ab_frame(kind):
@@ -961,6 +981,8 @@ def frames(kind):
                  0x02000020), (FBINFO, fb), (FBINFO, fb)]
     if kind in ('screens', 'fbinfo', 'fbload'):
         f1 = screens_frame(kind)
+    if kind == 'crop-height':
+        f1 = crop_height_frame()
     if kind in ('screens-ab', 'fbinfo-dma3-linear', 'fbinfo-ab-bottom'):
         f1 = screens_ab_frame(kind)
     if kind in ('texcopy', 'texcopy-flags', 'texcopy-fbinfo', 'texcopy-fbinfo'):
@@ -1114,7 +1136,7 @@ def transfer(mem, w):
         o = src[1] + 4 * tiled_index(x, y, in_w)
         return src[0][o + 1:o + 4]
 
-    for y in range(in_h):
+    for y in range(out_h):
         for x in range(ow):
             a = bgr(2 * x if half else x, y)
             b = bgr(2 * x + 1, y) if half else a
@@ -1249,7 +1271,7 @@ def expected(fr, kind, directory):
                 break
         if last.startswith('pica: STOP'):
             break
-        if (kind, k) in (('screens', 1), ('fbload', 1), ('screens-ab', 1), ('triangle', 3), ('cull', 3), ('textured', 3), ('textured-texcopy', 3), ('fragment', 3), ('fog', 3), ('orient', 3)):
+        if (kind, k) in (('screens', 1), ('crop-height', 1), ('fbload', 1), ('screens-ab', 1), ('triangle', 3), ('cull', 3), ('textured', 3), ('textured-texcopy', 3), ('fragment', 3), ('fog', 3), ('orient', 3)):
             if kind == 'screens-ab':
                 screen_mem = vram
                 at_list = (('top', TOP_AB_LEFT, 400), ('bottom', BOTTOM_AB, 320))
@@ -1274,7 +1296,7 @@ def expected(fr, kind, directory):
 
 def main(argv):
     kinds = ('end', 'draw', 'triangle', 'cull', 'textured', 'fragment', 'mask', 'equation', 'repeats', 'fog', 'orient', 'transfer', 'rgba4', 'rgba8x2', 'screens',
-             'fbinfo', 'fbload', 'screens-ab', 'fbinfo-dma3-linear', 'fbinfo-ab-bottom',
+             'crop-height', 'fbinfo', 'fbload', 'screens-ab', 'fbinfo-dma3-linear', 'fbinfo-ab-bottom',
              'texcopy', 'texcopy-flags', 'texcopy-fbinfo', 'texcopy-overlap', 'texcopy-alpha',
              'texcopy-into-drawn', 'textured-texcopy', 'outside', 'after-invalidate', 'after-read', 'bad-header',
              'bad-offset', 'bad-type', 'cut', 'bad-list', 'missing', 'memfill', 'memfill-missing')

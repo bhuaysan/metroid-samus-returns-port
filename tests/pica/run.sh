@@ -264,6 +264,25 @@ else
   echo "FAIL: pica-replay screens (exit $rc, compares $ct $cb):"
   cat "$FIX/rec-screens.got" "$FIX/rec-top.txt" "$FIX/rec-bottom.txt" | sed 's/^/      /'; fail=1
 fi
+# A DisplayTransfer with an output height below its input (240x400 to 240x320, flags 0x1004)
+# into the bottom screen's framebuffer: the bottom screen at the end of frame 1 equals, at
+# tolerance 0, the first 320 lines make-capture.py copied on its own.
+{ ( fail=0  # job crop-height
+rm -rf "$FIX/rec-crop-height"
+genfix "$FIX/rec-crop-height" python3 tests/pica/make-capture.py "$FIX/rec-crop-height" crop-height >"$FIX/rec-crop-height.want"
+set +e
+"$PR" replay "$FIX/rec-crop-height" 1 "$FIX/rec-crop-height/top.png" "$FIX/rec-crop-height/bottom.png" \
+  >"$FIX/rec-crop-height.got" 2>&1; rc=$?
+"$PR" compare "$FIX/rec-crop-height/bottom.png" "$FIX/rec-crop-height/want-bottom.png" 0 >"$FIX/rec-crop-height-bottom.txt" 2>&1; cb=$?
+set -e
+if [ "$rc" -eq 0 ] && cmp -s "$FIX/rec-crop-height.want" "$FIX/rec-crop-height.got" && [ "$cb" -eq 0 ] &&
+   [ "$(tail -n 1 "$FIX/rec-crop-height.got")" = "pica: END after 4 frames" ]; then
+  echo "ok:   pica-replay crops a DisplayTransfer's output height to the bottom screen exactly"
+else
+  echo "FAIL: pica-replay crop-height (exit $rc, compare $cb):"
+  cat "$FIX/rec-crop-height.got" "$FIX/rec-crop-height-bottom.txt" | sed 's/^/      /'; fail=1
+fi
+exit "$fail" ) >"$J/crop-height.out" 2>&1 && echo 0 >"$J/crop-height.rc.tmp" || echo $? >"$J/crop-height.rc.tmp"; mv "$J/crop-height.rc.tmp" "$J/crop-height.rc"; } &
 # GSP's load at a VBlank pair (FBLOAD): the same transfers with both flags clear in every FBINFO
 # and the screens loaded by the FBLOAD before the frame's end: the same images as 'screens'.
 rm -rf "$FIX/rec-fbload"
@@ -965,6 +984,7 @@ pj_join texcopy-alpha
 pj_join savestate
 pj_join glfail
 pj_join screens
+pj_join crop-height
 pj_join triangle
 pj_join cull
 pj_join textured
