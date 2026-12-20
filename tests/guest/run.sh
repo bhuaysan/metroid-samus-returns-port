@@ -485,6 +485,21 @@ PY
           ls -l "$FIX/guest-save-$tname/savedata" 2>&1 || true; fail=1
         fi
       fi
+      if [ "$tname" = t_fs_save_write_new ]; then
+        if python3 - "$FIX/guest-save-$tname/savedata/new.bin" <<'PY'
+import os, sys
+p = sys.argv[1]
+if not os.path.isfile(p):
+    sys.exit(1)
+sys.exit(0 if open(p, "rb").read() == bytes((1, 2, 3, 0x44)) else 1)
+PY
+        then
+          echo "ok:   guest test fs_save_write_new leaves savedata/new.bin with the 4 written bytes"
+        else
+          echo "FAIL: t_fs_save_write_new left no matching savedata/new.bin"
+          ls -l "$FIX/guest-save-$tname/savedata" 2>&1 || true; fail=1
+        fi
+      fi
       if [ "$tname" = t_fs_save_delete ]; then
         savedata=$FIX/guest-save-$tname/savedata
         if [ -f "$savedata/kept.bin" ] && [ ! -e "$savedata/gone.bin" ]; then
