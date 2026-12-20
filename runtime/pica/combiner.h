@@ -109,7 +109,8 @@ uint32_t combiner_config(const Gpu& gpu, Combiner* c);
 // before main(); the texture units' GLSL supplies it); nullptr when `c` reads no texture.
 // `alpha_func` is the alpha test's function (Fragment::alpha_func): with any but Always (1) the
 // result's alpha is compared with `uniform float pica_alpha_ref` and a fragment that fails is
-// discarded. With `c.fog` the result goes through fog_glsl()'s pica_fog().
+// discarded. With `c.fog` the result goes through fog_glsl()'s pica_fog(): at the clamped
+// W-buffer depth with `w_buffer`, else at gl_FragCoord.z.
 // The colour is output 0, and output 1 is `out vec4 pica_tag`, every channel `uniform float
 // pica_tag_value` (the caller's per-pixel record of an alpha left unknown).
 // `count` other than kCountNone makes a program that only counts fragments; after the alpha test
@@ -121,7 +122,8 @@ uint32_t combiner_config(const Gpu& gpu, Combiner* c);
 // With `w_buffer` the program writes `gl_FragDepth` from the position outputs that carry z and w
 // (`pica_o`, the varyings vsh_glsl() writes) as scale * z + offset * w, the W-buffer depth
 // (GPUREG_DEPTHMAP_MODE 0, 3dbrew GPU/Internal Registers), with `uniform vec2 pica_depth` the
-// depth scale and offset; without it the shader text is as it was for the Z-buffer path.
+// depth scale and offset; the same clamped depth is passed to pica_fog() when c.fog is set.
+// Without it the shader text is as it was for the Z-buffer path.
 // Returns kNumRegs, or SH_OUTMAP_O0 (0x050) when a stage reads the primary colour and `v` does
 // not map all four of its components, or when c.lit_light holds a light and not
 // combiner_lit_mapped().
