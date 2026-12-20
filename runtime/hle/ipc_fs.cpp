@@ -16,7 +16,8 @@
 // (https://www.3dbrew.org/wiki/FSDir:Close), "FSFile:Read"
 // (https://www.3dbrew.org/wiki/FSFile:Read), "FSFile:Write"
 // (https://www.3dbrew.org/wiki/FSFile:Write), "FSFile:SetSize"
-// (https://www.3dbrew.org/wiki/FSFile:SetSize), "FSFile:Close"
+// (https://www.3dbrew.org/wiki/FSFile:SetSize), "FSFile:SetPriority"
+// (https://www.3dbrew.org/wiki/FSFile:SetPriority), "FSFile:Close"
 // (https://www.3dbrew.org/wiki/FSFile:Close), "Filesystem services"
 // (https://www.3dbrew.org/wiki/Filesystem_services) and "RomFS"
 // (https://www.3dbrew.org/wiki/RomFS). These pages are listed in
@@ -67,6 +68,29 @@ uint64_t g_archives[kSaveArchives];
 uint64_t g_archive_next = 1;
 bool g_archive_changed = false;
 constexpr size_t kHostPathSize = 4096 + 16 + 256;
+
+// A save file session's name (KObject::p) and the priority FSFile:SetPriority set on it.
+struct SaveFile {
+  uint32_t priority;
+  char name[0x100];
+};
+
+SaveFile* save_file_new(const char* name) {
+  SaveFile* file = static_cast<SaveFile*>(malloc(sizeof *file));
+  if (file == nullptr) return nullptr;
+  file->priority = 0;
+  const int n = snprintf(file->name, sizeof file->name, "%s", name);
+  if (n < 0 || size_t(n) >= sizeof file->name) {
+    free(file);
+    return nullptr;
+  }
+  return file;
+}
+
+const char* save_file_name(const KObject* o) {
+  const SaveFile* file = static_cast<const SaveFile*>(o->p);
+  return file != nullptr ? file->name : "";
+}
 
 bool parse_u64(const char* text, uint64_t* out) {
   if (*text == 0) return false;
@@ -702,7 +726,7 @@ void fs_request(uint32_t* cmd) {
       file->a = kServiceFsFile;
       file->b = flags << 1;
       file->c = uint32_t(fd) + 1;
-      file->p = strdup(name);
+      file->p = save_file_new(name);
       if (file->p == nullptr) {
         close(fd);
         hle_stop("OpenFile: out of memory");
@@ -726,8 +750,7 @@ void fs_request(uint32_t* cmd) {
       }
       for (const KObject* o = objects_first(); o != nullptr; o = o->live_next)
         if (o->kind == ObjKind::session && o->a == kServiceFsFile && o->c != 0 &&
-            (o->b & 1) == 0 && o->p != nullptr &&
-            strcmp(static_cast<const char*>(o->p), name) == 0)
+            (o->b & 1) == 0 && o->p != nullptr && strcmp(save_file_name(o), name) == 0)
           hle_stop("DeleteFile %s: still open as a file", name);
       char path[kHostPathSize];
       save_host_path(path, sizeof path, name);
@@ -840,7 +863,7 @@ void fs_dir_request(KObject* dir, uint32_t* cmd) {
 // A file session opened by OpenFileDirectly (RomFS) or OpenFile (SaveData). KObject::b: bit 0 is
 // set once the game has sent Close (the handle itself goes with CloseHandle), bits 1-3 are the
 // open flags. KObject::c: 0 for a RomFS file, else the host descriptor plus 1. KObject::p: for a
-// save file, its strdup'd "/name".
+// save file, its priority and "/name" (SaveFile).
 void fs_file_request(KObject* file, uint32_t* cmd) {
   if ((file->b & 1) != 0) hle_stop("file command 0x%08x after Close", unsigned(cmd[0]));
   const uint32_t flags = file->b >> 1;
@@ -911,22 +934,29 @@ void fs_file_request(KObject* file, uint32_t* cmd) {
     }
     case 0x08030102: {  // Write (3dbrew "FSFile:Write")
       // Words 1-2 offset, 3 size, 4 write option, 5 "(Size << 4) | 0xA", 6 data pointer.
-      // WriteOption 0x101 sets Flush and Update Time Stamp (3dbrew "Filesystem services",
-      // WriteOption); the reference accepts only that word.
+      // WriteOption 0x101 sets Flush and Update Time Stamp, and 0x10001 sets Flush and the
+      // reserved byte 2 (3dbrew "Filesystem services", WriteOption); the game sends 0x10001
+      // (measured in the scratch run) as well as 0x101. The host write is made at once.
+      // ASSUMPTION: reserved byte 2 changes nothing; flips if a saved page or the game shows
+      // otherwise.
       const uint64_t offset = uint64_t(cmd[1]) | (uint64_t(cmd[2]) << 32);
       const uint32_t size = cmd[3];
       const int fd = int(file->c) - 1;
       if (size > 0x0FFFFFFF || cmd[5] != ((size << 4) | 0xA))
         hle_stop("FSFile Write descriptor 0x%08x for 0x%x bytes", unsigned(cmd[5]),
                  unsigned(size));
-      if (cmd[4] != 0x101u) hle_stop("FSFile Write option 0x%x", unsigned(cmd[4]));
+      if (cmd[4] != 0x101u && cmd[4] != 0x10001u)
+        hle_stop("FSFile Write option 0x%x", unsigned(cmd[4]));
       struct stat64 st;
       if (fstat64(fd, &st) != 0)
         hle_stop("FSFile Write: the save file cannot be read");
       const uint64_t total = uint64_t(st.st_size);
-      if (offset > total || size > total - offset)
+      if (offset > total)
         hle_stop("FSFile Write 0x%x bytes at 0x%llx beyond the save file (0x%llx bytes)",
                  unsigned(size), (unsigned long long)offset, (unsigned long long)total);
+      // ASSUMPTION: a SaveData file opened with Write grows on a write past its end; the game
+      // writes into a new file of size 0 without SetSize (3 files at the title menu); flips if
+      // a saved page or the game shows a fixed size.
       if (!guest_range_ok(cmd[6], size))
         hle_stop("FSFile Write from 0x%08x, 0x%x bytes: not guest memory", unsigned(cmd[6]),
                  unsigned(size));
@@ -942,6 +972,15 @@ void fs_file_request(KObject* file, uint32_t* cmd) {
       cmd[0] = ipc_header(0x803, 2, 0);
       cmd[1] = 0;
       cmd[2] = size;
+      return;
+    }
+    case 0x080A0040: {  // SetPriority (3dbrew "FSFile:SetPriority")
+      // Word 1 is Priority; the reply has the header and result only.
+      if (!save || file->p == nullptr) hle_stop("FSFile SetPriority on a RomFS file");
+      static_cast<SaveFile*>(file->p)->priority = cmd[1];
+      // ASSUMPTION: the priority changes no result; flips if a saved page says otherwise.
+      cmd[0] = ipc_header(0x80A, 1, 0);
+      cmd[1] = 0;  // result
       return;
     }
     case 0x08080000:  // Close (3dbrew "FSFile:Close"): header and result
@@ -961,11 +1000,11 @@ void fs_file_request(KObject* file, uint32_t* cmd) {
 }
 
 // --- savestates (state.h) ---------------------------------------------------------------------
-// Stored: the open archives and the next archive handle; each open save file's name (its session
-// is an OBJECT record: flags in b; its host descriptor is not stored). The save files themselves
-// are copied into the state (<dir>/savedata/, state.cpp), and a load copies them into its own
-// --save-dir, which must not hold any yet, and reopens every open save file by its name with its
-// flags. The RomFS image is the loading run's own --romfs.
+// Stored: the open archives and the next archive handle; each open save file's priority and name
+// (its session is an OBJECT record: flags in b; its host descriptor is not stored). The save
+// files themselves are copied into the state (<dir>/savedata/, state.cpp), and a load copies
+// them into its own --save-dir, which must not hold any yet, and reopens every open save file
+// by its name with its flags. The RomFS image is the loading run's own --romfs.
 namespace {
 char g_fs_why[512];
 bool state_name_ok(const char* name) {
@@ -999,7 +1038,8 @@ uint32_t fs_state_files(StateFsFile* out, uint32_t max) {
     StateFsFile& f = out[n++];
     f = StateFsFile{};
     f.object = o->index;
-    snprintf(f.name, sizeof f.name, "%s", o->p != nullptr ? static_cast<const char*>(o->p) : "");
+    f.priority = o->p != nullptr ? static_cast<const SaveFile*>(o->p)->priority : 0;
+    snprintf(f.name, sizeof f.name, "%s", save_file_name(o));
   }
   return n;
 }
@@ -1022,7 +1062,7 @@ const char* fs_state_check(const StateFs& s, const StateFsFile* files, uint32_t 
     const StateFsFile& f = files[k];
     const StateObject* o = f.object < n ? &objects[f.object] : nullptr;
     if (o == nullptr || o->kind != uint32_t(ObjKind::session) || o->a != kServiceFsFile || o->c == 0 ||
-        (o->b & 1) != 0 || f.pad != 0 || !state_name_ok(f.name))
+        (o->b & 1) != 0 || !state_name_ok(f.name))
       return "an FSFILE record is malformed";
     for (uint32_t j = 0; j < k; ++j)
       if (files[j].object == f.object) return "an FSFILE record is malformed";
@@ -1090,9 +1130,14 @@ const char* fs_state_load(const StateFs& s, const StateFsFile* files, uint32_t f
       snprintf(g_fs_why, sizeof g_fs_why, "cannot reopen the save file %s", path);
       return g_fs_why;
     }
+    SaveFile* info = save_file_new(files[k].name);
+    if (info == nullptr) {
+      close(fd);
+      return "out of memory";
+    }
+    info->priority = files[k].priority;
     o->c = uint32_t(fd) + 1;
-    o->p = strdup(files[k].name);
-    if (o->p == nullptr) return "out of memory";
+    o->p = info;
   }
   return nullptr;
 }

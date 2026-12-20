@@ -73,8 +73,8 @@ struct StateFs {   // ipc_fs.cpp: the archives' handles (0: none), the next hand
   uint64_t archives[16], archive_next;
   uint32_t priority, priority_set, archive_changed, pad;
 };
-struct StateFsFile {   // ipc_fs.cpp: an open save file's session (an object index) and its name
-  uint32_t object, pad;
+struct StateFsFile {   // ipc_fs.cpp: an open save file's session, priority and name
+  uint32_t object, priority;
   char name[256];      // "/" and the name, NUL-terminated
 };
 struct StateY2r {   // ipc_y2r.cpp: DriverInitialize answered, DriverFinalize not yet
