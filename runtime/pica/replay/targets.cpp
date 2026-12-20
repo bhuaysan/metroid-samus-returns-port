@@ -113,7 +113,7 @@ const char* const kPackFragment[2] = {
 
 // The DisplayTransfer in GL: one fragment per output pixel, pica::display_transfer()'s arithmetic
 // (transfer.cpp) on the colour buffer itself, flushed and not drawn into since. Output pixel x of
-// row y (the second axis; out_h == in_h) reads input pixel x, or 2x and
+// row y (the second axis; out_h may be below in_h) reads input pixel x, or 2x and
 // 2x + 1 with the 2x1 downscale, of memory row y, which is GL row in_h - 1 - y (copy() above).
 // Each channel is the byte b the RGBA8 texel holds (texelFetch gives b / 255, round() of it
 // times 255 gives b back), the mean of the two rounded down as transfer.cpp takes it, written as

@@ -31,18 +31,24 @@ bool transfer_sizes(const Transfer& t, uint32_t* in_bytes, uint32_t* out_bytes) 
   }
   const bool crop = (t.flags & 4) != 0, half = (t.flags >> 24 & 3) == 1;
   if ((t.flags & ~0x01000004u) != 0x1000 || (crop && half)) return false;
-  if (crop ? t.out_w > t.in_w || t.out_h != t.in_h : t.out_w != t.in_w || t.out_h != t.in_h)
+  if (t.out_w > t.in_w || t.out_h > t.in_h) return false;
+  if (half ? t.out_w != t.in_w || t.out_h != t.in_h
+           : !crop && t.out_w != t.in_w)
     return false;
   const uint32_t out_w = half ? t.out_w / 2 : t.out_w;
   if (t.in_w % 16 != 0 || t.in_w < 64 || out_w % 16 != 0 || out_w < 64) return false;
-  if (t.in_h % 8 != 0 || t.in_h < 16) return false;
+  if (t.in_h % 8 != 0 || t.in_h < 16 || t.out_h % 8 != 0 || t.out_h < 16) return false;
   *in_bytes = t.in_w * t.in_h * 4;
   *out_bytes = out_w * t.out_h * 3;
   return true;
 }
 
 // An input pixel is the bytes A, B, G, R (COLORBUFFER_FORMAT, "reverse byte order"); the output
-// keeps B, G, R. The 2x1 downscale is "a box filter": each output channel is the mean of the two
+// keeps B, G, R, output line y from input line y in tiled_index's order, so a smaller output
+// height keeps the input's first out_h lines ("Output dimensions must not be bigger than input
+// ones", 3dbrew "GPU/External Registers", "Tiled to linear").
+// ASSUMPTION: a smaller output height keeps the input's first lines (y = 0 .. out_h - 1 in tiled_index's order); flips if the bottom screen's picture, set this way, differs from Azahar's.
+// The 2x1 downscale is "a box filter": each output channel is the mean of the two
 // input pixels next to each other along the first axis. The 2x2 downscale is the box filter of
 // the four input pixels (2x, 2y)..(2x + 1, 2y + 1): each of the output pixel's four bytes is the
 // mean of that byte in the four, at tiled_index(x, y, in_w / 2) (3dbrew "GPU/External Registers",
