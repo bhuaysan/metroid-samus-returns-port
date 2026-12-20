@@ -3,7 +3,7 @@
 # counter.h, ontime.h, record.h, private_dir.h (with end_log.h), menu.h (with png_store.h),
 # shader_prep.h, shader_link.h (with preload_keys.h), motion_core.h, app.cpp (app_core.h,
 # ledger.h, queue_phase.h, input_core.cpp, app_android.cpp, input.cpp, motion.cpp), the Android
-# shell's Java parts, its source checks and scripts, and app/linux/text.h.
+# shell's Java parts, its source checks and scripts, app/linux/text.h and the APK build (app/build.sh).
 # Run by tests/run.sh, or alone: sh tests/app/run.sh.
 . "$(dirname "$0")/../lib.sh"
 
@@ -478,6 +478,73 @@ if [ "$tcs" -eq 0 ] && grep -qx 'SCREEN-CHECK CHECK: PASS' "$FIX/app/check-scree
   echo "ok:   screen-check.py --size scaling matches g_blit's sharp output and refuses wrong offsets/sizes (check-screen.sh)"
 else
   echo "FAIL: check-screen.sh (exit $tcs):"; sed 's/^/      /' "$FIX/app/check-screen.txt"; fail=1
+fi
+
+# The APK: app/build.sh builds the NDK native library, the guest, the synthetic extra, the Java
+# classes, dex, alignment and signing with the SDK's debug key into build/fixtures/app/apk. It
+# runs in both preflight stages: the build measured 22 s on the host (2026-12-20), not the
+# slowest case in this area, so the fast gate keeps it. A missing SDK or tool fails here by
+# name with its path: it never skips.
+AK=$FIX/app/apk
+AK_LOG=$FIX/app/apk-build.txt
+AK_LIST=$FIX/app/apk-list.txt
+AK_SDK=${ANDROID_SDK:-$HOME/Tools/android-sdk}
+AK_BT=$AK_SDK/build-tools/35.0.0
+AK_JAR=$AK_SDK/platforms/android-34/android.jar
+AK_NDK=$AK_SDK/ndk/27.2.12479018
+AK_BIN=$AK_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin
+AK_MISSING=""
+if [ ! -d "$AK_SDK" ]; then
+  AK_MISSING=$AK_SDK
+else
+  for f in "$AK_BT/aapt2" "$AK_BT/d8" "$AK_BT/zipalign" "$AK_BT/apksigner" \
+           "$AK_BIN/aarch64-linux-android34-clang++" "$AK_BIN/llvm-strip" \
+           "$AK_BIN/armv7a-linux-androideabi34-clang++" "$AK_BIN/clang"; do
+    [ -x "$f" ] || AK_MISSING="$AK_MISSING $f"
+  done
+  [ -f "$AK_JAR" ] || AK_MISSING="$AK_MISSING $AK_JAR"
+fi
+for t in javac keytool zip java python3 unzip find xargs nproc ls grep cp rm mkdir; do
+  command -v "$t" >/dev/null 2>&1 || AK_MISSING="$AK_MISSING $t"
+done
+if [ -n "$AK_MISSING" ]; then
+  echo "FAIL: the APK build is missing:$AK_MISSING"
+  fail=1
+else
+  rm -rf "$AK"
+  set +e
+  timeout -s KILL 300 env ANDROID_SDK="$AK_SDK" ANDROID_NDK="$AK_NDK" \
+    sh app/build.sh "$AK" >"$AK_LOG" 2>&1; akrc=$?
+  set -e
+  AK_ABS=$(cd "$AK" 2>/dev/null && pwd || true)
+  if [ "$akrc" -ne 0 ] || [ ! -f "$AK/msr.apk" ] || [ -z "$AK_ABS" ] ||
+     ! grep -qxF "APP BUILD: PASS $AK_ABS/msr.apk" "$AK_LOG"; then
+    echo "FAIL: the APK build (exit $akrc):"
+    sed 's/^/      /' "$AK_LOG" | tail -n 12
+    [ -z "$AK_ABS" ] || [ -f "$AK/msr.apk" ] || echo "      missing $AK/msr.apk"
+    fail=1
+  else
+    set +e
+    unzip -Z1 "$AK/msr.apk" >"$AK_LIST" 2>&1; akuc=$?
+    set -e
+    akl=""; bad=""
+    if [ "$akuc" -eq 0 ]; then
+      for e in AndroidManifest.xml classes.dex lib/arm64-v8a/libmsr.so \
+               lib/arm64-v8a/libguest.so lib/arm64-v8a/libf_boundary_draw.so; do
+        grep -qxF "$e" "$AK_LIST" || akl="$akl $e"
+      done
+      bad=$(grep -Ei '^assets/.*\.(cci|3ds|cxi)$|^assets/(.*/)?(romfs\.bin|code\.elf)$' "$AK_LIST" || true)
+    fi
+    if [ "$akuc" -eq 0 ] && [ -z "$akl" ] && [ -z "$bad" ]; then
+      echo "ok:   the APK built by app/build.sh: the PASS line names msr.apk; the APK holds AndroidManifest.xml, classes.dex, lib/arm64-v8a/libmsr.so, libguest.so and libf_boundary_draw.so, and no game image under assets/"
+    else
+      echo "FAIL: the APK list (unzip exit $akuc):"
+      [ "$akuc" -eq 0 ] || { echo "      unzip -Z1 failed:"; sed 's/^/      /' "$AK_LIST" | tail -n 5; }
+      [ -z "$akl" ] || echo "      missing from the APK:$akl"
+      [ -z "$bad" ] || { echo "      game image under assets/:"; printf '%s\n' "$bad" | sed 's/^/      /'; }
+      fail=1
+    fi
+  fi
 fi
 
 area_done app
