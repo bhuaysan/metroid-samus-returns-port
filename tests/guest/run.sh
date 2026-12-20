@@ -494,6 +494,16 @@ PY
           ls -la "$savedata" 2>&1 || true; fail=1
         fi
       fi
+      if [ "$tname" = t_fs_save_dir ]; then
+        savedata=$FIX/guest-save-$tname/savedata
+        if [ -d "$savedata/sav" ] && [ -f "$savedata/sav/data.bin" ] &&
+           [ "$(ls "$savedata" | tr '\n' ' ')" = "sav " ]; then
+          echo "ok:   guest test fs_save_dir leaves savedata/sav/data.bin and no file beside it"
+        else
+          echo "FAIL: t_fs_save_dir left no savedata/sav/data.bin"
+          ls -la "$savedata" "$savedata/sav" 2>&1 || true; fail=1
+        fi
+      fi
     done
     # The DSP's mixer. The tones in tests/guest/dsp_mix_tones.h are what tests/guest/dsp_mix.py
     # makes (our own encoder); each t_dsp_mix_* program runs again with --audio-out, its file

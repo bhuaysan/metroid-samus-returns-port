@@ -173,3 +173,4 @@
 - <https://registry.khronos.org/OpenGL-Refpages/es3.0/html/glDepthRangef.xhtml> — 2026-12-20 — sha256 0582cacc4a7a4eff1edf80916230e19e850f139a467cb72bf0d26d116ae7e8fe
 - <https://registry.khronos.org/OpenGL/extensions/OES/OES_texture_border_clamp.txt> — 2026-12-20 — sha256 51fdee3c8cfe815086dc50f5bca8810043b0254c95c4218127910622cb329be6
 - <https://registry.khronos.org/OpenGL/extensions/EXT/EXT_texture_border_clamp.txt> — 2026-12-20 — sha256 ddfb409c6125c9a7064881633c203b759d9aa3ca4cf28075de33edca9ddbff9e
+- <https://www.3dbrew.org/wiki/FS:CreateDirectory> — 2026-12-20 — sha256 f335d37949c0463c2f6898e9e812af657594ab3c483ec4d272098b13474c4dec

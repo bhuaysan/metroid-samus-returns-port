@@ -1,6 +1,7 @@
 // Helpers for tests of the SaveData archive of fs:USER. Request and reply layouts:
 // 3dbrew "FS:OpenArchive" (https://www.3dbrew.org/wiki/FS:OpenArchive), "FS:CloseArchive"
-// (https://www.3dbrew.org/wiki/FS:CloseArchive), "FS:OpenFile"
+// (https://www.3dbrew.org/wiki/FS:CloseArchive), "FS:CreateDirectory"
+// (https://www.3dbrew.org/wiki/FS:CreateDirectory), "FS:OpenFile"
 // (https://www.3dbrew.org/wiki/FS:OpenFile), "FS:DeleteFile"
 // (https://www.3dbrew.org/wiki/FS:DeleteFile), "FS:ControlArchive"
 // (https://www.3dbrew.org/wiki/FS:ControlArchive), "FSFile:Read"
@@ -67,6 +68,16 @@ static inline void sv_open_dir(uint32_t fs, uint32_t archive, uint32_t type,
   uint32_t* cmd = t_cmd();
   cmd[0] = 0x080B0102u; cmd[1] = archive; cmd[2] = 0; cmd[3] = type; cmd[4] = bytes;
   cmd[5] = (bytes << 14) | 2; cmd[6] = (uint32_t)path;
+  sv_send(fs);
+}
+
+// CreateDirectory in archive `handle`, of a path type and `bytes` bytes at `path`, with
+// attributes and the page's `(PathSize << 14) | 2` descriptor.
+static inline void sv_create_dir(uint32_t fs, uint32_t handle, uint32_t attrs, uint32_t type,
+                                 const void* path, uint32_t bytes) {
+  uint32_t* cmd = t_cmd();
+  cmd[0] = 0x08090182u; cmd[1] = 0; cmd[2] = handle; cmd[3] = 0; cmd[4] = type; cmd[5] = bytes;
+  cmd[6] = attrs; cmd[7] = (bytes << 14) | 2; cmd[8] = (uint32_t)path;
   sv_send(fs);
 }
 
