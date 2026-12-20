@@ -171,3 +171,5 @@
 - <https://www.3dbrew.org/wiki/GSP_Services> — 2026-12-20 — sha256 205ea2fafba96d4fa6ba556320f9cfebe7a9f52c787ce2ce3e8b87dbc2560a6e
 - <https://registry.khronos.org/OpenGL-Refpages/es3.0/html/gl_FragDepth.xhtml> — 2026-12-20 — sha256 4b4c74850ad3bb55db5be5a74105acd628e98bc068436d7d4ae54f56b79f4aee
 - <https://registry.khronos.org/OpenGL-Refpages/es3.0/html/glDepthRangef.xhtml> — 2026-12-20 — sha256 0582cacc4a7a4eff1edf80916230e19e850f139a467cb72bf0d26d116ae7e8fe
+- <https://registry.khronos.org/OpenGL/extensions/OES/OES_texture_border_clamp.txt> — 2026-12-20 — sha256 51fdee3c8cfe815086dc50f5bca8810043b0254c95c4218127910622cb329be6
+- <https://registry.khronos.org/OpenGL/extensions/EXT/EXT_texture_border_clamp.txt> — 2026-12-20 — sha256 ddfb409c6125c9a7064881633c203b759d9aa3ca4cf28075de33edca9ddbff9e

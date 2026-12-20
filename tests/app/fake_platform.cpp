@@ -1029,6 +1029,7 @@ EGLContext create_context(EGLDisplay display, EGLConfig config, EGLContext share
   return eglCreateContext(display, config, share, a32);
 }
 int minor() { return g_gles_lacking.load() ? 1 : 2; }
+bool border_clamp() { return !g_gles_lacking.load(); }
 bool prepare(const char** why) {
   *why = g_gles_lacking.load() ? "an OpenGL ES 3.1 context without an extension the renderer needs"
                                : nullptr;

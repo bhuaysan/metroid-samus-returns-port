@@ -371,9 +371,9 @@ class Pipeline final : public pica::Renderer {
   // docs/reference/SOURCES.md), and the cache's programs are linked once: a value equal to the
   // last one sent need not be sent again.
   enum Uniform : int {
-    kUC, kUB, kUDepth, kUConst, kUSampler0, kUSampler1, kUSampler2, kUBias, kUFogColour,
-    kUFogLut, kUAlphaRef, kUTagValue, kUTagMap, kUBuffer, kULit, kULight,
-    kUSpec, kULutD0, kUniforms
+    kUC, kUB, kUDepth, kUConst, kUSampler0, kUSampler1, kUSampler2, kUBias, kUBorder,
+    kUBorderAxes, kUFogColour, kUFogLut, kUAlphaRef, kUTagValue, kUTagMap, kUBuffer, kULit,
+    kULight, kUSpec, kULutD0, kUniforms
   };
   // Without kLeverSeparable a record is a linked program's, of both stages' uniforms: each pair has
   // its own (its own GL program name), and a variant gets the held program's values (make_variant).

@@ -60,6 +60,7 @@ constexpr UniformInfo kUniformInfo[] = {
     {"pica_depth", kVec2, 1},                {"pica_const", kVec4, 6},
     {"pica_sampler0", kInt, 1},              {"pica_sampler1", kInt, 1},
     {"pica_sampler2", kInt, 1},              {"pica_bias", kFloats, 3},
+    {"pica_border", kVec4, 3},               {"pica_border_axes", kInt, 1},
     {"pica_fog_colour", kVec4, 1},           {"pica_fog_lut", kVec4, pica::kFogEntries / 2},
     {"pica_alpha_ref", kFloat, 1},           {"pica_tag_value", kFloat, 1},
     {"pica_tag_map", kInt, 1},               {"pica_buffer", kVec4, 1},
@@ -571,11 +572,17 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   pica::TexUnit t[3];
   const uint8_t* texels[3] = {};
   float bias[3] = {0, 0, 0};
+  float border[3][4] = {};
+  int32_t border_axes = 0;
+  const bool border_clamp = glcompat::border_clamp();
   for (uint32_t n = 0; n < 3; ++n) {
     if (!(units >> n & 1)) continue;
     uint8_t uv[2];
     *stop = pica::texunit_config(gpu, n, &t[n]);
     if (*stop != pica::kNumRegs) return false;
+    memcpy(border[n], t[n].border_colour, sizeof border[n]);
+    if (!border_clamp && t[n].wrap_s == pica::kWrapBorder) border_axes |= 1 << (2 * n);
+    if (!border_clamp && t[n].wrap_t == pica::kWrapBorder) border_axes |= 2 << (2 * n);
     *stop = 0x050;
     if (!pica::texunit_coords(v, n, uv)) return false;
     texels[n] = at(t[n].addr, t[n].bytes);
@@ -680,6 +687,8 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
       if (units >> n & 1) set(s, Uniform(kUSampler0 + n), &unit);
     }
     set(s, kUBias, bias);
+    set(s, kUBorder, border);
+    set(s, kUBorderAxes, &border_axes);
     if (fog.on) {
       const float colour[4] = {fog.colour[0], fog.colour[1], fog.colour[2], fog.flip ? 1.0f : 0.0f};
       set(s, kUFogColour, colour);
