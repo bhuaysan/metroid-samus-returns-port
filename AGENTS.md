@@ -28,6 +28,32 @@ are English.
    default.
 4. **One ticket, one branch, one pull request.** Never commit on `main`.
 
+## Azahar and Ghidra in a session with the maintainer
+
+Both are allowed by rule 1, and a session may start and stop them itself. The
+loop's sandbox has neither; a loop ticket that needs them is `needs-human`.
+
+- Azahar, unchanged, from the repository root:
+  `flatpak run --user --socket=x11 --env=QT_QPA_PLATFORM=xcb --filesystem="$PWD/romfiles:ro" org.azahar_emu.Azahar -g 24689 "$PWD/romfiles/<dump>.cci"`.
+  Stop only an instance you started: `flatpak kill org.azahar_emu.Azahar`.
+  It is set to Old 3DS mode, as the port answers (APT GetTargetPlatform in
+  `runtime/hle/ipc_apt.cpp`).
+- Its GDB stub (port 24689) is the only way in: guest registers and memory at
+  breakpoints, through `gdb -batch -nx -x <script>` with a Python script.
+  Not its source, its log or its debug windows.
+  - Only ARM breakpoints fire; Thumb ones never do.
+  - gdb's `stop()` must not add breakpoints; set them all before `continue`.
+  - Every stop costs time, so do not break on VBlank paths; read a counter
+    the game keeps instead.
+  - A breakpoint changes the game's timing: compare orders of events, not
+    VBlank counts.
+- Our own guest takes the same scripts: `QEMU_GDB=<port>` in the environment
+  of `tools/run-guest.sh` makes qemu wait for gdb on that port.
+- Ghidra runs through the REA MCP server on `build/import/code.elf`.
+- What Azahar or Ghidra show is game data: traces stay under
+  `build/oracle/`, and code, docs, tickets and commits name only addresses,
+  offsets, ids and counts, never decompiled code or game values.
+
 ## The unattended loop
 
 - One ticket per session. The ticket is the request to commit.
