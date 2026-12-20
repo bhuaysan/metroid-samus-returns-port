@@ -233,8 +233,9 @@ float lit_scale(uint32_t shape) {
 
 // 3dbrew, GPUREG_LIGHTING_AMBIENT: "the initial value of the fragment primary color before the
 // partial colors that correspond to each enabled light are added". A light's partial colour is
-// its ambient colour plus its diffuse term (lighting_colours()); its other terms each carry a
-// factor lighting_check() has made 1 (shadow, spot light, distance attenuation off). The sum
+// its ambient colour plus its diffuse term (lighting_colours()); a light whose four colours are
+// all 0 adds nothing. Of a light that adds a term, the other terms each carry a factor
+// lighting_check() has made 1 (shadow, spot light, distance attenuation off). The sum
 // saturates per channel at 1.0 once, after every light; the ambients' sum is clamped here and
 // lighting_colours() clamps again after adding the diffuse terms, none negative: the result is
 // the clamp of the whole sum. Both colours' alpha is 1.0 with the fresnel selector 0. Each
@@ -381,11 +382,12 @@ float lighting_lut_at(const float lut[256], bool abs, float x) {
 // ("normalized wherever V^ is used"; a zero one left zero), H = V^ + L not normalized and H^ =
 // H / |H| (zero where H is): spec0 = D0 x specular0, times G = min(d / |H|^2, 1) (0 where
 // |H|^2 = 0) when geometric factor 0 is on; spec1 = specular1, D1 and the reflection tables
-// being off (1.0, lighting_check()), times G when geometric factor 1 is on; with clamp
-// highlights, both 0 where d = 0. D0 = scale x the table at its input (0 N . H^, 1 V^ . H^,
-// 2 N . V^, 3 L . N: LUTINPUT_SELECT "0h = N . H", "1h = V . H", "2h = N . V", "3h = L . N",
-// gbatek), or 1.0 unscaled where the table is not used. The secondary colour is the clamp of the
-// sum over the lights, "no ambient"; its alpha 1.0; flips if a 3DS frame shows otherwise.
+// being off (1.0) or scaling a zero specular1 (lighting_check()), times G when geometric factor
+// 1 is on; with clamp highlights, both 0 where d = 0. D0 = scale x the table at its input
+// (0 N . H^, 1 V^ . H^, 2 N . V^, 3 L . N: LUTINPUT_SELECT "0h = N . H", "1h = V . H",
+// "2h = N . V", "3h = L . N", gbatek), or 1.0 unscaled where the table is not used. The
+// secondary colour is the clamp of the sum over the lights, "no ambient"; its alpha 1.0; flips
+// if a 3DS frame shows otherwise.
 //
 // The normal with a normal map (bump mode 1): the texel's p = 2 c - 1 per channel (c the 8-bit
 // channel / 255) is the surface-local normal, its z replaced by sqrt(max(0, 1 - p.x^2 - p.y^2))

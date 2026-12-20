@@ -144,11 +144,14 @@ int main() {
                   "LIGHT1_CONFIG (0x159) is a positional light with a diffuse colour: not "
                   "implemented"));
   }
-  // A lookup table other than D0 enabled (D1).
+  // A lookup table other than D0 enabled (D1), while source 2 is read and an enabled light's
+  // specular1 is not 0 (what D1 would scale).
   plain();
   {
     pica::Gpu g;
     setup(g, p, true);
+    put(g, 0x0C0, 0x0EE30E32);
+    put(g, pica::light_reg(0) + 1, 0x01004010);
     put(g, 0x1C4, 0xFF7DFFFF);
     go(g);
     CHECK(stopped(g, "pica: STOP LIGHTING_CONFIG1 (0x1C4) frame 0",
