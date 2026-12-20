@@ -241,8 +241,6 @@ int main(int argc, char** argv) {
         return 5;
       case boundary::Publish::kGone:
         return 6;
-      case boundary::Publish::kTooBig:
-        return 3;
     }
   }
   if (quiet)

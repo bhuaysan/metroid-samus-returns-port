@@ -224,6 +224,9 @@ uint32_t capture_boundary_mark();
 void capture_gx(const uint32_t* entry);
 void capture_list(uint32_t addr, uint32_t size);        // ProcessCommandList's list, as it is now
 void capture_memory(uint32_t addr, uint32_t size);      // guest bytes the GPU sees from now on
+// The same for a flush outside a GX command: inside the linear heap only the 32-byte blocks the
+// recording does not hold yet.
+void capture_flush(uint32_t addr, uint32_t size);
 void capture_framebuffer_info();                        // GSP's framebuffer info, as it is now
 // A system call is about to write these guest bytes (FSFile Read's pread): with --capture or
 // --boundary the write tracking's read-only pages there become writable first.

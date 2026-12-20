@@ -3830,7 +3830,7 @@ void* run(void*) {
     if (r.session != nullptr) session_close(r.session); // its GL objects: the context is current
     const bool taken = r.load_next[0] != '\0' && r.ok && r.code == 7 && !g_quit;
     if (!taken && (!player || g_quit || !wait_for_load())) {
-      g_boundary = r.m; // stop unmaps it (also one create left half made)
+      g_boundary = std::move(r.m); // stop unmaps it (also one create left half made)
       break;
     }
     // The next run's boundary file is made at the same path: this one is unmapped first, once

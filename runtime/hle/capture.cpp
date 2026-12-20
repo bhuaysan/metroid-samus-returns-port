@@ -6,8 +6,8 @@
 // While the ring is full the guest waits for the app (back-pressure). The app asking to stop
 // ends the run with "guest: END the app asked to stop after <n> frames" (exit 5); the app found
 // gone at a wait's timeout (its lock released) ends it with "guest: END the app is gone after
-// <n> frames" (exit 6); a frame larger than a slot stops by name (exit 3). Every end of the
-// process is written to the control page (run_state, exit_code). Without --capture and
+// <n> frames" (exit 6); a frame larger than a slot goes in parts (boundary.h, "Parts"). Every
+// end of the process is written to the control page (run_state, exit_code). Without --capture and
 // --boundary every function here returns at once and nothing else in the process changes.
 //
 // What the GPU can read is VRAM and the linear heap. VRAM is written only by GSP's RequestDMA
@@ -336,7 +336,7 @@ void publish() {
     for (;;) {
       const uint32_t seen = boundary::load(c.app_signal);
       if (boundary::load(c.app_request) == boundary::kStop ||
-          g_frame - boundary::load(c.frame_done) < boundary::kFrameSlots ||
+          boundary::load(c.part_seq) - boundary::load(c.part_done) < boundary::kFrameSlots ||
           !boundary::wait(c.app_signal, seen, c.wait_ms))
         break;
     }
@@ -353,11 +353,6 @@ void publish() {
     case boundary::Publish::kGone:
       snprintf(line, sizeof line, "guest: END the app is gone after %u frames", g_frame);
       return boundary_end(6, line);
-    case boundary::Publish::kTooBig:
-      snprintf(line, sizeof line,
-               "guest: STOP boundary: frame %u is %u bytes, a slot holds %u", g_frame, g_used,
-               boundary::kFrameSlotBytes - boundary::kSlotHeaderBytes);
-      return boundary_end(3, line);
   }
 }
 
@@ -558,6 +553,24 @@ bool bridgeable(uint32_t from, uint32_t to, uint32_t at) {
   return true;
 }
 
+// One MEMORY record of the guest's bytes at [addr, addr + size); the part inside the linear heap
+// is copied into the shadow too: what a replay holds there from now on.
+void memory_record(uint32_t addr, uint32_t size) {
+  static const uint8_t zeros[3] = {};
+  const uint32_t pad = (4 - size % 4) % 4;
+  if (size > 0xFFFFFFF0u - pad) fail("a memory range is larger than 4 GiB");
+  record(kRecordMemory, 8 + size + pad);
+  put_u32(addr);
+  put_u32(size);
+  put(reinterpret_cast<const void*>(addr), size);
+  put(zeros, pad);
+  if (addr >= kLinear && addr < kLinearEnd) {   // what a replay now holds there
+    const uint32_t n = size < kLinearEnd - addr ? size : kLinearEnd - addr;
+    shadow_grow(addr + n);
+    memcpy(g_shadow + (addr - kLinear), reinterpret_cast<const void*>(addr), n);
+  }
+}
+
 // One MEMORY record per run of 32-byte blocks of the linear heap whose bytes differ from what the
 // recording holds, in address order; afterwards a replay's heap equals the guest's. Only the
 // dirty pages are compared (write tracking, above); every other page equals the shadow, so the
@@ -573,7 +586,7 @@ void record_changes() {
   for (; g_seen_end < end; g_seen_end += kPage) bit_set(g_dirty, (g_seen_end - kLinear) / kPage);
   uint32_t run = 0;   // the start of the open run, 0 while none is open
   const auto close = [&run](uint32_t at) {
-    if (run != 0) capture_memory(run, at - run);
+    if (run != 0) memory_record(run, at - run);
     run = 0;
   };
   const uint32_t pages = (end - kLinear) / kPage;
@@ -807,19 +820,46 @@ void capture_list(uint32_t addr, uint32_t size) {
 
 void capture_memory(uint32_t addr, uint32_t size) {
   if (!g_on) return;
-  static const uint8_t zeros[3] = {};
-  const uint32_t pad = (4 - size % 4) % 4;
-  if (size > 0xFFFFFFF0u - pad) fail("a memory range is larger than 4 GiB");
-  record(kRecordMemory, 8 + size + pad);
-  put_u32(addr);
-  put_u32(size);
-  put(reinterpret_cast<const void*>(addr), size);
-  put(zeros, pad);
-  if (addr >= kLinear && addr < kLinearEnd) {   // what a replay now holds there
-    const uint32_t n = size < kLinearEnd - addr ? size : kLinearEnd - addr;
-    shadow_grow(addr + n);
-    memcpy(g_shadow + (addr - kLinear), reinterpret_cast<const void*>(addr), n);
+  memory_record(addr, size);
+}
+
+// A flush outside a GX command (FlushDataCache, StoreDataCache): no replay expects its records,
+// so inside the linear heap only the 32-byte blocks (on record_changes' grid) whose bytes differ
+// from what the recording holds are recorded, one record per run of them. A replay then holds
+// the same bytes as with a record of the whole range, and a flush of bytes the recording holds
+// adds nothing. This title flushes its whole linear heap, 58,458,112 bytes, twice in frame 99
+// (measured on the host, milestone/5 at ba71a67, --frames 1800 --capture): recorded whole that
+// frame was 116,916,408 bytes, its changed blocks 16.8 MB (issue #185). The records a GX command
+// causes stay whole (capture_memory): pica-replay checks them against the command.
+void capture_flush(uint32_t addr, uint32_t size) {
+  if (!g_on) return;
+  if (addr < kLinear || addr >= kLinearEnd) return memory_record(addr, size);
+  const uint64_t t0 = stage_start();
+  const uint64_t copied = g_stage[kCopy];
+  const uint32_t n = size < kLinearEnd - addr ? size : kLinearEnd - addr;
+  shadow_grow(addr + n);
+  const uint32_t end = addr + n;
+  uint32_t run = 0;   // the start of the open run, 0 while none is open
+  for (uint32_t at = addr; at < end;) {
+    const uint8_t* now = reinterpret_cast<const uint8_t*>(at);
+    const uint8_t* had = g_shadow + (at - kLinear);
+    if ((at - kLinear) % ::kPage == 0 && end - at >= ::kPage && memcmp(now, had, ::kPage) == 0) {
+      if (run != 0) memory_record(run, at - run), run = 0;
+      at += ::kPage;
+      continue;
+    }
+    const uint32_t next = (at - kLinear + kBlock) / kBlock * kBlock + kLinear;   // the next block
+    const uint32_t to = next < end ? next : end;
+    if (memcmp(now, had, to - at) != 0) {
+      if (run == 0) run = at;
+    } else if (run != 0) {
+      memory_record(run, at - run), run = 0;
+    }
+    at = to;
   }
+  if (run != 0) memory_record(run, end - run);
+  if (g_measure != 0) g_stage[kCompare] += now_ns() - t0 - (g_stage[kCopy] - copied);
+  if (n < size) memory_record(end, size - n);   // past the heap's end: as outside it
 }
 
 void capture_framebuffer_info() {
