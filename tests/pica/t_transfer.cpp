@@ -1,7 +1,8 @@
-// DisplayTransfer (runtime/pica/transfer.h) on buffers we filled by hand: the three RGBA8 to RGB8
-// kinds (plain, crop, 2x1 downscale), tiled to tiled RGBA8 to RGBA8 with the 2x2 downscale, and
-// tiled to linear RGBA4 to RGBA4, each pixel checked against gbatek's own "Swizzled texture, 1
-// tile" table rather than pica::tiled_index, and every kind it refuses.
+// DisplayTransfer (runtime/pica/transfer.h) on buffers we filled by hand: the RGBA8 to RGB8
+// kinds (plain, crop, 2x1 downscale, and an output height below the input), tiled to tiled RGBA8
+// to RGBA8 with the 2x2 downscale, and tiled to linear RGBA4 to RGBA4, each pixel checked against
+// gbatek's own "Swizzled texture, 1 tile" table rather than pica::tiled_index, and every kind it
+// refuses.
 #include "pica_test.h"
 #include "transfer.h"
 
@@ -16,9 +17,11 @@ constexpr uint8_t kTile[64] = {
     0x24, 0x25, 0x2C, 0x2D, 0x26, 0x27, 0x2E, 0x2F, 0x34, 0x35, 0x3C, 0x3D, 0x36, 0x37, 0x3E, 0x3F};
 
 constexpr uint32_t kW = 128, kH = 16, kH2 = 32;
+constexpr uint32_t kBigW = 240, kBigH = 400, kBigOutH = 320;
 uint8_t in[kW * kH * 4], out[kW * kH * 3];
 uint8_t in4[kW * kH * 2], out4[kW * kH * 2];
 uint8_t in22[kW * kH2 * 4], out22[kW / 2 * (kH2 / 2) * 4 + 4];
+uint8_t in_big[kBigW * kBigH * 4], out_big[kBigW * kBigOutH * 3 + 4];
 
 // Input pixel (x, y): bytes A, B, G, R = 0x77, x * 4 + y, y * 3, x (all mod 256), at tile
 // (x / 8, y / 8) in rows of tiles, position i in it.
@@ -77,6 +80,37 @@ int main() {
       CHECK(o[0] == b / 2 && o[1] == uint8_t(y * 3) && o[2] == uint8_t(2 * x));
     }
   CHECK(out[64 * kH * 3] == 0);
+
+  // Output height below the input height (240x400 to 240x320): accepted with or without crop
+  // bit 2; the input bytes are all 240x400 RGBA8 pixels and the output the first 320 RGB8 lines.
+  // An output height above the input is refused, and so is a smaller output height with the 2x1
+  // downscale.
+  CHECK(sizes(kBigW, kBigH, kBigW, kBigOutH, 0x1004, &nin, &nout) &&
+        nin == kBigW * kBigH * 4 && nout == kBigW * kBigOutH * 3);
+  CHECK(sizes(kBigW, kBigH, kBigW, kBigOutH, 0x1000, &nin, &nout) &&
+        nin == kBigW * kBigH * 4 && nout == kBigW * kBigOutH * 3);
+  CHECK(!sizes(kBigW, kBigH, kBigW, kBigH + 8, 0x1004, &nin, &nout));
+  CHECK(!sizes(kBigW, kBigH, kBigW, kBigH + 8, 0x1000, &nin, &nout));
+  CHECK(!sizes(kBigW, kBigH, kBigW, kBigOutH, 0x01001000, &nin, &nout));
+  CHECK(!sizes(kBigW, kBigH, kBigW, kBigOutH, 0x01001004, &nin, &nout));
+  for (uint32_t y = 0; y < kBigH; ++y)
+    for (uint32_t x = 0; x < kBigW; ++x) {
+      uint32_t i = 0;
+      while (kTile[i] != (y % 8) * 8 + x % 8) ++i;
+      uint8_t* p = in_big + 4 * (((y / 8) * (kBigW / 8) + x / 8) * 64 + i);
+      p[0] = 0x77, p[1] = uint8_t(x * 4 + y), p[2] = uint8_t(y * 3), p[3] = uint8_t(x);
+    }
+  const uint32_t height_flags[2] = {0x1004, 0x1000};
+  for (uint32_t flags : height_flags) {
+    memset(out_big, 0xCC, sizeof out_big);
+    pica::display_transfer({kBigW, kBigH, kBigW, kBigOutH, flags}, in_big, out_big);
+    for (uint32_t y = 0; y < kBigOutH; ++y)
+      for (uint32_t x = 0; x < kBigW; ++x) {
+        const uint8_t* o = out_big + (y * kBigW + x) * 3;
+        CHECK(o[0] == uint8_t(x * 4 + y) && o[1] == uint8_t(y * 3) && o[2] == uint8_t(x));
+      }
+    for (uint32_t i = kBigW * kBigOutH * 3; i < sizeof out_big; ++i) CHECK(out_big[i] == 0xCC);
+  }
 
   // Tiled to linear RGBA4 to RGBA4 (flags 0x4400, input and output format 4): each pixel's two
   // bytes move unchanged from their 8x8 tile to the linear buffer (3dbrew GPU/External Registers,
