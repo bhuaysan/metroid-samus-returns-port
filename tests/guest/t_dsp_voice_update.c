@@ -54,5 +54,14 @@ void test_main(void) {
   dv_update(8, 100, 30, 1);
   dv_frame();
   CHECK(dv_status_is(8, 0, 0, 1, 0, 30));
+  // Frame 9: input 9 plays 200 samples, id 50, not looping.
+  dv_start(9, 200, 50, 0, DV_F32_1, 1);
+  dv_frame();
+  CHECK(dv_status_is(9, 1, 0, 1, 160, 50));
+  // Frame 10: lengthening the count to 400 with the same id keeps it playing at 320 instead of
+  // ending at its old 200 samples.
+  dv_update(9, 400, 50, 0);
+  dv_frame();
+  CHECK(dv_status_is(9, 1, 0, 1, 320, 50));
   PASS("dsp_voice_update");
 }

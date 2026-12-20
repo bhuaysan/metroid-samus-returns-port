@@ -132,7 +132,8 @@ struct DspInput {
   bool buffer_id_dirty = false;
   // The mixer's decoder: the samples of the playing buffer are decoded in order; cur is sample
   // `decoded` of it, prev the one before it (across a buffer's end the last of the previous
-  // buffer; 0 at a new list), data is the buffer's virtual address once checked.
+  // buffer; 0 at a new list), data is the buffer's virtual address once checked; a change of
+  // the sample count clears it so the new range is checked again.
   int64_t decoded = -1;
   int32_t cur = 0, prev = 0;
   int32_t hist1 = 0, hist2 = 0;   // the ADPCM decoder's y[n-1], y[n-2]
@@ -214,7 +215,7 @@ void dsp_buffer_begin(DspInput& in) {
 // The next sample of the playing buffer, in order (sample decoded + 1).
 int32_t dsp_decode_next(DspInput& in, uint32_t i) {
   const uint16_t codec = dsp_codec(in);
-  if (in.data == nullptr) {   // checked once per buffer start: the whole buffer is guest memory
+  if (in.data == nullptr) {   // checked per buffer start or count update: whole buffer is memory
     const uint32_t a = in.playing.address;
     const uint64_t bytes = dsp_buffer_bytes(codec, in.playing.samples);
     if (a < kFcram || a - kFcram >= kFcramSize ||
@@ -397,7 +398,10 @@ void dsp_input_apply(uint32_t i, uint8_t* c, const uint8_t* coefficients) {
     memcpy(&flags, c + 188, 2);
     const uint32_t samples = dsp_swapped(c + 176);
     if (in.has_buffer && id == in.playing.id) {
-      in.playing.samples = samples;
+      if (in.playing.samples != samples) {
+        in.playing.samples = samples;
+        in.data = nullptr;   // a new range: check it at the next sample, as at a buffer start
+      }
       in.playing.looping = (flags & 2) != 0;
       in.embedded_flags = uint16_t((in.embedded_flags & ~2u) | (flags & 2));
       if ((in.position >> 16) >= samples) {
