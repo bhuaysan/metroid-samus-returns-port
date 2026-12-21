@@ -341,12 +341,13 @@ int Targets::pack_target(uint32_t w, uint32_t h) {
   return k;
 }
 
-bool Targets::read_colour(uint32_t texture, uint32_t w, uint32_t h, Scale scale, uint32_t* linear) {
+bool Targets::read_colour(uint32_t texture, uint32_t w, uint32_t h, Scale scale, uint32_t* linear,
+                          uint32_t into) {
   if (!passes()) return false;
   Saved saved;
   save(&saved);  // leaves unit kPackUnit active
-  const int k = pack_target(w, h);
-  glBindFramebuffer(GL_FRAMEBUFFER, pack_fbo_[k]);
+  const int k = into != 0 ? 0 : pack_target(w, h);
+  glBindFramebuffer(GL_FRAMEBUFFER, into != 0 ? into : pack_fbo_[k]);
   bool ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
   glViewport(0, 0, GLsizei(w), GLsizei(h));
   pass_state(pack_vao_, texture);
@@ -355,8 +356,8 @@ bool Targets::read_colour(uint32_t texture, uint32_t w, uint32_t h, Scale scale,
   glUniform1i(glGetUniformLocation(down_program_, "down_in"), GLint(kPackUnit));
   glUniform4i(glGetUniformLocation(down_program_, "down_scale"), GLint(scale.xn), GLint(scale.xd),
               GLint(scale.yn), GLint(scale.yd));
-  if (ok) {
-    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+  if (ok) glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+  if (ok && into == 0) {
     glBindFramebuffer(GL_READ_FRAMEBUFFER, pack_fbo_[k]);
     glPixelStorei(GL_PACK_ALIGNMENT, 4);
     glReadPixels(0, 0, GLsizei(w), GLsizei(h), GL_RGBA, GL_UNSIGNED_BYTE, linear);
@@ -492,6 +493,11 @@ Targets::~Targets() {
     if (o.texture == 0) continue;
     glDeleteTextures(1, &o.texture);
     glDeleteFramebuffers(1, &o.fbo);
+  }
+  for (Copy& c : copy_) {
+    if (c.texture == 0) continue;
+    glDeleteTextures(1, &c.texture);
+    glDeleteFramebuffers(1, &c.fbo);
   }
   if (screen_[0] != 0) glDeleteTextures(2, screen_);
 }
@@ -868,7 +874,8 @@ bool Targets::invalidate(const pica::Gpu&, uint32_t* stop) {
   return true;
 }
 
-bool Targets::sync(uint32_t addr, uint32_t size, bool write, const uint8_t* bytes) {
+bool Targets::sync(uint32_t addr, uint32_t size, bool write, const uint8_t* bytes,
+                   const pica::TexUnit* texture) {
   gl_failure_ = stop_case_ = nullptr;
   Entry entry(*this, "sync");
   const uint64_t end = uint64_t(addr) + size;
@@ -951,6 +958,155 @@ bool Targets::sync(uint32_t addr, uint32_t size, bool write, const uint8_t* byte
     if (write && addr <= o.addr && uint64_t(o.addr) + o.bytes <= end) o.owed = false;
     else if (held(), !write_output(o)) return false;  // the held draw first, as above
   }
+  // A TextureCopy held in GL the same, but for a texture that takes it in GL (copies_in()).
+  for (Copy& c : copy_) {
+    if (!c.owed || !overlap(addr, size, c.addr, c.bytes)) continue;
+    if (!write && texture != nullptr && fits(c, *texture)) continue;
+    if (write && addr <= c.addr && uint64_t(c.addr) + c.bytes <= end) c.owed = false;
+    else if (held(), !write_copy(c)) return false;
+  }
+  return true;
+}
+
+bool Targets::fits(const Copy& c, const pica::TexUnit& t) {
+  // RGBA8 (TYPE 0): 4 bytes a pixel, 8x8 tiles one after the other along a row of tiles.
+  const uint64_t line = uint64_t(t.width) * 32, level0 = uint64_t(t.width) * t.height * 4;
+  if (t.format != 0 || c.stride != line || c.width > t.width || c.addr < t.addr) return false;
+  const uint64_t off = c.addr - t.addr;
+  return off % line == 0 && off / line * 8 + c.height <= t.height && off + c.bytes <= level0;
+}
+
+int Targets::copies_in(const pica::TexUnit& t, HeldCopy* out, int max) const {
+  int n = 0;
+  for (const Copy& c : copy_) {
+    if (!c.owed || !fits(c, t) || n == max) continue;
+    // Memory row r0 + r of the image (r0 the copy's first) is GL row t.height - 1 - r0 - r; the
+    // copy's GL row y is its memory row height - 1 - y.
+    const uint32_t r0 = (c.addr - t.addr) / c.stride * 8;
+    HeldCopy h = {c.texture, 0, t.height - r0 - c.height, c.width, c.height, c.made};
+    int i = n++;
+    for (; i > 0 && out[i - 1].made > h.made; --i) out[i] = out[i - 1];
+    out[i] = h;
+  }
+  return n;
+}
+
+bool Targets::texture_copy(const pica::TextureCopy& c, uint32_t src, uint32_t in_bytes,
+                           uint32_t dst, uint32_t out_bytes, bool* done) {
+  held();  // the pipeline's held draw first (before_gl)
+  gl_failure_ = stop_case_ = nullptr;
+  *done = false;
+  int i = 0;
+  while (i < kSurfaces && !(surf_[i].held && !surf_[i].depth && surf_[i].unwritten &&
+                            !surf_[i].changed && surf_[i].addr == src &&
+                            uint64_t(surf_[i].width) * surf_[i].height * 4 == in_bytes))
+    ++i;
+  if (i == kSurfaces || memory(dst, out_bytes) == nullptr) return true;
+  const Surface& u = surf_[i];
+  // transfer.h: widths and gaps in units of 16 bytes; flags bit 2: gaps used.
+  const uint32_t in_w = (c.in_dim & 0xFFFF) * 16, in_gap = (c.in_dim >> 16) * 16;
+  const uint32_t out_w = (c.out_dim & 0xFFFF) * 16, out_gap = (c.out_dim >> 16) * 16;
+  const uint32_t line = u.width * 32;  // a row of 8x8 tiles, 4 bytes a pixel
+  if (c.flags != 0xC || c.size != in_bytes || in_w != line || in_gap != 0 || out_w != line ||
+      out_gap % 256 != 0)
+    return true;
+  for (int j = 0; j < kSurfaces; ++j) {
+    const Surface& v = surf_[j];
+    if (!v.held) continue;
+    const uint64_t bytes = uint64_t(v.width) * v.height * 4;
+    if (j != i && v.unwritten && overlap(src, in_bytes, v.addr, bytes)) return true;
+    if (overlap(dst, out_bytes, v.addr, bytes)) return true;
+  }
+  for (const Output& o : output_)
+    if (o.owed && overlap(src, in_bytes, o.addr, o.bytes)) return true;
+  for (const Copy& k : copy_)
+    if (k.owed && overlap(src, in_bytes, k.addr, k.bytes)) return true;
+  if (!passes() || !sync(dst, out_bytes, true)) return false;
+  profile::Scope scope(profile::kTransfer);
+  // The copy's texture: the one this destination had, else one not owed, else the one made
+  // longest ago, written to memory first.
+  int k = 0;
+  while (k < kCopies && !(copy_[k].texture != 0 && copy_[k].addr == dst &&
+                          copy_[k].width == u.width && copy_[k].height == u.height))
+    ++k;
+  if (k == kCopies) {
+    k = 0;
+    for (int j = 0; j < kCopies; ++j) {
+      if (!copy_[j].owed) {
+        k = j;
+        break;
+      }
+      if (copy_[j].made < copy_[k].made) k = j;
+    }
+    if (copy_[k].owed && !write_copy(copy_[k])) return false;
+  }
+  Copy& o = copy_[k];
+  if (o.texture == 0) {
+    glGenTextures(1, &o.texture);
+    glGenFramebuffers(1, &o.fbo);
+  }
+  if (o.addr != dst || o.width != u.width || o.height != u.height) {
+    Saved saved;
+    save(&saved);
+    colour_target(o.texture, o.fbo, u.width, u.height);
+    // Complete, so that the copy into the cache's texture (glcompat) takes it.
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    restore(saved);
+    ++restores_;  // state_restores()
+    o.addr = dst, o.width = u.width, o.height = u.height;
+  }
+  o.bytes = out_bytes, o.stride = line + out_gap;
+  // The reduction to 1x that a write-back makes, into the copy's texture (at 1x the same texels).
+  if (!read_colour(u.texture, u.width, u.height, u.scale, nullptr, o.fbo)) {
+    gl_failure_ = "the TextureCopy's reduction into its texture failed in GL";
+    return false;
+  }
+  o.owed = true;
+  o.made = ++copies_;
+  *done = true;
+  return true;
+}
+
+// The copy's bytes to memory: tiled as the buffer was, each row of tiles at its stride; the
+// gaps are not written.
+bool Targets::write_copy(Copy& c) {
+  uint8_t* to = memory(c.addr, c.bytes);
+  const size_t n = size_t(c.width) * c.height;
+  uint32_t* linear = static_cast<uint32_t*>(malloc(n * 4));
+  uint8_t* tiled = static_cast<uint8_t*>(malloc(n * 4));
+  if (to == nullptr || linear == nullptr || tiled == nullptr) {
+    free(linear);
+    free(tiled);
+    gl_failure_ = "out of memory for the TextureCopy's read-back";
+    return false;
+  }
+  profile::gpu_wait();
+  GLint read = 0;
+  glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, c.fbo);
+  glPixelStorei(GL_PACK_ALIGNMENT, 4);
+  {
+    profile::Scope scope(profile::kReadColour);
+    glReadPixels(0, 0, GLsizei(c.width), GLsizei(c.height), GL_RGBA, GL_UNSIGNED_BYTE, linear);
+  }
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, GLuint(read));
+  const bool ok = gl_ok();
+  if (ok) {
+    profile::Scope scope(profile::kDetileColour);
+    copy(tiled, linear, c.width, c.height, true, true);
+    const size_t line = size_t(c.width) * 32;
+    for (uint32_t row = 0; row < c.height / 8; ++row)
+      memcpy(to + size_t(row) * c.stride, tiled + row * line, line);
+  }
+  free(linear);
+  free(tiled);
+  if (watcher_ != nullptr && ok) watcher_->written(c.addr, c.bytes);
+  if (!ok) {
+    gl_failure_ = "glReadPixels of the TextureCopy's texture failed";
+    return false;
+  }
+  c.owed = false;
   return true;
 }
 
@@ -1012,6 +1168,8 @@ bool Targets::transfer(const pica::Transfer& t, uint32_t src, uint32_t in_bytes,
   }
   for (const Output& o : output_)
     if (o.owed && overlap(src, in_bytes, o.addr, o.bytes)) return true;
+  for (const Copy& c : copy_)
+    if (c.owed && overlap(src, in_bytes, c.addr, c.bytes)) return true;
   if (!passes() || !sync(dst, out_bytes, true)) return false;
   profile::Scope scope(profile::kTransfer);
   // The output's texture: the one this destination had, else one not owed, else the one made
@@ -1185,6 +1343,8 @@ bool Targets::finish() {
   }
   for (Output& o : output_)
     if (o.owed && !write_output(o)) return false;
+  for (Copy& c : copy_)
+    if (c.owed && !write_copy(c)) return false;
   if (after) stop_case_ = "the end of the replay after draws that follow a FLUSH";
   return !after;
 }
