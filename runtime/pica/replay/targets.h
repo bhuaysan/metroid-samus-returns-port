@@ -104,7 +104,10 @@ class Targets final : public pica::Renderer {
   // the buffers the draw may write (COLORBUFFER_WRITE, DEPTHBUFFER_WRITE) as changed. Buffers
   // held that share a byte with the new ones, but are not the same buffer (kind, address and
   // size), are written back (what a flush left) and dropped first; when kSurfaces buffers are
-  // held, the ones bound longest ago are. Returns pica::kNumRegs, or
+  // held, the ones bound longest ago are. A buffer at another height in the same place (kind,
+  // address, width and scale) takes the rows both have from a held or set-aside surface in GL
+  // and loads only the rows it lacks from VRAM; a set-aside copy stays held and owed to VRAM.
+  // Returns pica::kNumRegs, or
   // the register to stop at: pica::framebuffer()'s, or, while a changed buffer is held
   // unflushed, the first of COLORBUFFER_LOC, DEPTHBUFFER_LOC, FRAMEBUFFER_DIM that names other
   // buffers.
@@ -280,7 +283,8 @@ class Targets final : public pica::Renderer {
     // VRAM.
     bool held = false, changed = false, unwritten = false;
     // Set aside (set_aside()): a copy of a buffer's flushed bytes that owes VRAM them in the
-    // buffer's place; held in no pair, never bound or taken by a bind.
+    // buffer's place; held in no pair, never bound. A bind at another height may take the rows
+    // both have from it, keeping it held and owed.
     bool aside = false;
     uint64_t used = 0;  // when a pair with it was bound last (bind()'s count)
     uint64_t pair = 0;  // the Set::made of the pair bound with it last, 0 none
@@ -321,8 +325,9 @@ class Targets final : public pica::Renderer {
   // `u` is no longer held (profile::LoadCause `cause`), nor any pair with it.
   void drop(int u, int cause);
   // Copies `surf_[u]`, which owes VRAM a flush's bytes, in GL into a surface of its own that owes
-  // them in its place (Surface::aside), not one of `keep[2]`; `surf_[u]` then owes nothing.
-  bool set_aside(int u, const int keep[2]);
+  // them in its place (Surface::aside), not one of `keep[2]` nor of `keep_surf` when not nullptr;
+  // `surf_[u]` then owes nothing.
+  bool set_aside(int u, const int keep[2], const bool* keep_surf = nullptr);
   // Gives up the set-aside surface `u`: what it owed is superseded.
   void release(int u);
   // (Re)allocates surface `x`'s texture as a buffer of its kind at gw x gh.

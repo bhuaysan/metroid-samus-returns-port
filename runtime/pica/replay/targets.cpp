@@ -579,6 +579,7 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
   // Another framebuffer object, or buffers loaded: the pipeline's listed draws (pipeline.h
   // kLeverDirect) draw into the one bound now and read the textures as they are, so they go first.
   if (i == kSets || i != current_) held();
+  bool keep[kSurfaces] = {};
   if (i == kSets) {
     const uint32_t new_at[2] = {fb.colour_addr, fb.depth_addr};
     // A buffer held already, of the same kind, address and size, is used as GL holds it: memory
@@ -591,35 +592,46 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
         if (surf_[u].held && !surf_[u].aside && surf_[u].depth == (b == 1) &&
             surf_[u].addr == new_at[b] && surf_[u].width == w && surf_[u].height == h)
           use[b] = u;
-    // A buffer held at another height in the same place (kind, address, width and scale): the
-    // memory rows both have are the same bytes, so they come from it in GL once it is written
-    // back and dropped below (its texture keeps them). Memory row r is GL row h - 1 - r, so the
-    // rows lie h - n and its height - n GL rows up, n the rows both have: whole GL rows at the
-    // scale, or it is loaded as any other.
+    // A buffer held or set aside at another height in the same place (kind, address, width and
+    // scale): the memory rows both have are the same bytes, so they come from it in GL once a
+    // held one is written back and dropped below (its texture keeps them); a set-aside copy stays
+    // held and owed, and keeps those rows in GL. Memory row r is GL row h - 1 - r, so the rows lie
+    // h - n and its height - n GL rows up, n the rows both have: whole GL rows at the scale, or it
+    // is loaded as any other. A set-aside copy is preferred as the source when both match.
     int from[2] = {-1, -1};
     for (int b = 0; apart && b < 2; ++b)
       for (int u = 0; use[b] < 0 && u < kSurfaces; ++u) {
         const Surface& x = surf_[u];
-        if (!x.held || x.aside || x.depth != (b == 1) || x.addr != new_at[b] || x.width != w ||
+        if (!x.held || x.depth != (b == 1) || x.addr != new_at[b] || x.width != w ||
             x.height == h || x.scale.xn != scale.xn || x.scale.xd != scale.xd ||
             x.scale.yn != scale.yn || x.scale.yd != scale.yd)
           continue;
         const uint32_t n = h < x.height ? h : x.height;
         if (uint64_t(h - n) * scale.yn % scale.yd == 0 &&
-            uint64_t(x.height - n) * scale.yn % scale.yd == 0 && n * scale.yn % scale.yd == 0)
+            uint64_t(x.height - n) * scale.yn % scale.yd == 0 && n * scale.yn % scale.yd == 0 &&
+            (from[b] < 0 || x.aside))
           from[b] = u;
       }
+    // Set-aside copies that stay owed to VRAM across this bind: the same buffer used again as
+    // it is, or another height whose new buffer does not load its rows from VRAM (it reuses a
+    // held buffer or takes the rows both have from a held or set-aside one in GL).
+    for (int u = 0; u < kSurfaces; ++u) {
+      const Surface& x = surf_[u];
+      if (!x.held || !x.aside) continue;
+      for (int b = 0; apart && !keep[u] && b < 2; ++b) {
+        if (x.depth != (b == 1) || x.addr != new_at[b] || x.width != w ||
+            x.scale.xn != scale.xn || x.scale.xd != scale.xd || x.scale.yn != scale.yn ||
+            x.scale.yd != scale.yd)
+          continue;
+        if (x.height == h ? use[b] >= 0 : use[b] >= 0 || from[b] >= 0) keep[u] = true;
+      }
+    }
     // Other buffers held that share a byte with the new ones go to VRAM first, and are no longer
     // held: the new ones may be loaded from the same bytes. Buffers that share none stay held: GL
     // keeps what it holds, and VRAM gets it when something reads it there (sync()).
     const auto hits = [&](int u) {
       const Surface& x = surf_[u];
-      if (!x.held || u == use[0] || u == use[1]) return false;
-      // A set-aside copy of a buffer used again as it is: nothing is loaded over it.
-      for (int b = 0; b < 2; ++b)
-        if (x.aside && use[b] >= 0 && x.depth == (b == 1) && x.addr == new_at[b] &&
-            x.width == w && x.height == h)
-          return false;
+      if (!x.held || u == use[0] || u == use[1] || keep[u]) return false;
       const uint64_t held_bytes = uint64_t(x.width) * x.height * 4;
       return overlap(x.addr, held_bytes, new_at[0], bytes) ||
              overlap(x.addr, held_bytes, new_at[1], bytes);
@@ -657,7 +669,7 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
       if (use[b] >= 0) continue;
       int u = -1;
       for (int k = 0; k < kSurfaces; ++k) {
-        if (k == use[0] || k == use[1] || k == from[0] || k == from[1]) continue;
+        if (k == use[0] || k == use[1] || k == from[0] || k == from[1] || keep[k]) continue;
         if (!surf_[k].held) {
           u = k;
           break;
@@ -673,9 +685,22 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
       x.addr = new_at[b], x.width = w, x.height = h, x.gw = gw, x.gh = gh, x.scale = scale;
       use[b] = load[b] = u;
     }
-    // The load reads VRAM: a transfer's output held in GL there reaches it first.
-    for (int b = 0; b < 2; ++b)
-      if (load[b] >= 0 && !sync(new_at[b], uint32_t(bytes), false)) return 0x111;
+    // The load reads VRAM: a transfer's output held in GL there reaches it first. Rows shared
+    // with a set-aside copy come from it in GL, so only the missing rows read VRAM: the copy
+    // stays owed and is not written back for them.
+    for (int b = 0; b < 2; ++b) {
+      if (load[b] < 0) continue;
+      const Surface* f = from[b] >= 0 ? &surf_[from[b]] : nullptr;
+      if (f != nullptr && f->aside) {
+        const uint32_t n = h < f->height ? h : f->height;
+        const uint32_t rows = h - n;
+        if (rows == 0) continue;
+        const uint32_t shared = n * w * 4;
+        if (!sync(new_at[b] + shared, rows * w * 4, false)) return 0x111;
+      } else if (!sync(new_at[b], uint32_t(bytes), false)) {
+        return 0x111;
+      }
+    }
     if (load[0] >= 0 || load[1] >= 0) {
       // At a scale the 1x pixels go up nearest (upscale()) into `big`, the GL size.
       uint32_t* linear = static_cast<uint32_t*>(malloc(size_t(w) * h * 4));
@@ -690,8 +715,11 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
       for (int b = 0; b < 2; ++b) {
         if (load[b] < 0) continue;
         Surface& x = surf_[load[b]];
+        const bool from_aside = from[b] >= 0 && surf_[from[b]].aside;
         const profile::LoadCause cause =
-            x.drop < 0 ? profile::kLoadFirst : static_cast<profile::LoadCause>(x.drop);
+            from_aside ? profile::kLoadAside
+                       : x.drop < 0 ? profile::kLoadFirst
+                                    : static_cast<profile::LoadCause>(x.drop);
         // GL's first `rows` rows come from VRAM: all of them, or those the buffer of another
         // height does not have (its rows are copied in GL).
         uint32_t rows = h;
@@ -770,7 +798,7 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
   // mostly comes before any reader, and gives them up.
   for (int b = 0; b < 2; ++b) {
     Surface& u = surf(s, b);
-    if (u.unwritten && u.pair != s.made && !set_aside(s.surf[b], s.surf)) return 0x111;
+    if (u.unwritten && u.pair != s.made && !set_aside(s.surf[b], s.surf, keep)) return 0x111;
     u.pair = s.made;
   }
   current_ = i;
@@ -809,11 +837,11 @@ void Targets::allocate(Surface& x, bool depth, uint32_t gw, uint32_t gh) {
   x.depth = depth, x.gw = gw, x.gh = gh;
 }
 
-bool Targets::set_aside(int u, const int keep[2]) {
+bool Targets::set_aside(int u, const int keep[2], const bool* keep_surf) {
   // A surface not held, else the one bound longest ago (written back first), not one of `keep`.
   int k = -1;
   for (int j = 0; j < kSurfaces; ++j) {
-    if (j == u || j == keep[0] || j == keep[1]) continue;
+    if (j == u || j == keep[0] || j == keep[1] || (keep_surf != nullptr && keep_surf[j])) continue;
     if (!surf_[j].held) {
       k = j;
       break;
