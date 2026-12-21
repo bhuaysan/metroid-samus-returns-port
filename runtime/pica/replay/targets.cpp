@@ -160,6 +160,29 @@ const char* const kTransferCopyFragment =
     "  transfer_out = vec4(texelFetch(transfer_in, ivec2(o.x, transfer_rows - 1 - o.y), 0).rgb, 1.0);\n"
     "}\n";
 
+// The tiled to tiled RGBA8 to RGBA8 2x2 downscale from held copies: one fragment per output
+// pixel, the mean of the four input pixels at (2x, 2y)..(2x + 1, 2y + 1), each channel rounded
+// down as pica::display_transfer() computes it (transfer.cpp). The source texture is the
+// transfer's input tiled image with GL row y the memory row in_h - 1 - y, as copy() and the
+// copies laid into it use; output GL row y therefore reads source GL rows 2y and 2y + 1.
+// RGBA8 UNORM texels give each byte b as b / 255, round() gives b back, and q / 255 stores q in
+// the output's UNORM8 channels (the pack pass's premise above).
+const char* const kTransferDown2Fragment =
+    "#version 310 es\n"
+    "precision highp float;\n"
+    "precision highp int;\n"
+    "uniform highp sampler2D transfer_in;\n"
+    "out vec4 transfer_out;\n"
+    "uvec4 byte_at(ivec2 p) {\n"
+    "  return uvec4(round(texelFetch(transfer_in, p, 0) * 255.0));\n"
+    "}\n"
+    "void main() {\n"
+    "  ivec2 a = 2 * ivec2(gl_FragCoord.xy);\n"
+    "  uvec4 q = (byte_at(a) + byte_at(a + ivec2(1, 0)) +\n"
+    "             byte_at(a + ivec2(0, 1)) + byte_at(a + ivec2(1, 1))) / 4u;\n"
+    "  transfer_out = vec4(q) / 255.0;\n"
+    "}\n";
+
 // A colour buffer held at a scale, reduced to 1x before it reaches memory: what leaves GL for
 // guest memory is first reduced on the GPU, taking the scaled pixel nearest to the 1x pixel's
 // centre - the one that holds it, as kPackFragment fetches. The texel's bytes are written back
@@ -316,9 +339,10 @@ bool Targets::passes() {
   pack_program_[1] = pack_program(kPackFragment[1]);
   transfer_program_ = pack_program(kTransferFragment);
   transfer_copy_program_ = pack_program(kTransferCopyFragment);
+  transfer_down2_program_ = pack_program(kTransferDown2Fragment);
   down_program_ = pack_program(kDownFragment);
   if (pack_program_[0] == 0 || pack_program_[1] == 0 || transfer_program_ == 0 ||
-      transfer_copy_program_ == 0 || down_program_ == 0) {
+      transfer_copy_program_ == 0 || transfer_down2_program_ == 0 || down_program_ == 0) {
     gl_failure_ = "the depth/stencil read-back's or the transfer's shaders do not compile or link";
     return false;
   }
@@ -481,6 +505,7 @@ Targets::~Targets() {
     glDeleteProgram(pack_program_[1]);
     glDeleteProgram(transfer_program_);
     glDeleteProgram(transfer_copy_program_);
+    glDeleteProgram(transfer_down2_program_);
     glDeleteProgram(down_program_);
     glDeleteVertexArrays(1, &pack_vao_);
     glDeleteTextures(kPacks, pack_texture_);
@@ -501,6 +526,7 @@ Targets::~Targets() {
     glDeleteTextures(1, &c.texture);
     glDeleteFramebuffers(1, &c.fbo);
   }
+  if (transfer_source_ != 0) glDeleteTextures(1, &transfer_source_);
   if (screen_[0] != 0) glDeleteTextures(2, screen_);
 }
 
@@ -1218,6 +1244,165 @@ bool Targets::write_copy(Copy& c) {
   return true;
 }
 
+// A tiled to tiled RGBA8 to RGBA8 transfer with the 2x2 downscale from held TextureCopy
+// destinations (transfer()): each held copy that overlaps the input maps its RGBA8 texture onto
+// whole tile rows of the transfer's input image when its tile-row stride and address match the
+// transfer's tiles and its span lies inside the input. The source texture is assembled in GL:
+// any input tiles no held copy covers come from memory (the copies did not write them), then
+// each held copy's texture is copied over its tile rectangle, oldest first, so the newest copy
+// wins. The 2x2 downscale renders from that texture into a Copy held in GL as a TextureCopy's
+// destination is, so copies_in() gives it to the cache of textures and sync() or finish() writes
+// it to memory. Any held copy overlapping the input that does not map this way, any other held
+// state in the source or destination, or no held copy at all runs on the CPU.
+bool Targets::transfer_downscale2(const pica::Transfer& t, uint32_t src, uint32_t in_bytes,
+                                  uint32_t dst, uint32_t out_bytes, bool* done) {
+  *done = false;
+  const uint32_t out_w = t.in_w / 2, out_h = t.in_h / 2;
+  if (t.out_w != t.in_w || t.out_h != t.in_h || out_w % 8 != 0 || out_h % 8 != 0 ||
+      in_bytes != uint64_t(t.in_w) * t.in_h * 4 ||
+      out_bytes != uint64_t(out_w) * out_h * 4 || memory(src, in_bytes) == nullptr ||
+      memory(dst, out_bytes) == nullptr)
+    return true;
+  struct Src {
+    int k;
+    uint32_t x, y;
+  };
+  Src srcs[kCopies];
+  bool is_src[kCopies] = {};
+  int n = 0;
+  const uint64_t in_end = uint64_t(src) + in_bytes, row = uint64_t(t.in_w) * 32;
+  for (int k = 0; k < kCopies; ++k) {
+    const Copy& c = copy_[k];
+    if (!c.owed || !overlap(c.addr, c.bytes, src, in_bytes)) continue;
+    if (c.texture == 0 || c.addr < src || uint64_t(c.addr) + c.bytes > in_end ||
+        c.width % 8 != 0 || c.height % 8 != 0 || c.stride != row)
+      return true;
+    const uint64_t off = c.addr - src;
+    if (off % 256 != 0) return true;
+    const uint32_t x = uint32_t((off % row) / 256) * 8;
+    const uint32_t y = uint32_t(off / row) * 8;
+    if (x + c.width > t.in_w || y + c.height > t.in_h) return true;
+    srcs[n++] = {k, x, y};
+    is_src[k] = true;
+  }
+  if (n == 0) return true;
+  for (int j = 0; j < kSurfaces; ++j) {
+    const Surface& u = surf_[j];
+    if (!u.held) continue;
+    const uint64_t bytes = uint64_t(u.width) * u.height * 4;
+    if (overlap(src, in_bytes, u.addr, bytes) || overlap(dst, out_bytes, u.addr, bytes))
+      return true;
+  }
+  for (const Output& o : output_)
+    if (o.owed && overlap(src, in_bytes, o.addr, o.bytes)) return true;
+  // The output's Copy slot: this destination's, else one not owed and not a source, else the
+  // oldest one that is not a source, written to memory first.
+  int out_k = 0;
+  while (out_k < kCopies &&
+         !(copy_[out_k].texture != 0 && copy_[out_k].addr == dst &&
+           copy_[out_k].width == out_w && copy_[out_k].height == out_h))
+    ++out_k;
+  if (out_k == kCopies) {
+    out_k = -1;
+    for (int j = 0; j < kCopies; ++j) {
+      if (is_src[j]) continue;
+      if (!copy_[j].owed) {
+        out_k = j;
+        break;
+      }
+      if (out_k < 0 || copy_[j].made < copy_[out_k].made) out_k = j;
+    }
+  }
+  if (out_k < 0) return true;
+  if (!passes() || !sync(dst, out_bytes, true)) return false;
+  if (copy_[out_k].owed && !write_copy(copy_[out_k])) return false;
+  profile::Scope scope(profile::kTransfer);
+  Copy& o = copy_[out_k];
+  Saved saved;
+  save(&saved);  // leaves unit kPackUnit active
+  const bool fresh = o.texture == 0;
+  if (fresh) {
+    glGenTextures(1, &o.texture);
+    glGenFramebuffers(1, &o.fbo);
+  }
+  if (fresh || o.addr != dst || o.width != out_w || o.height != out_h) {
+    colour_target(o.texture, o.fbo, out_w, out_h);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+  }
+  o.addr = dst, o.width = out_w, o.height = out_h;
+  o.bytes = out_bytes, o.stride = out_w * 32;
+  // The source texture: the input image as tiled pixels, GL row y the memory row in_h - 1 - y.
+  if (transfer_source_ == 0) glGenTextures(1, &transfer_source_);
+  glBindTexture(GL_TEXTURE_2D, transfer_source_);
+  bool covered = true;
+  for (uint32_t ty = 0; covered && ty < t.in_h / 8; ++ty)
+    for (uint32_t tx = 0; covered && tx < t.in_w / 8; ++tx) {
+      bool hit = false;
+      for (int i = 0; i < n && !hit; ++i) {
+        const Copy& c = copy_[srcs[i].k];
+        hit = tx * 8 >= srcs[i].x && tx * 8 < srcs[i].x + c.width && ty * 8 >= srcs[i].y &&
+              ty * 8 < srcs[i].y + c.height;
+      }
+      if (!hit) covered = false;
+    }
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+  if (covered) {
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, GLsizei(t.in_w), GLsizei(t.in_h), 0, GL_RGBA,
+                 GL_UNSIGNED_BYTE, nullptr);
+  } else {
+    uint32_t* linear = static_cast<uint32_t*>(malloc(size_t(t.in_w) * t.in_h * 4));
+    if (linear == nullptr) {
+      restore(saved);
+      ++restores_;  // state_restores()
+      gl_failure_ = "out of memory for the 2x2 transfer's source";
+      return false;
+    }
+    copy(memory(src, in_bytes), linear, t.in_w, t.in_h, true, false);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, GLsizei(t.in_w), GLsizei(t.in_h), 0, GL_RGBA,
+                 GL_UNSIGNED_BYTE, linear);
+    free(linear);
+  }
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+  // Oldest copy first, so that a newer copy over the same tiles wins.
+  for (int i = 1; i < n; ++i) {
+    const Src s = srcs[i];
+    int j = i;
+    for (; j > 0 && copy_[srcs[j - 1].k].made > copy_[s.k].made; --j) srcs[j] = srcs[j - 1];
+    srcs[j] = s;
+  }
+  for (int i = 0; i < n; ++i) {
+    const Src& s = srcs[i];
+    const Copy& c = copy_[s.k];
+    glcompat::copy_image_sub_data(c.texture, GL_TEXTURE_2D, 0, 0, 0, 0, transfer_source_,
+                                  GL_TEXTURE_2D, 0, GLint(s.x),
+                                  GLint(t.in_h - s.y - c.height), 0, GLsizei(c.width),
+                                  GLsizei(c.height), 1);
+  }
+  glBindFramebuffer(GL_FRAMEBUFFER, o.fbo);
+  bool ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+  glViewport(0, 0, GLsizei(out_w), GLsizei(out_h));
+  pass_state(pack_vao_, transfer_source_);
+  glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+  glUseProgram(transfer_down2_program_);
+  glUniform1i(glGetUniformLocation(transfer_down2_program_, "transfer_in"), GLint(kPackUnit));
+  const GLfloat none[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+  if (ok) glClearBufferfv(GL_COLOR, 0, none);
+  if (ok) glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+  ok = gl_ok() && ok;
+  restore(saved);
+  ++restores_;  // state_restores()
+  if (!ok) {
+    gl_failure_ = "the transfer's 2x2 pass failed in GL";
+    return false;
+  }
+  o.owed = true;
+  o.made = ++copies_;
+  *done = true;
+  return true;
+}
+
 bool Targets::transfer(const pica::Transfer& t, uint32_t src, uint32_t in_bytes, uint32_t dst,
                        uint32_t out_bytes, bool* done) {
   held();  // the pipeline's held draw first (before_gl)
@@ -1249,7 +1434,7 @@ bool Targets::transfer(const pica::Transfer& t, uint32_t src, uint32_t in_bytes,
       stop_case_ = "tiled to tiled RGBA8 2x2 downscale from a colour buffer held in GL";
       return false;
     }
-    return true;
+    return transfer_downscale2(t, src, in_bytes, dst, out_bytes, done);
   }
   if (i == kSurfaces || to == nullptr || uint64_t(t.in_w) * t.in_h * 4 != in_bytes ||
       uint64_t(out_w) * t.out_h * 3 != out_bytes)

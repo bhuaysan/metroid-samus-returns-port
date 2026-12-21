@@ -17,8 +17,8 @@
 //           follow them, ProcessCommandList through its LIST; each must be followed by those
 //           records, in order, before the next GX or FBINFO record (other MEMORY records may come
 //           between them). DisplayTransfer is done here, from our image to our image
-//           (runtime/pica/transfer.h), or in GL from a held colour buffer (Targets::transfer),
-//           and is followed by its FBINFO. TextureCopy (GX 4) is done here on the CPU from our
+//           (runtime/pica/transfer.h), or in GL from a held colour buffer or, with the 2x2
+//           downscale, from held copies (Targets::transfer), and is followed by its FBINFO. TextureCopy (GX 4) is done here on the CPU from our
 //           image to our image (pica::texture_copy), after both ranges are synced, and is
 //           followed by its FBINFO too. Every other GX command, and a transfer of another kind,
 //           has no implementation yet and stops by name.
@@ -377,7 +377,8 @@ bool act(State& s, const uint8_t* r, uint32_t k, uint32_t index, bool* stop) {
       if (from == nullptr || to == nullptr || (from < to + out_bytes && to < from + in_bytes))
         return bad("pica: STOP GX DisplayTransfer 0x%08X+0x%X to 0x%08X+0x%X frame %u", w[1],
                    in_bytes, w[2], out_bytes, k);
-      // In GL when the source is a held colour buffer: nothing is read back.
+      // In GL when the source is a held colour buffer, or held TextureCopy copies for the 2x2
+      // downscale: nothing is read back.
       bool in_gl = false;
       if (!s.targets->transfer(t, physical(w[1]), in_bytes, physical(w[2]), out_bytes, &in_gl) ||
           (!in_gl && (!sync(s, w[1], in_bytes, false) || !sync(s, w[2], out_bytes, true)))) {

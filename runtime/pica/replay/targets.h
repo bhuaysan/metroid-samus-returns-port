@@ -20,7 +20,10 @@
 // the screens are presented from (screen_texture()) and that reaches memory, like the buffers,
 // only when something reads or writes it there or at the end. A TextureCopy that takes whole tile
 // rows of a held colour buffer runs in GL the same way (texture_copy()), its copy held in a texture
-// that the cache of textures copies into the texture it samples (copies_in()). Each reader and
+// that the cache of textures copies into the texture it samples (copies_in()). A tiled to tiled
+// RGBA8 DisplayTransfer with the 2x2 downscale whose input tiles lie in owed held copies runs in
+// GL too (transfer()); its output is held as a TextureCopy destination is (Copy), so the cache
+// takes it through copies_in() and a reader of memory through sync() or finish(). Each reader and
 // writer still calls sync() first, so it sees what it saw before.
 #pragma once
 
@@ -175,12 +178,16 @@ class Targets final : public pica::Renderer {
   // of the held texture in memory order), and nothing else held in GL shares a byte with the
   // source or a held buffer with the destination, a tiled RGBA8 to linear RGB8 transfer runs in
   // GL: from the top rows of that buffer into a texture that holds the output until sync() or
-  // finish() writes it to memory; *done is set. A held source that lacks some input rows, a
-  // set-aside copy or any other shape runs on the CPU. A tiled RGBA4 to linear RGBA4 transfer,
-  // and a tiled to tiled RGBA8 to RGBA8 transfer with the 2x2 downscale, from such a source stop
-  // by name (stop_case()) instead of running on the CPU. Otherwise nothing is done and *done is
-  // cleared: the caller syncs and runs it on the CPU. False when GL fails (gl_failure()) or it
-  // stops by name (stop_case()).
+  // finish() writes it to memory; *done is set. A tiled to tiled RGBA8 to RGBA8 transfer with the
+  // 2x2 downscale whose input tiles lie in owed held copies (whole tile rows of an RGBA8 copy, its
+  // tile-row stride the transfer's) runs in GL as well: bytes the copies cover come from their
+  // textures, the rest from memory, into a Copy held like a TextureCopy's destination until sync()
+  // or finish(); *done is set. A held source that lacks some input rows, a set-aside copy, a held
+  // copy of any other shape, or any other transfer shape runs on the CPU. A tiled RGBA4 to linear
+  // RGBA4 transfer, and a tiled to tiled RGBA8 to RGBA8 transfer with the 2x2 downscale, from such
+  // a held colour-buffer source stop by name (stop_case()) instead of running on the CPU.
+  // Otherwise nothing is done and *done is cleared: the caller syncs and runs it on the CPU.
+  // False when GL fails (gl_failure()) or it stops by name (stop_case()).
   bool transfer(const pica::Transfer& t, uint32_t src, uint32_t in_bytes, uint32_t dst,
                 uint32_t out_bytes, bool* done);
 
@@ -344,15 +351,21 @@ class Targets final : public pica::Renderer {
   // `u` owes VRAM a flush's bytes and was drawn into since.
   static bool after_flush(const Surface& u) { return u.unwritten && u.changed; }
   bool write_output(Output& o);
-  // A TextureCopy held in GL (texture_copy()): `width` x `height` pixels of a colour buffer at
-  // 1x in `texture`, owed to memory at `addr` (`bytes`, the copy's span), each row of tiles
-  // `stride` bytes after the one before.
+  // A tiled image held in GL as a TextureCopy destination (texture_copy()) or the output of a
+  // 2x2 downscale (transfer()): `width` x `height` pixels at 1x in `texture`, owed to memory at
+  // `addr` (`bytes`, the copy's span), each row of tiles `stride` bytes after the one before.
   struct Copy {
     uint32_t addr = 0, bytes = 0, width = 0, height = 0, stride = 0, texture = 0, fbo = 0;
     bool owed = false;
     uint64_t made = 0;
   };
   bool write_copy(Copy& c);
+  // A tiled to tiled RGBA8 to RGBA8 transfer with the 2x2 downscale from held copies
+  // (transfer()): the source assembly and the downscale pass into a Copy. True with *done set
+  // when GL held the output; true with *done clear when the shape runs on the CPU; false on a GL
+  // failure.
+  bool transfer_downscale2(const pica::Transfer& t, uint32_t src, uint32_t in_bytes, uint32_t dst,
+                           uint32_t out_bytes, bool* done);
   // `c` lies in the first level of `t`'s image as copies_in() says.
   static bool fits(const Copy& c, const pica::TexUnit& t);
   // `texture` holds w x h memory pixels at `scale`; `linear` gets w x h words, each the texel
@@ -397,8 +410,10 @@ class Targets final : public pica::Renderer {
   uint32_t pack_program_[2] = {}, pack_vao_ = 0, pack_texture_[kPacks] = {}, pack_fbo_[kPacks] = {};
   uint32_t down_program_ = 0;  // the reduction of a scaled colour buffer to 1x (read_colour)
   uint32_t pack_width_[kPacks] = {}, pack_height_[kPacks] = {}, pack_next_ = 0;
-  // The transfer's program and the screens' own textures (screen_texture()).
-  uint32_t transfer_program_ = 0, transfer_copy_program_ = 0, screen_[2] = {};
+  // The transfer's programs, the source texture of its 2x2 downscale from copies, and the
+  // screens' own textures (screen_texture()).
+  uint32_t transfer_program_ = 0, transfer_copy_program_ = 0, transfer_down2_program_ = 0;
+  uint32_t transfer_source_ = 0, screen_[2] = {};
   uint8_t* vram_;
   uint8_t* fcram_;
   Set set_[kSets];
