@@ -11,8 +11,11 @@
 // a replay that meets a buffer flushed and then drawn into stops by name (stop_case()) instead of
 // seeing the flushed bytes; a writer there stops as before.
 //
-// Up to kSets pairs of buffers are held at once, so that draws that move between buffers sharing
-// no byte (two screens) neither write the old ones back nor load the new ones from VRAM; and a
+// Up to kSurfaces buffers are held at once, each on its own, and a pair of them is a framebuffer
+// object that joins a colour and a depth buffer, kSets of those kept. So draws that move between
+// buffers sharing no byte (two screens), or to a pair that names a held buffer again (two colour
+// buffers drawn with two depth buffers in turn), neither write the held ones back nor load them
+// from VRAM; and a
 // DisplayTransfer from a held colour buffer runs in GL (transfer()), its output a GL texture that
 // the screens are presented from (screen_texture()) and that reaches memory, like the buffers,
 // only when something reads or writes it there or at the end. Each reader and writer still calls
@@ -96,8 +99,9 @@ class Targets final : public pica::Renderer {
   // For a draw, with a current GLES 3.2 context (headless::open): binds the framebuffer object
   // of the buffers the registers name, loading them from VRAM when they are not held, and marks
   // the buffers the draw may write (COLORBUFFER_WRITE, DEPTHBUFFER_WRITE) as changed. Buffers
-  // held that share a byte with the new ones are written back (what a flush left) and dropped
-  // first; when kSets pairs are held, the one bound longest ago is. Returns pica::kNumRegs, or
+  // held that share a byte with the new ones, but are not the same buffer (kind, address and
+  // size), are written back (what a flush left) and dropped first; when kSurfaces buffers are
+  // held, the ones bound longest ago are. Returns pica::kNumRegs, or
   // the register to stop at: pica::framebuffer()'s, or, while a changed buffer is held
   // unflushed, the first of COLORBUFFER_LOC, DEPTHBUFFER_LOC, FRAMEBUFFER_DIM that names other
   // buffers.
@@ -225,24 +229,41 @@ class Targets final : public pica::Renderer {
   // that buffer's alpha was left unknown; nothing here reads or writes it. Call after bind().
   void tag(uint32_t texture);
 
-  static constexpr int kSets = 4, kOutputs = 8;
+  // kSets framebuffer objects, each joining a held colour and a held depth buffer (a pair);
+  // kSurfaces buffers held in GL, each on its own (targets.cpp, bind()).
+  static constexpr int kSets = 8, kSurfaces = 8, kOutputs = 8;
 
  private:
-  // A pair of buffers (colour [0], depth and stencil [1]) as GL holds them.
+  // A buffer as GL holds it: colour (RGBA8) or depth and stencil (DEPTH24_STENCIL8), `width` x
+  // `height` in memory at physical `addr`, gw x gh in GL, `scale` the one between. One buffer of
+  // memory is held at most once: a pair that names it again uses the same surface.
+  struct Surface {
+    bool depth = false;  // its kind; `texture` is of that kind's format
+    uint32_t addr = 0, width = 0, height = 0, gw = 0, gh = 0, texture = 0;
+    Scale scale;
+    // Held; changed by a draw since the last flush; flushed, and those bytes not yet written to
+    // VRAM.
+    bool held = false, changed = false, unwritten = false;
+    uint64_t used = 0;  // when a pair with it was bound last (bind()'s count)
+    uint64_t pair = 0;  // the Set::made of the pair bound with it last, 0 none
+    // profile::LoadCause that dropped the last buffer held here, -1 before its first load: the
+    // cause of the next load into this surface (targets.cpp, profile.h).
+    int drop = -1;
+  };
+  // A pair of held buffers (colour surf[0], depth and stencil surf[1]) joined by a framebuffer
+  // object. Held while both surfaces are and hold the buffers `fb` names.
   struct Set {
     pica::Framebuffer fb = {};
-    // Held; each buffer changed by a draw since the last flush; flushed, and those bytes not yet
-    // written to VRAM.
-    bool held = false, changed[2] = {}, unwritten[2] = {};
-    // The buffers draws go to (fbo, colour, depth); width x height their size in memory
-    // (FRAMEBUFFER_DIM), gw x gh their size in GL, `scale` the one between.
-    uint32_t fbo = 0, colour = 0, depth = 0, width = 0, height = 0, gw = 0, gh = 0;
+    bool held = false;
+    int surf[2] = {-1, -1};
+    // The framebuffer object draws go to; width x height the buffers' size in memory
+    // (FRAMEBUFFER_DIM), gw x gh their size in GL, `scale` the one between (their surfaces').
+    uint32_t fbo = 0, width = 0, height = 0, gw = 0, gh = 0;
+    uint32_t attached[2] = {};  // the textures at its attachments 0 and depth/stencil, 0 none
     Scale scale;
     uint32_t tag = 0;    // the texture at colour attachment 1 (tag()), 0 none
     uint64_t bound = 0;  // when it was bound last (bind()'s count)
-    // profile::LoadCause that dropped the last pair held here, -1 before its first load: the
-    // cause of the next load into this set (targets.cpp, profile.h).
-    int drop = -1;
+    uint64_t made = 0;   // which pair it holds: a new count each time it takes other buffers
   };
   // A transfer's output in GL: `bytes` at physical `addr`, `width` pixels by `rows` in memory,
   // gw x gh in GL (its source's `scale`), owed to memory while `owed`.
@@ -256,9 +277,15 @@ class Targets final : public pica::Renderer {
   // The scale of a colour/depth pair of w x h pixels in memory.
   static Scale scale_of(uint32_t w, uint32_t h);
   uint32_t moved(const Set& s, const pica::Framebuffer& fb) const;
-  bool write_back(Set& s);
-  // A buffer of `s` owes VRAM a flush's bytes and was drawn into since.
-  static bool after_flush(const Set& s);
+  Surface& surf(const Set& s, int i) { return surf_[s.surf[i]]; }
+  const Surface& surf(const Set& s, int i) const { return surf_[s.surf[i]]; }
+  bool changed(const Set& s) const { return surf(s, 0).changed || surf(s, 1).changed; }
+  // `u` is no longer held (profile::LoadCause `cause`), nor any pair with it.
+  void drop(int u, int cause);
+  // Writes what a flush left in `u` to VRAM.
+  bool write_back(Surface& u);
+  // `u` owes VRAM a flush's bytes and was drawn into since.
+  static bool after_flush(const Surface& u) { return u.unwritten && u.changed; }
   bool write_output(Output& o);
   // `texture` holds w x h memory pixels at `scale`; `linear` gets w x h words, each the texel
   // that holds the 1x pixel's centre (targets.cpp, kPackFragment).
@@ -304,8 +331,10 @@ class Targets final : public pica::Renderer {
   uint8_t* vram_;
   uint8_t* fcram_;
   Set set_[kSets];
+  Surface surf_[kSurfaces];
+  uint32_t read_fbo_ = 0;  // write_back()'s framebuffer object for a colour buffer's glReadPixels
   int current_ = -1;  // the pair bound last, -1 none
-  uint64_t binds_ = 0, transfers_ = 0;
+  uint64_t binds_ = 0, transfers_ = 0, pairs_ = 0;
   Output output_[kOutputs];
   Watcher* watcher_ = nullptr;
   void (*before_)(void*) = nullptr;  // before_gl()

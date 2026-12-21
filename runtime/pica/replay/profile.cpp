@@ -178,11 +178,10 @@ uint64_t now_ns() {
   return uint64_t(t.tv_sec) * 1000000000ull + uint64_t(t.tv_nsec);
 }
 
-void record_load(LoadCause cause, uint64_t bytes) {
+void record_load(LoadCause cause, bool depth, uint64_t bytes) {
   if (!on) return;
   loads[cause].count++;
-  loads[cause].colour_bytes += bytes;
-  loads[cause].depth_bytes += bytes;
+  (depth ? loads[cause].depth_bytes : loads[cause].colour_bytes) += bytes;
 }
 
 void record_overlap(OverlapKind kind, const OverlapPair& pair) {

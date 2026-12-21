@@ -1,18 +1,27 @@
 // The render-target overlap drops counted by kind (runtime/pica/replay/profile.h, targets.cpp):
-// when a held pair shares bytes with the new pair it is written back, dropped and the new pair
-// loaded. A pair with no writes set marks nothing changed, so bind() can move to another pair
-// without a FLUSH; after each overlap drop a write in sync() drops the new pair so the next
-// cycle starts with no pair held. A 16x16 pair is 1024 bytes each of colour and depth, 16x8 is
-// 512; the counts and the frequent list below are worked out by hand:
+// when a held buffer shares bytes with the new pair without being the same buffer, it is written
+// back and dropped, and the held pair with it is counted by its relation to the new pair; a held
+// buffer the new pair names again (same kind, address and size) stays held and drops nothing. A
+// pair with no writes set marks nothing changed, so bind() can move to another pair without a
+// FLUSH; after each cycle a write in sync() over the new pair's colour drops every held pair with
+// it. A 16x16 pair is 1024 bytes each of colour and
+// depth, 16x8 is 512; the counts, the frequent list and the loads below are worked out by hand:
 //   resized      5: 16x16 -> 16x8 at the same colour and depth addresses
-//   colour-same  4: same colour address, another depth address
-//   depth-same   3: same depth address, another colour address
+//   colour-same  0: same colour address, another depth address (4 cycles, the colour kept)
+//   depth-same   0: same depth address, another colour address (3 cycles, the depth kept)
 //   crossed      2: once the new depth range (512 bytes) lies inside the held colour range
 //                    (1024), once the new colour range lies inside the held depth range
 //   partial      1: colour ranges meet at different starts, with no cross overlap
 // The cycles run lowest-count kinds first and interleave them, so first-seen order differs from
-// frequency order: the most frequent pairs are resized 5, colour-same 4, depth-same 3 and, among
-// the three count-1 pairs (partial and both crossed directions), the first seen, partial 1.
+// frequency order: the most frequent pairs are resized 5 and, among the three count-1 pairs
+// (partial and both crossed directions), all three in first-seen order, partial first.
+// Loads, one for each buffer not held: each cycle loads the held pair's buffers and the new
+// pair's buffers but a kept one. The write drops the pairs it meets: in depth-same it meets only
+// the new colour, so the new pair and the kept depth go, and the held colour stays held for the
+// next depth-same cycle, which does not load it. Colour: resized 5 x (1024 + 512), colour-same
+// 4 x 1024, depth-same 2048 + 2 x 1024, crossed 2 x 1536, partial 2048 = 20992 bytes; depth:
+// resized 5 x 1536, colour-same 4 x 2048, depth-same 3 x 1024, crossed 2 x 1536, partial 2048 =
+// 24064 bytes; 51 buffers.
 #include <GLES3/gl32.h>
 
 #include "egl.h"
@@ -91,26 +100,33 @@ int main() {
     overlap_cycle(g, t, kResizedHeld, kResizedNew);
   }
 
-  const uint64_t want[profile::kOverlapKinds] = {5, 4, 3, 2, 1};
+  const uint64_t want[profile::kOverlapKinds] = {5, 0, 0, 2, 1};
   uint64_t total = 0;
   for (int i = 0; i < profile::kOverlapKinds; ++i) {
     CHECK(profile::overlaps[i] == want[i]);
     total += profile::overlaps[i];
   }
-  CHECK(total == 15);
-  CHECK(total == profile::loads[profile::kLoadOverlap].count);
+  CHECK(total == 8);
+  uint64_t loads = 0, colour = 0, depth = 0;
+  for (int i = 0; i < profile::kLoadCauses; ++i) {
+    loads += profile::loads[i].count;
+    colour += profile::loads[i].colour_bytes;
+    depth += profile::loads[i].depth_bytes;
+  }
+  CHECK(loads == 51 && colour == 20992 && depth == 24064);
 
   CHECK(profile::overlaps_frequent_n == 4);
   const profile::OverlapPair kTop[4] = {
       {kResizedHeld.colour, kResizedHeld.depth, kResizedHeld.w, kResizedHeld.h,
        kResizedNew.colour, kResizedNew.depth, kResizedNew.w, kResizedNew.h},
-      {kColourHeld.colour, kColourHeld.depth, kColourHeld.w, kColourHeld.h,
-       kColourNew.colour, kColourNew.depth, kColourNew.w, kColourNew.h},
-      {kDepthHeld.colour, kDepthHeld.depth, kDepthHeld.w, kDepthHeld.h,
-       kDepthNew.colour, kDepthNew.depth, kDepthNew.w, kDepthNew.h},
       {kPartialHeld.colour, kPartialHeld.depth, kPartialHeld.w, kPartialHeld.h,
-       kPartialNew.colour, kPartialNew.depth, kPartialNew.w, kPartialNew.h}};
-  const uint64_t kTopCount[4] = {5, 4, 3, 1};
+       kPartialNew.colour, kPartialNew.depth, kPartialNew.w, kPartialNew.h},
+      {kCrossedHeld.colour, kCrossedHeld.depth, kCrossedHeld.w, kCrossedHeld.h,
+       kCrossedNew.colour, kCrossedNew.depth, kCrossedNew.w, kCrossedNew.h},
+      {kCrossedReverseHeld.colour, kCrossedReverseHeld.depth, kCrossedReverseHeld.w,
+       kCrossedReverseHeld.h, kCrossedReverseNew.colour, kCrossedReverseNew.depth,
+       kCrossedReverseNew.w, kCrossedReverseNew.h}};
+  const uint64_t kTopCount[4] = {5, 1, 1, 1};
   for (int i = 0; i < 4; ++i) {
     const profile::OverlapPair& p = profile::overlaps_frequent[i].pair;
     CHECK(profile::overlaps_frequent[i].count == kTopCount[i]);
@@ -123,17 +139,19 @@ int main() {
   char line[1024];
   profile::format_overlaps(line, sizeof line);
   CHECK(strcmp(line,
-               "overlaps: resized 5, colour-same 4, depth-same 3, crossed 2, partial 1; "
+               "overlaps: resized 5, colour-same 0, depth-same 0, crossed 2, partial 1; "
                "frequent: (held 0x18010000 0x18011000 16x16 -> new 0x18010000 0x18011000 16x8) "
-               "5, (held 0x18020000 0x18022000 16x16 -> new 0x18020000 0x18023000 16x16) 4, "
-               "(held 0x18030000 0x18032000 16x16 -> new 0x18033000 0x18032000 16x16) 3, "
-               "(held 0x18050000 0x18051000 16x16 -> new 0x18050200 0x18052000 16x16) 1") == 0);
+               "5, (held 0x18050000 0x18051000 16x16 -> new 0x18050200 0x18052000 16x16) 1, "
+               "(held 0x18040000 0x18041000 16x16 -> new 0x18042000 0x18040200 16x8) 1, "
+               "(held 0x18044000 0x18045000 16x16 -> new 0x18045200 0x18046000 16x8) 1") == 0);
 
   // Nothing is counted while the profile is off, and reset() clears the counts and the list.
   profile::on = false;
   overlap_cycle(g, t, kPartialHeld, kPartialNew);
   CHECK(profile::overlaps[profile::kOverlapPartial] == 1);
-  CHECK(profile::loads[profile::kLoadOverlap].count == total);
+  uint64_t loads_off = 0;
+  for (int i = 0; i < profile::kLoadCauses; ++i) loads_off += profile::loads[i].count;
+  CHECK(loads_off == loads);
   CHECK(profile::overlaps_frequent_n == 4 && profile::overlaps_frequent[3].count == 1);
   profile::on = true;
   profile::reset();

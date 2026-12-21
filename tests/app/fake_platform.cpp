@@ -1012,7 +1012,7 @@ LoadStat loads[kLoadCauses]; // no targets here: no load or overlap is counted
 uint64_t overlaps[kOverlapKinds];
 OverlapFrequent overlaps_frequent[kOverlapFrequent];
 int overlaps_frequent_n = 0;
-void record_load(LoadCause, uint64_t) {}
+void record_load(LoadCause, bool, uint64_t) {}
 void format_loads(char* buf, unsigned long size) {
   if (size > 0) snprintf(buf, size, "loads: 0");
 }

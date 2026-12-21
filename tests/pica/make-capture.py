@@ -73,9 +73,9 @@ linear heap after applying every MEMORY record in order, then the last line.
              runs 0 to 0.5; DIR/want-bottom.png as computed here (the table read at each pixel
              centre's clamped W depth, with Z flip on the second half)
   overlaps   frame 2 draws into ten pairs in five disjoint regions, one each for the five kinds
-             of overlap drop (resized, colour-same, depth-same, crossed, partial), with no
-             writes marked changed: pica-replay frames counts each kind once and lists the four
-             most frequent pairs
+             of overlap (resized, colour-same, depth-same, crossed, partial), with no writes
+             marked changed: pica-replay frames counts a drop for resized, crossed and partial
+             once; colour-same and depth-same name a held buffer again and drop nothing
   cull       the same as triangle with FACECULLING_CONFIG 1, "Front Face (Counter Clockwise)"
              (3dbrew), and the second triangle's indices in the other order: the first runs
              counter-clockwise in the window's axes (x right, y up the rows) and is culled, the
@@ -402,8 +402,8 @@ TRI_SETUP = [(0x117, 0x2), (0x116, 0x3), (0x11B, 0), (0x11E, 0x0113F0F0), (0x06E
 CULL_ORDER = [0, 1, 2, 3, 5, 4]
 
 # The pairs of 'overlaps', each (width, height, colour address, depth address) in VRAM, two per
-# region: the second drops the first for one kind of overlap (resized, colour-same, depth-same,
-# crossed, partial).
+# region: the second meets the first in one kind of overlap (resized, colour-same, depth-same,
+# crossed, partial); in colour-same and depth-same it names a held buffer again, which stays.
 OVERLAP_PAIRS = [
     (16, 16, 0x18010000, 0x18011000),
     (16, 8, 0x18010000, 0x18011000),    # resized

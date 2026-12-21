@@ -84,31 +84,34 @@ extern DrawChanges changes;
 // <v> span <s>) b <n> ... buffer <n>".
 void format_changes(char* buf, unsigned long size);
 
-// Render-target loads from VRAM (targets.cpp, Targets::bind), by why the set being filled was
-// free: counted only while `on`, like the stages; reset() clears them.
+// Render-target loads from VRAM (targets.cpp, Targets::bind), one for each buffer loaded (a
+// colour or a depth buffer), by why the surface being filled was free: counted only while `on`,
+// like the stages; reset() clears them.
 enum LoadCause : int {
-  kLoadFirst,       // the set never held a pair: first use
-  kLoadEvict,       // all kSets pairs held; the one bound longest ago was evicted
-  kLoadOverlap,     // a held pair shared bytes with the new one and was dropped
-  kLoadWrite,       // a write in sync() dropped the held pair
-  kLoadInvalidate,  // FRAMEBUFFER_INVALIDATE dropped the pair
+  kLoadFirst,       // the surface never held a buffer: first use
+  kLoadEvict,       // all kSurfaces buffers held; the one bound longest ago was evicted
+  kLoadOverlap,     // a held buffer shared bytes with the new pair, not the same buffer, and was
+                    // dropped
+  kLoadWrite,       // a write in sync() dropped the held buffer
+  kLoadInvalidate,  // FRAMEBUFFER_INVALIDATE dropped the pair's buffers
   kLoadCauses
 };
 struct LoadStat {
-  uint64_t count;          // loads in this cause
+  uint64_t count;          // buffers loaded in this cause
   uint64_t colour_bytes;   // bytes loaded from VRAM, colour
   uint64_t depth_bytes;    // bytes loaded from VRAM, depth and stencil
 };
 extern LoadStat loads[kLoadCauses];
-// Adds one load of `bytes` colour and `bytes` depth/stencil bytes for `cause`, while `on`.
-void record_load(LoadCause cause, uint64_t bytes);
+// Adds one load of a buffer of `bytes`, depth/stencil when `depth`, else colour, for `cause`,
+// while `on`.
+void record_load(LoadCause cause, bool depth, uint64_t bytes);
 // One line: "loads: first <n> (<c> colour, <d> depth bytes), evict ..., overlap ..., write ...,
 // invalidate ...".
 void format_loads(char* buf, unsigned long size);
 
-// Render-target overlap drops (targets.cpp, Targets::bind) by the relation of the dropped held
-// pair to the new pair, beside the loads' causes: counted only while `on`, like the stages;
-// reset() clears them. Ordered: the first matching kind is counted.
+// Render-target overlap drops (targets.cpp, Targets::bind): each held pair that loses a buffer
+// for sharing bytes with the new pair, by the relation of that pair to the new pair, beside the
+// loads' causes: counted only while `on`, like the stages; reset() clears them. Ordered: the first matching kind is counted.
 enum OverlapKind : int {
   kOverlapResized,     // same colour and depth addresses, other width or height
   kOverlapColourSame,  // same colour address, other depth address
