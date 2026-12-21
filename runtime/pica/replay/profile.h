@@ -108,8 +108,11 @@ void record_load(LoadCause cause, bool depth, uint64_t bytes);
 // Writes that cleared a held colour buffer in GL instead of dropping it (targets.cpp,
 // Targets::sync: a fill over the whole buffer), counted only while `on`; reset() clears it.
 extern uint64_t gl_fills;
+// Buffers bound at another height in the place of a held one whose shared rows were copied in GL
+// (targets.cpp, Targets::bind), counted only while `on`; reset() clears it.
+extern uint64_t gl_resizes;
 // One line: "loads: first <n> (<c> colour, <d> depth bytes), evict ..., overlap ..., write ...,
-// invalidate ...; fills in GL <n>".
+// invalidate ...; fills in GL <n>, resized in GL <n>".
 void format_loads(char* buf, unsigned long size);
 
 // Render-target overlap drops (targets.cpp, Targets::bind): each held pair that loses a buffer

@@ -400,7 +400,7 @@ set +e
 "$PR" frames "$FIX/rec-triangle" 0 3 >"$FIX/rec-triangle.loads" 2>&1; flrc=$?
 set -e
 if [ "$flrc" -eq 0 ] &&
-   grep -qx 'pica-replay: frames 0-3: loads: first 2 (307200 colour, 307200 depth bytes), evict 0 (0 colour, 0 depth bytes), overlap 0 (0 colour, 0 depth bytes), write 0 (0 colour, 0 depth bytes), invalidate 0 (0 colour, 0 depth bytes); fills in GL 0' "$FIX/rec-triangle.loads"; then
+   grep -qx 'pica-replay: frames 0-3: loads: first 2 (307200 colour, 307200 depth bytes), evict 0 (0 colour, 0 depth bytes), overlap 0 (0 colour, 0 depth bytes), write 0 (0 colour, 0 depth bytes), invalidate 0 (0 colour, 0 depth bytes); fills in GL 0, resized in GL 0' "$FIX/rec-triangle.loads"; then
   echo "ok:   pica-replay frames prints the render-target load counts by cause"
 else
   echo "FAIL: pica-replay frames load counts (exit $flrc):"; sed 's/^/      /' "$FIX/rec-triangle.loads"; fail=1

@@ -16,12 +16,13 @@
 // frequency order: the most frequent pairs are resized 5 and, among the three count-1 pairs
 // (partial and both crossed directions), all three in first-seen order, partial first.
 // Loads, one for each buffer not held: each cycle loads the held pair's buffers and the new
-// pair's buffers but a kept one. The write drops the pairs it meets: in depth-same it meets only
-// the new colour, so the new pair and the kept depth go, and the held colour stays held for the
-// next depth-same cycle, which does not load it. Colour: resized 5 x (1024 + 512), colour-same
-// 4 x 1024, depth-same 2048 + 2 x 1024, crossed 2 x 1536, partial 2048 = 20992 bytes; depth:
-// resized 5 x 1536, colour-same 4 x 2048, depth-same 3 x 1024, crossed 2 x 1536, partial 2048 =
-// 24064 bytes; 51 buffers.
+// pair's buffers but a kept one, and but the resized pair's, whose 8 rows are taken from the
+// held 16x16 in GL. The write drops the pairs it meets: in depth-same it meets only the new
+// colour, so the new pair and the kept depth go, and the held colour stays held for the next
+// depth-same cycle, which does not load it. Colour: resized 5 x 1024, colour-same 4 x 1024,
+// depth-same 2048 + 2 x 1024, crossed 2 x 1536, partial 2048 = 18432 bytes; depth: resized
+// 5 x 1024, colour-same 4 x 2048, depth-same 3 x 1024, crossed 2 x 1536, partial 2048 = 21504
+// bytes; 41 buffers, and 10 taken in GL.
 #include <GLES3/gl32.h>
 
 #include "egl.h"
@@ -113,7 +114,7 @@ int main() {
     colour += profile::loads[i].colour_bytes;
     depth += profile::loads[i].depth_bytes;
   }
-  CHECK(loads == 51 && colour == 20992 && depth == 24064);
+  CHECK(loads == 41 && colour == 18432 && depth == 21504 && profile::gl_resizes == 10);
 
   CHECK(profile::overlaps_frequent_n == 4);
   const profile::OverlapPair kTop[4] = {
