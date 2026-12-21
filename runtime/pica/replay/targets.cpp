@@ -888,13 +888,16 @@ bool Targets::sync(uint32_t addr, uint32_t size, bool write, const uint8_t* byte
       memcmp(bytes, bytes + 4, size - 4) == 0)
     for (int k = 0; k < kSurfaces; ++k) {
       Surface& u = surf_[k];
-      if (!u.held || u.depth || u.changed || u.addr < addr ||
+      if (!u.held || u.changed || u.addr < addr ||
           uint64_t(u.addr) + uint64_t(u.width) * u.height * 4 > uint64_t(addr) + size)
         continue;
       uint32_t v;
       memcpy(&v, bytes, 4);
+      // A depth buffer only at depth 0 or 0xFFFFFF: GL's 0.0 and 1.0, which its conversion to
+      // 24 bits gives exactly; a float between may round to a neighbour.
+      if (u.depth && (v & 0xFFFFFF) != 0 && (v & 0xFFFFFF) != 0xFFFFFF) continue;
       held();  // the pipeline's held draw first (before_gl)
-      if (!clear_colour(u, to_gl(v, true))) return false;
+      if (!(u.depth ? clear_depth(u, v) : clear_colour(u, to_gl(v, true)))) return false;
       u.unwritten = false;
       filled[k] = true;
       if (profile::on) ++profile::gl_fills;
@@ -1215,6 +1218,34 @@ bool Targets::clear_colour(Surface& u, uint32_t rgba) {
   restore(saved);
   ++restores_;  // state_restores()
   if (!ok) gl_failure_ = "clearing a colour buffer for a fill failed in GL";
+  return ok;
+}
+
+// The VRAM word `word` holds depth in bits 0-23 and stencil in 24-31 (copy(), to_gl()).
+bool Targets::clear_depth(Surface& u, uint32_t word) {
+  if (read_fbo_ == 0) glGenFramebuffers(1, &read_fbo_);
+  Saved saved;
+  save(&saved);
+  GLboolean depth_mask = GL_TRUE;
+  GLint stencil_mask = 0xFF;
+  glGetBooleanv(GL_DEPTH_WRITEMASK, &depth_mask);
+  glGetIntegerv(GL_STENCIL_WRITEMASK, &stencil_mask);
+  glBindFramebuffer(GL_FRAMEBUFFER, read_fbo_);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, u.texture, 0);
+  glDisable(GL_SCISSOR_TEST);
+  glDepthMask(GL_TRUE);
+  glStencilMask(0xFF);
+  glClearBufferfi(GL_DEPTH_STENCIL, 0, (word & 0xFFFFFF) == 0 ? 0.0f : 1.0f, GLint(word >> 24));
+  bool ok = gl_ok();
+  // write_back() reads colour from this framebuffer object: no depth attachment left behind.
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
+  glDepthMask(depth_mask);
+  glStencilMask(GLuint(stencil_mask));
+  restore(saved);
+  ++restores_;  // state_restores()
+  ok = gl_ok() && ok;
+  if (!ok) gl_failure_ = "clearing a depth buffer for a fill failed in GL";
   return ok;
 }
 

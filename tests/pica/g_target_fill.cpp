@@ -1,7 +1,8 @@
 // A fill over a held colour buffer (runtime/pica/replay/targets.h, Targets::sync with the
 // writer's bytes): a write that repeats one 32-bit word over exactly the buffer clears it in GL,
-// keeps it and its pair held (no load) and leaves it owing VRAM nothing; a write that is not
-// such a fill drops the pair as before. 16x16 buffers, 1024 bytes each; the counts below are
+// keeps it and its pair held (no load) and leaves it owing VRAM nothing; a depth buffer only
+// when the word's depth is 0 or 0xFFFFFF (exact in GL). A write that is not such a fill drops the
+// pair as before. 16x16 buffers, 1024 bytes each; the counts below are
 // worked out by hand.
 #include <GLES3/gl32.h>
 
@@ -122,21 +123,43 @@ int main() {
   CHECK(t.bind(g) == pica::kNumRegs);
   CHECK(loads() == 8);
   put(g, 0x111, 1);
-  // A uniform fill over the depth buffer: dropped as before (only colour is cleared in GL).
+  // A uniform fill over the depth buffer at a depth between (0x223344): dropped as before.
   CHECK(t.sync(kDepth, kBytes, true, fill));
   CHECK(t.bind(g) == pica::kNumRegs);
   CHECK(loads() == 10);
   CHECK(profile::gl_fills == 1);
+  put(g, 0x111, 1);
+  // At depth 0xFFFFFF, stencil 0x5A (VRAM word 0x5AFFFFFF), then depth 0, stencil 0x01: each
+  // cleared in GL (GL word depth << 8 | stencil), the pair still held, nothing loaded.
+  const uint32_t words[2] = {0x5AFFFFFFu, 0x01000000u};
+  for (int i = 0; i < 2; ++i) {
+    static uint8_t dfill[kBytes];
+    for (uint32_t b = 0; b < kBytes; b += 4) memcpy(dfill + b, &words[i], 4);
+    CHECK(t.sync(kDepth, kBytes, true, dfill));
+    write(kDepth, dfill, kBytes);
+    CHECK(profile::gl_fills == uint64_t(2 + i));
+    CHECK(t.bind(g) == pica::kNumRegs);
+    CHECK(loads() == 10);
+    static uint32_t got[kW * kH];
+    glReadPixels(0, 0, kW, kH, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, got);
+    CHECK(glGetError() == GL_NO_ERROR);
+    for (uint32_t p = 0; p < kW * kH; ++p) CHECK(got[p] == ((words[i] & 0xFFFFFF) << 8 | words[i] >> 24));
+    put(g, 0x111, 1);
+  }
+  // The bind marked depth changed, the flush owed: the end writes GL's depth back, the same word.
+  CHECK(t.finish());
+  CHECK(word(kDepth, 0) == 0x01000000u && word(kDepth, kW * kH - 1) == 0x01000000u);
+  CHECK(t.bind(g) == pica::kNumRegs);
   // A fill over a colour buffer drawn into and not flushed cannot go on, as any writer there.
   paint(0x01020304u);
   CHECK(!t.sync(kColour, kBytes, true, fill));
-  CHECK(profile::gl_fills == 1);
+  CHECK(profile::gl_fills == 3);
   put(g, 0x111, 1);
   CHECK(t.finish());
 
   char line[512];
   profile::format_loads(line, sizeof line);
-  CHECK(strstr(line, "; fills in GL 1") != nullptr);
+  CHECK(strstr(line, "; fills in GL 3,") != nullptr);
   glFinish();
   return pass("target_fill");
 }
