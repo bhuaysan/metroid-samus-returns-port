@@ -1,7 +1,8 @@
-// The render-target loads counted by cause (runtime/pica/replay/profile.h, targets.cpp): a pair
-// loaded into a set that was never used (first use), into the set of a pair evicted because kSets
-// pairs were held, dropped for sharing bytes with the new pair, dropped by a write in sync(), and
-// dropped by FRAMEBUFFER_INVALIDATE. A w x h pair is w * h * 4 bytes each of colour and depth:
+// The render-target loads counted by cause (runtime/pica/replay/profile.h, targets.cpp), one for
+// each buffer loaded: into a surface that was never used (first use), into the surface of a
+// buffer evicted because kSurfaces buffers were held, dropped for sharing bytes with the new
+// pair, dropped by a write in sync() (with its pair), and dropped by FRAMEBUFFER_INVALIDATE. A
+// w x h pair is w * h * 4 bytes each of colour and depth:
 // 16x16 = 1024, 32x16 = 2048, 32x8 = 1024, 16x8 = 512 and 8x8 = 256; the counts and bytes below
 // are worked out by hand.
 #include <GLES3/gl32.h>
@@ -40,11 +41,11 @@ void bind_and_flush(pica::Gpu& g, targets::Targets& t) {
 struct Expected {
   uint64_t count, colour, depth;
 };
-const Expected kFirst{4, 3328, 3328};
-const Expected kEvict{1, 2048, 2048};
-const Expected kOverlap{1, 512, 512};
-const Expected kWrite{1, 256, 256};
-const Expected kInvalidate{1, 1024, 1024};
+const Expected kFirst{8, 3328, 3328};
+const Expected kEvict{2, 2048, 2048};
+const Expected kOverlap{2, 512, 512};
+const Expected kWrite{2, 256, 256};
+const Expected kInvalidate{2, 1024, 1024};
 
 }  // namespace
 
@@ -60,9 +61,9 @@ int main() {
   pica::Gpu g;
   targets::Targets t(vram);
   g.set_renderer(&t);
-  // Four disjoint pairs first use the four sets: 16x16 (1024 bytes each way) twice, 32x8 (1024
-  // bytes each way) once and 8x8 (256 bytes each way) once, 3328 bytes in all. The 32x8 pair in
-  // set 2 and the 8x8 pair in set 3 are kept for the invalidate and write cases below.
+  // Four disjoint pairs first use the eight surfaces: 16x16 (1024 bytes each way) twice, 32x8
+  // (1024 bytes each way) once and 8x8 (256 bytes each way) once, 3328 bytes in all. The 32x8
+  // pair and the 8x8 pair are kept for the invalidate and write cases below.
   const uint32_t colour[5] = {0x18100000, 0x18102000, 0x18104000, 0x18106000, 0x18108000};
   const uint32_t depth[5] = {0x18101000, 0x18103000, 0x18105000, 0x18107000, 0x18109000};
   setup_at(g, 16, 16, colour[0], depth[0]);
@@ -73,23 +74,24 @@ int main() {
   bind_and_flush(g, t);
   setup_at(g, 8, 8, colour[3], depth[3]);
   bind_and_flush(g, t);
-  // The fifth disjoint pair, 32x16 = 2048 bytes each way, evicts the pair bound longest ago (the
-  // 16x16 pair in set 0).
+  // The fifth disjoint pair, 32x16 = 2048 bytes each way, evicts the two buffers bound longest
+  // ago (the first 16x16 pair).
   setup_at(g, 32, 16, colour[4], depth[4]);
   bind_and_flush(g, t);
-  // A 16x8 pair (512 bytes each way) at the second pair's addresses shares bytes with it: the
-  // held pair is dropped for the overlap and the new pair loads into its set.
+  // A 16x8 pair (512 bytes each way) at the second pair's addresses shares bytes with it, not the
+  // same buffers: the held buffers are dropped for the overlap and the new ones load into their
+  // surfaces.
   setup_at(g, 16, 8, colour[1], depth[1]);
   bind_and_flush(g, t);
-  // A write over the held 8x8 pair's bytes in sync() drops it; binding its registers again loads
-  // 256 bytes each way into the set it left.
+  // A write over the held 8x8 pair's colour bytes in sync() drops the pair; binding its
+  // registers again loads 256 bytes each way into the surfaces it left.
   CHECK(t.sync(colour[3] + 4, 4, true));
   setup_at(g, 8, 8, colour[3], depth[3]);
   CHECK(t.bind(g) == pica::kNumRegs);
-  // Flush the reloaded 8x8 pair so the bind can move to the held 32x8 pair in set 2. A reader of
-  // set 2 writes back its flushed bytes and clears them from unwritten (no load), so the bind
-  // that marks set 2 changed does not meet the after-flush state; INVALIDATE then drops it, and
-  // binding its registers again loads 1024 bytes each way into the set it left.
+  // Flush the reloaded 8x8 pair so the bind can move to the held 32x8 pair. A reader of its
+  // colour writes back the pair's flushed bytes and clears them from unwritten (no load), so the
+  // bind that marks it changed does not meet the after-flush state; INVALIDATE then drops it, and
+  // binding its registers again loads 1024 bytes each way into the surfaces it left.
   put(g, 0x111, 1);
   CHECK(g.status().stop == pica::Stop::kNone);
   CHECK(t.sync(colour[2], 4, false));
@@ -109,12 +111,12 @@ int main() {
     total += s.count;
   }
   CHECK(total == profile::count[profile::kLoad]);
-  CHECK(total == 8);
+  CHECK(total == 16);
   char line[512];
   profile::format_loads(line, sizeof line);
-  CHECK(strcmp(line, "loads: first 4 (3328 colour, 3328 depth bytes), evict 1 (2048 colour, "
-                     "2048 depth bytes), overlap 1 (512 colour, 512 depth bytes), write 1 (256 "
-                     "colour, 256 depth bytes), invalidate 1 (1024 colour, 1024 depth bytes)") == 0);
+  CHECK(strcmp(line, "loads: first 8 (3328 colour, 3328 depth bytes), evict 2 (2048 colour, "
+                     "2048 depth bytes), overlap 2 (512 colour, 512 depth bytes), write 2 (256 "
+                     "colour, 256 depth bytes), invalidate 2 (1024 colour, 1024 depth bytes)") == 0);
 
   // Nothing is counted while the profile is off, and reset() clears the counts.
   put(g, 0x111, 1);  // flush the current pair so the next bind can move to another one
@@ -125,7 +127,7 @@ int main() {
   uint64_t after_off = 0;
   for (int i = 0; i < profile::kLoadCauses; ++i) after_off += profile::loads[i].count;
   CHECK(after_off == total);
-  CHECK(profile::loads[profile::kLoadFirst].count == 4 &&
+  CHECK(profile::loads[profile::kLoadFirst].count == 8 &&
         profile::loads[profile::kLoadFirst].colour_bytes == 3328);
   profile::on = true;
   profile::reset();
