@@ -587,6 +587,7 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
       if (!shares) continue;
       if (!write_back(s)) return 0x111;
       s.held = false;
+      s.drop = profile::kLoadOverlap;
     }
     // A pair not held, else the one bound longest ago, written back first.
     i = 0;
@@ -598,8 +599,11 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
       if (set_[j].bound < set_[i].bound) i = j;
     }
     Set& s = set_[i];
-    if (s.held && !write_back(s)) return 0x111;
-    s.held = false;
+    if (s.held) {
+      if (!write_back(s)) return 0x111;
+      s.held = false;
+      s.drop = profile::kLoadEvict;
+    }
     if (s.fbo == 0) {
       glGenFramebuffers(1, &s.fbo);
       glGenTextures(1, &s.colour);
@@ -631,8 +635,11 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
     // The load reads VRAM: a transfer's output held in GL there reaches it first.
     if (!sync(fb.colour_addr, uint32_t(bytes), false) || !sync(fb.depth_addr, uint32_t(bytes), false))
       return 0x111;
+    const profile::LoadCause cause =
+        s.drop < 0 ? profile::kLoadFirst : static_cast<profile::LoadCause>(s.drop);
     profile::gpu_wait();
     profile::Scope load(profile::kLoad);
+    profile::record_load(cause, bytes);
     // At a scale the 1x pixels go up nearest (upscale()) into `big`, the GL size.
     uint32_t* linear = static_cast<uint32_t*>(malloc(size_t(w) * h * 4));
     uint32_t* big = scale.one() ? linear : static_cast<uint32_t*>(malloc(size_t(gw) * gh * 4));
@@ -733,6 +740,7 @@ bool Targets::invalidate(const pica::Gpu&, uint32_t* stop) {
   held();  // the pipeline's held draw first (before_gl)
   if (!write_back(s)) return false;
   s.held = s.changed[0] = s.changed[1] = false;
+  s.drop = profile::kLoadInvalidate;
   return true;
 }
 
@@ -772,7 +780,10 @@ bool Targets::sync(uint32_t addr, uint32_t size, bool write) {
       held();  // the pipeline's held draw first (before_gl)
       if (!write_back(s)) return false;
     }
-    if (write && hit) s.held = false;
+    if (write && hit) {
+      s.held = false;
+      s.drop = profile::kLoadWrite;
+    }
   }
   // A transfer's output held in GL reaches memory before anything reads it, or writes part of
   // it; a writer of all of it makes it nothing.

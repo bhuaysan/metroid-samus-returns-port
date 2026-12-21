@@ -999,10 +999,16 @@ void reset() {
   for (uint64_t& v : ns) v = 0;
   for (uint64_t& v : count) v = 0;
   query_ns = query_count = 0;
+  memset(loads, 0, sizeof loads);
 }
 DrawChanges changes; // no pipeline here: nothing counts draws
 void format_changes(char* buf, unsigned long size) {
   if (size > 7) memcpy(buf, "0 draws", 8);
+}
+LoadStat loads[kLoadCauses]; // no targets here: no load is counted
+void record_load(LoadCause, uint64_t) {}
+void format_loads(char* buf, unsigned long size) {
+  if (size > 0) snprintf(buf, size, "loads: 0");
 }
 // Slow texture misses: no textures here, so none is kept; the memory counters are
 // never readable, so a measured run says so (t_app measure-pictures).

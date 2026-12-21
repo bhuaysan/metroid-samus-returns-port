@@ -3056,6 +3056,9 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
           double(p[profile::kDepthPass]) / f, double(p[profile::kDetileDepth]) / f,
           double(p[profile::kTransfer]) / f, double(app_shown) / f, double(app_present) / f,
           double(app_swap) / f);
+      char loads_line[512];
+      profile::format_loads(loads_line, sizeof loads_line);
+      LOG("MEASURE %s", loads_line);
     }
     if (g_opt.profile != 0) {
       char changed[1024]; // per draw what changed since the draw before (profile.h)
