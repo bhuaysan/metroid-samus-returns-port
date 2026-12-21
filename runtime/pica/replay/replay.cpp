@@ -257,9 +257,11 @@ uint32_t physical(uint32_t addr) {
 
 // Before a reader (`write` false) or a writer of `size` bytes at `addr` (place() found them): the
 // GL targets write back what they owe memory there (Targets::sync), a flush's buffers in VRAM or
-// a transfer's output in either. False when the targets cannot (a write over draws not flushed).
-bool sync(State& s, uint32_t addr, uint32_t size, bool write) {
-  return s.targets->sync(physical(addr), size, write);
+// a transfer's output in either; a writer's `bytes`, when known (a MEMORY record), let a fill of a
+// held colour buffer clear it in GL. False when the targets cannot (a write over draws not
+// flushed).
+bool sync(State& s, uint32_t addr, uint32_t size, bool write, const uint8_t* bytes = nullptr) {
+  return s.targets->sync(physical(addr), size, write, bytes);
 }
 
 // Bytes [addr, addr + size) written (a MEMORY record, a DisplayTransfer's output): each loaded
@@ -482,7 +484,7 @@ bool act(State& s, const uint8_t* r, uint32_t k, uint32_t index, bool* stop) {
     return bad("pica: STOP MEMORY 0x%08X+0x%X outside VRAM and the linear heap frame %u", addr,
                size, k);
   }
-  if (!sync(s, addr, size, true)) {
+  if (!sync(s, addr, size, true, r + 16)) {
     *stop = s.targets->gl_failure() == nullptr;
     if (!*stop)
       return bad("GL: frame %u MEMORY 0x%08X+0x%X: %s", k, addr, size, s.targets->gl_failure());

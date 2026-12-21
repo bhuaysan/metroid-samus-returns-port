@@ -1008,7 +1008,8 @@ DrawChanges changes; // no pipeline here: nothing counts draws
 void format_changes(char* buf, unsigned long size) {
   if (size > 7) memcpy(buf, "0 draws", 8);
 }
-LoadStat loads[kLoadCauses]; // no targets here: no load or overlap is counted
+LoadStat loads[kLoadCauses];
+uint64_t gl_fills = 0; // no targets here: no load or overlap is counted
 uint64_t overlaps[kOverlapKinds];
 OverlapFrequent overlaps_frequent[kOverlapFrequent];
 int overlaps_frequent_n = 0;
