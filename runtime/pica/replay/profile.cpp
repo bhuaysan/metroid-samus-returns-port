@@ -232,7 +232,7 @@ void reset() {
 
 void format_loads(char* buf, unsigned long size) {
   static const char* const kName[kLoadCauses] = {"first", "evict", "overlap", "write",
-                                                 "invalidate"};
+                                                 "invalidate", "aside"};
   int at = snprintf(buf, size, "loads:");
   for (int i = 0; i < kLoadCauses && at > 0 && size_t(at) < size; ++i)
     at += snprintf(buf + at, size - size_t(at),

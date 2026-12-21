@@ -94,6 +94,8 @@ enum LoadCause : int {
                     // dropped
   kLoadWrite,       // a write in sync() dropped the held buffer
   kLoadInvalidate,  // FRAMEBUFFER_INVALIDATE dropped the pair's buffers
+  kLoadAside,       // only the rows a new buffer lacks, its shared rows taken from a set-aside
+                    // copy at another height in GL
   kLoadCauses
 };
 struct LoadStat {
@@ -111,11 +113,11 @@ extern uint64_t gl_fills;
 // Buffers whose flushed bytes were set aside in GL at a pair switch instead of read back
 // (targets.cpp, Targets::set_aside)
 extern uint64_t gl_asides;
-// Buffers bound at another height in the place of a held one whose shared rows were copied in GL
-// (targets.cpp, Targets::bind), counted only while `on`; reset() clears it.
+// Buffers bound at another height in the place of a held or set-aside one whose shared rows were
+// copied in GL (targets.cpp, Targets::bind), counted only while `on`; reset() clears it.
 extern uint64_t gl_resizes;
 // One line: "loads: first <n> (<c> colour, <d> depth bytes), evict ..., overlap ..., write ...,
-// invalidate ...; fills in GL <n>, resized in GL <n>".
+// invalidate ..., aside ...; fills in GL <n>, resized in GL <n>, set aside in GL <n>".
 void format_loads(char* buf, unsigned long size);
 
 // Render-target overlap drops (targets.cpp, Targets::bind): each held pair that loses a buffer
