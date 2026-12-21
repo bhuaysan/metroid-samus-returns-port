@@ -46,6 +46,7 @@ const Expected kEvict{2, 2048, 2048};
 const Expected kOverlap{2, 512, 512};
 const Expected kWrite{2, 256, 256};
 const Expected kInvalidate{2, 1024, 1024};
+const Expected kAside{0, 0, 0};
 
 }  // namespace
 
@@ -101,7 +102,8 @@ int main() {
   CHECK(g.status().stop == pica::Stop::kNone);
   CHECK(t.bind(g) == pica::kNumRegs);
 
-  const Expected want[profile::kLoadCauses] = {kFirst, kEvict, kOverlap, kWrite, kInvalidate};
+  const Expected want[profile::kLoadCauses] = {kFirst, kEvict, kOverlap, kWrite, kInvalidate,
+                                               kAside};
   uint64_t total = 0;
   for (int i = 0; i < profile::kLoadCauses; ++i) {
     const profile::LoadStat& s = profile::loads[i];
@@ -116,8 +118,9 @@ int main() {
   profile::format_loads(line, sizeof line);
   CHECK(strcmp(line, "loads: first 8 (3328 colour, 3328 depth bytes), evict 2 (2048 colour, "
                      "2048 depth bytes), overlap 2 (512 colour, 512 depth bytes), write 2 (256 "
-                     "colour, 256 depth bytes), invalidate 2 (1024 colour, 1024 depth bytes); fills in "
-                     "GL 0, resized in GL 0, set aside in GL 0") == 0);
+                     "colour, 256 depth bytes), invalidate 2 (1024 colour, 1024 depth bytes), "
+                     "aside 0 (0 colour, 0 depth bytes); fills in GL 0, resized in GL 0, set aside "
+                     "in GL 0") == 0);
 
   // Nothing is counted while the profile is off, and reset() clears the counts.
   put(g, 0x111, 1);  // flush the current pair so the next bind can move to another one
