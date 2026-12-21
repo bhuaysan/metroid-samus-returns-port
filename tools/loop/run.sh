@@ -47,6 +47,9 @@
 #   OKARINA=~/Projekte/Okarina-RGDS   the reference checkout; empty: none
 #   OKARINA_COMMIT=6fb560d... the commit of it the sessions see
 #   SKILLS=~/.agents/skills   the skills; a session gets the ones its kind names, read-only
+#   LOOP_CCACHE=~/.cache/msr-loop-ccache   the sessions' ccache directory (made if missing). It is
+#                             the loop's own: nothing a session writes reaches a build outside the
+#                             sandbox. The driver's own checks build without a cache.
 #   RETRY_WAITS="60 300 900 1800 3600"   seconds between the tries when the model API does not answer
 #   SANDBOX=tools/loop/sandbox.sh     the sandbox (the tests use a stand-in)
 set -eu
@@ -86,6 +89,7 @@ OKARINA=${OKARINA-$HOME/Projekte/Okarina-RGDS}
 OKARINA_COMMIT=${OKARINA_COMMIT:-6fb560d253cab814765f3bec71058ef5c8ed8950}
 OKARINA_REF="$TREES/okarina-ref"
 SKILLS=${SKILLS:-$HOME/.agents/skills}
+LOOP_CCACHE=${LOOP_CCACHE:-$HOME/.cache/msr-loop-ccache}
 RETRY_WAITS=${RETRY_WAITS-60 300 900 1800 3600}
 SANDBOX=${SANDBOX:-$ROOT/tools/loop/sandbox.sh}
 
@@ -264,7 +268,8 @@ one_session() {
   kind=$1 limit=$2; shift 2
   set -- -- "$@"
   for skill in $skills; do set -- --ro "$SKILLS/$skill" "/skills/$skill" "$@"; done
-  with_sources "$limit" "$tree" --net --out "$out" --ro "$run/in" /in "$@" \
+  mkdir -p "$LOOP_CCACHE"
+  with_sources "$limit" "$tree" --net --out "$out" --ccache "$LOOP_CCACHE" --ro "$run/in" /in "$@" \
     >"$here/events.jsonl" 2>"$here/stderr.log" || status=$?
   seconds=$(( $(date +%s) - start ))
 

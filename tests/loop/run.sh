@@ -180,7 +180,7 @@ loop_run() {
   LOG=$LP/$1; shift
   mkdir -p "$LOG"; : >"$LOG/created"; : >"$LOG/plans"; : >"$LOG/plays"
   : >"$LOG/reviews"; : >"$LOG/gh"; : >"$LOG/git"; : >"$LOG/sandbox"; : >"$LOG/preflight"; : >"$LOG/public"
-  (cd "$LP/repo" && env PATH="$LP/stub:$PATH" FAKE_LOG="$LOG" SANDBOX="$LP/stub/sandbox.sh" \
+  (cd "$LP/repo" && env PATH="$LP/stub:$PATH" FAKE_LOG="$LOG" SANDBOX="$LP/stub/sandbox.sh" LOOP_CCACHE="$LP/ccache" \
     IMPORT="$LP/import" OKARINA= SKILLS="$LP/skills" RETRY_WAITS= NET_WAITS= FAKE_STATE_DIR="$LP/states" MERGE_WAIT=0 PLAN=0 DRY_RUN=0 MAX_TICKETS=1 \
     LOADAVG="$LP/load-low" LOAD_LIMIT=8 QUIET_WAIT=0 "$@" \
     sh tools/loop/run.sh)
@@ -247,6 +247,12 @@ check "each kind of session gets its skills, and no other" \
   sh -c 'grep -q -- "--skill /skills/tdd --skill /skills/diagnosing-bugs --skill /skills/codebase-design --mode" "$1/sandbox" &&
     grep -q -- "--ro $2/code-review /skills/code-review --net\|--no-skills .*--skill /skills/code-review --mode" "$1/sandbox" &&
     ! grep -q "/skills/retro\|/skills/to-tickets" "$1/sandbox"' _ "$LP/pr" "$LP/skills"
+
+check "the sessions get the loop's own ccache directory, the driver's preflight none" \
+  sh -c '[ -d "$2" ] && grep -- "--net" "$1/sandbox" | grep -q -- "--ccache $2 " &&
+    ! grep -- "--net" "$1/sandbox" | grep -vq -- "--ccache $2 " &&
+    grep -q "tools/preflight.sh" "$1/sandbox" && ! grep "tools/preflight.sh" "$1/sandbox" | grep -q -- "--ccache"' \
+  _ "$LP/pr" "$LP/ccache"
 
 check "the reviewer gets the rules, the ticket and the pull request's text" \
   sh -c 'grep -q "/out/verdict" "$1" && grep -q "Ticket body" "$1" && grep -q "Change, evidence, risk" "$1"' \
@@ -788,7 +794,7 @@ mile() {
   M=$MS/log/$1 which=""; shift
   case "${1:-}" in [0-9]*|-*) which=$1; shift ;; esac
   mkdir -p "$M"; : >"$M/reviews"; : >"$MS/gh/log"
-  (cd "$MS/repo" && env PATH="$MS/bin:$PATH" FAKE_GH="$MS/gh" FAKE_LOG="$M" SANDBOX="$LP/stub/sandbox.sh" IMPORT="$LP/import" \
+  (cd "$MS/repo" && env PATH="$MS/bin:$PATH" FAKE_GH="$MS/gh" FAKE_LOG="$M" SANDBOX="$LP/stub/sandbox.sh" LOOP_CCACHE="$LP/ccache" IMPORT="$LP/import" \
     OKARINA= SKILLS="$LP/skills" RETRY_WAITS= NET_WAITS= MERGE_WAIT=0 NO_INHIBIT=1 FAKE_SESSION="$MS/work" FAKE_PLAN="$MS/plan" \
     FAKE_STOP="$ARB" FAKE_EVENTS="$EV" "$@" sh tools/loop/start.sh $which)
 }
@@ -1133,6 +1139,15 @@ expect 0 "the sandbox shows the Android SDK's NDK, build tools and platforms rea
 expect 0 "but not its platform-tools (adb), cmdline-tools (downloads) or licenses" \
   env ANDROID_SDK="$SB/sdk" PI_HOME="$SB/pi" sh tools/loop/sandbox.sh "$SB/tree" -- sh -c '
     [ ! -e "$1/platform-tools" ] && [ ! -e "$1/cmdline-tools" ] && [ ! -e "$1/licenses" ]' _ "$SB/sdk"
+mkdir -p "$SB/ccache"
+expect 0 "with --ccache the sandbox shows the directory writable as ccache's, and it keeps what was written" \
+  box --ccache "$SB/ccache" "$SB/tree" -- sh -c '
+    [ "$CCACHE_DIR" = "$HOME/.cache/ccache" ] && [ -z "${CCACHE_DISABLE:-}" ] && echo hit >"$CCACHE_DIR/entry"'
+check "and the entry is there afterwards" grep -qx hit "$SB/ccache/entry"
+expect 0 "without --ccache a build in the sandbox compiles without a cache" \
+  box "$SB/tree" -- sh -c '[ "$CCACHE_DISABLE" = 1 ] && [ -z "${CCACHE_DIR:-}" ] && [ ! -e "$HOME/.cache/ccache" ]'
+expect 2 "the sandbox refuses a ccache directory that does not exist" box --ccache "$SB/none" "$SB/tree" -- true
+check "and names it" sh -c 'case "$1" in *"sandbox: STOP no such directory: $2"*) ;; *) exit 1 ;; esac' _ "$LAST_OUT" "$SB/none"
 expect 0 "the sandbox has no network without --net" \
   box "$SB/tree" -- python3 -c 'import os; assert os.listdir("/sys/class/net") == ["lo"] if os.path.isdir("/sys/class/net") else open("/proc/net/dev").read().count(":") == 1'
 
