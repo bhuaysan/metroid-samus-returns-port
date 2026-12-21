@@ -108,6 +108,9 @@ void record_load(LoadCause cause, bool depth, uint64_t bytes);
 // Writes that cleared a held colour or depth buffer in GL instead of dropping it (targets.cpp,
 // Targets::sync: a fill over the whole buffer), counted only while `on`; reset() clears it.
 extern uint64_t gl_fills;
+// Buffers whose flushed bytes were set aside in GL at a pair switch instead of read back
+// (targets.cpp, Targets::set_aside)
+extern uint64_t gl_asides;
 // Buffers bound at another height in the place of a held one whose shared rows were copied in GL
 // (targets.cpp, Targets::bind), counted only while `on`; reset() clears it.
 extern uint64_t gl_resizes;

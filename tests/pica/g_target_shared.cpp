@@ -2,9 +2,11 @@
 // (B, D2), (A, D2), each new pair naming one buffer of the pair before it again
 // (runtime/pica/replay/targets.h): each buffer is held in GL once, so after the first four loads
 // (one for each buffer) nothing is loaded from VRAM again and no held pair is dropped for an
-// overlap. What each buffer holds reaches VRAM: a buffer used again that owes a flush's bytes is
-// written back when the draws move to it, the rest at the end of the replay. A 16x16 buffer is
-// 1024 bytes; the counts and words below are worked out by hand.
+// overlap. What each buffer holds reaches VRAM: a buffer used again that owes a flush's bytes has
+// them set aside in GL when the draws move to it (#249; until then it was read back there), and
+// its next flush gives them up, so nothing is read back while the pairs turn; the end writes
+// each buffer's last flush. A 16x16 buffer is 1024 bytes; the counts and words below are worked
+// out by hand.
 #include <GLES3/gl32.h>
 
 #include "egl.h"
@@ -83,10 +85,12 @@ int main() {
       CHECK(g.status().stop == pica::Stop::kNone);
     }
   // Draw k - 4 went to (A, D1), k - 3 to (B, D1), k - 2 to (B, D2), k - 1 to (A, D2). Each bind
-  // wrote back the buffers it used again: (B, D1) wrote D1 of draw k - 4, (B, D2) B of k - 3,
-  // (A, D2) A of k - 4 and D2 of k - 2. What the last draws left is in GL alone.
-  CHECK(all(kA, colour_word(k - 4)) && all(kB, colour_word(k - 3)));
-  CHECK(all(kD1, depth_word(k - 4)) && all(kD2, depth_word(k - 2)));
+  // set aside the buffers it used again that owed a flush from another pair: in the first cycle
+  // (B, D1) D1, (B, D2) B, (A, D2) A and D2; in each later one both buffers of each pair. Each
+  // flush gave its buffers' copies up. Nothing was read back, VRAM holds what it held (zeros).
+  CHECK(profile::gl_asides == 4 + (kCycles - 1) * 8);
+  CHECK(profile::count[profile::kReadColour] == 0 && profile::count[profile::kDepthPass] == 0);
+  CHECK(all(kA, 0) && all(kB, 0) && all(kD1, 0) && all(kD2, 0));
   CHECK(t.finish());
   CHECK(all(kA, colour_word(k - 1)) && all(kD2, depth_word(k - 1)));
   CHECK(all(kB, colour_word(k - 2)) && all(kD1, depth_word(k - 3)));

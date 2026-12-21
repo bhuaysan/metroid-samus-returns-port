@@ -588,8 +588,8 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
     const bool apart = !overlap(new_at[0], bytes, new_at[1], bytes);
     for (int b = 0; apart && b < 2; ++b)
       for (int u = 0; u < kSurfaces; ++u)
-        if (surf_[u].held && surf_[u].depth == (b == 1) && surf_[u].addr == new_at[b] &&
-            surf_[u].width == w && surf_[u].height == h)
+        if (surf_[u].held && !surf_[u].aside && surf_[u].depth == (b == 1) &&
+            surf_[u].addr == new_at[b] && surf_[u].width == w && surf_[u].height == h)
           use[b] = u;
     // A buffer held at another height in the same place (kind, address, width and scale): the
     // memory rows both have are the same bytes, so they come from it in GL once it is written
@@ -600,7 +600,7 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
     for (int b = 0; apart && b < 2; ++b)
       for (int u = 0; use[b] < 0 && u < kSurfaces; ++u) {
         const Surface& x = surf_[u];
-        if (!x.held || x.depth != (b == 1) || x.addr != new_at[b] || x.width != w ||
+        if (!x.held || x.aside || x.depth != (b == 1) || x.addr != new_at[b] || x.width != w ||
             x.height == h || x.scale.xn != scale.xn || x.scale.xd != scale.xd ||
             x.scale.yn != scale.yn || x.scale.yd != scale.yd)
           continue;
@@ -615,6 +615,11 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
     const auto hits = [&](int u) {
       const Surface& x = surf_[u];
       if (!x.held || u == use[0] || u == use[1]) return false;
+      // A set-aside copy of a buffer used again as it is: nothing is loaded over it.
+      for (int b = 0; b < 2; ++b)
+        if (x.aside && use[b] >= 0 && x.depth == (b == 1) && x.addr == new_at[b] &&
+            x.width == w && x.height == h)
+          return false;
       const uint64_t held_bytes = uint64_t(x.width) * x.height * 4;
       return overlap(x.addr, held_bytes, new_at[0], bytes) ||
              overlap(x.addr, held_bytes, new_at[1], bytes);
@@ -664,26 +669,7 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
         if (!write_back(x)) return 0x111;
         drop(u, profile::kLoadEvict);
       }
-      if (x.texture == 0) glGenTextures(1, &x.texture);
-      if (x.gw != gw || x.gh != gh || x.depth != (b == 1)) {
-        glBindTexture(GL_TEXTURE_2D, x.texture);
-        if (b == 0) {
-          glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, GLsizei(gw), GLsizei(gh), 0, GL_RGBA,
-                       GL_UNSIGNED_BYTE, nullptr);
-          // The transfer reads the colour buffer with texelFetch (a complete texture: no
-          // mipmaps, so a minification filter without them).
-          glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-          glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-        } else {
-          glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH24_STENCIL8, GLsizei(gw), GLsizei(gh), 0,
-                       GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, nullptr);
-          // Complete as the colour buffer is: the copy (glcompat) refuses an incomplete texture
-          // (GL_INVALID_OPERATION on the default mipmap filter, seen with Mesa llvmpipe).
-          glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-          glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-        }
-      }
-      x.depth = b == 1;
+      allocate(x, b == 1, gw, gh);
       x.addr = new_at[b], x.width = w, x.height = h, x.gw = gw, x.gh = gh, x.scale = scale;
       use[b] = load[b] = u;
     }
@@ -780,9 +766,11 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
   // draws move to buffers that share bytes with it (as when each pair held buffers of its own):
   // draws into it may follow, and a reader then finds the flushed bytes in VRAM, not a buffer
   // drawn into after a FLUSH. Draws into the same pair again keep them owed, as before.
+  // Its bytes are set aside in GL (set_aside()), not read back: the next FLUSH of the buffer
+  // mostly comes before any reader, and gives them up.
   for (int b = 0; b < 2; ++b) {
     Surface& u = surf(s, b);
-    if (u.unwritten && u.pair != s.made && !write_back(u)) return 0x111;
+    if (u.unwritten && u.pair != s.made && !set_aside(s.surf[b], s.surf)) return 0x111;
     u.pair = s.made;
   }
   current_ = i;
@@ -798,9 +786,74 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
   return 0x111;
 }
 
+void Targets::allocate(Surface& x, bool depth, uint32_t gw, uint32_t gh) {
+  if (x.texture == 0) glGenTextures(1, &x.texture);
+  if (x.gw != gw || x.gh != gh || x.depth != depth) {
+    glBindTexture(GL_TEXTURE_2D, x.texture);
+    if (!depth) {
+      glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, GLsizei(gw), GLsizei(gh), 0, GL_RGBA,
+                   GL_UNSIGNED_BYTE, nullptr);
+      // The transfer reads the colour buffer with texelFetch (a complete texture: no
+      // mipmaps, so a minification filter without them).
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    } else {
+      glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH24_STENCIL8, GLsizei(gw), GLsizei(gh), 0,
+                   GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, nullptr);
+      // Complete as the colour buffer is: the copy (glcompat) refuses an incomplete texture
+      // (GL_INVALID_OPERATION on the default mipmap filter, seen with Mesa llvmpipe).
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    }
+  }
+  x.depth = depth, x.gw = gw, x.gh = gh;
+}
+
+bool Targets::set_aside(int u, const int keep[2]) {
+  // A surface not held, else the one bound longest ago (written back first), not one of `keep`.
+  int k = -1;
+  for (int j = 0; j < kSurfaces; ++j) {
+    if (j == u || j == keep[0] || j == keep[1]) continue;
+    if (!surf_[j].held) {
+      k = j;
+      break;
+    }
+    if (k < 0 || surf_[j].used < surf_[k].used) k = j;
+  }
+  Surface& a = surf_[k];
+  if (a.held) {
+    if (!write_back(a)) return false;
+    drop(k, profile::kLoadEvict);
+    a.aside = false;
+  }
+  Surface& x = surf_[u];
+  GLint was = 0;
+  glGetIntegerv(GL_TEXTURE_BINDING_2D, &was);
+  allocate(a, x.depth, x.gw, x.gh);
+  glBindTexture(GL_TEXTURE_2D, GLuint(was));
+  glcompat::copy_image_sub_data(x.texture, GL_TEXTURE_2D, 0, 0, 0, 0, a.texture, GL_TEXTURE_2D,
+                                0, 0, 0, 0, int32_t(x.gw), int32_t(x.gh), 1);
+  if (!gl_ok()) {
+    gl_failure_ = "setting a buffer's flushed bytes aside failed in GL";
+    return false;
+  }
+  a.addr = x.addr, a.width = x.width, a.height = x.height, a.scale = x.scale;
+  a.held = a.unwritten = a.aside = true;
+  a.changed = false;
+  a.used = x.used, a.pair = 0;
+  x.unwritten = false;
+  if (profile::on) ++profile::gl_asides;
+  return true;
+}
+
+void Targets::release(int u) {
+  Surface& x = surf_[u];
+  x.held = x.changed = x.unwritten = x.aside = false;
+}
+
 void Targets::drop(int u, int cause) {
   Surface& x = surf_[u];
-  x.held = x.changed = false;
+  x.held = x.changed = x.aside = false;
   x.drop = cause;
   for (Set& s : set_)
     if (s.held && (s.surf[0] == u || s.surf[1] == u)) s.held = false;
@@ -848,6 +901,24 @@ bool Targets::flush(const pica::Gpu& gpu, uint32_t* stop) {
   // flushed bytes.
   for (int i = 0; i < 2; ++i) {
     Surface& u = surf(s, i);
+    // A set-aside copy of what an earlier flush left there is superseded: given up when it is the
+    // same buffer, else written to VRAM first (it holds bytes this flush does not).
+    for (int k = 0; u.changed && k < kSurfaces; ++k) {
+      Surface& a = surf_[k];
+      if (!a.held || !a.aside ||
+          !overlap(a.addr, uint64_t(a.width) * a.height * 4, u.addr, uint64_t(u.width) * u.height * 4))
+        continue;
+      if (a.depth == u.depth && a.addr == u.addr && a.width == u.width && a.height == u.height) {
+        release(k);
+        continue;
+      }
+      held();  // the pipeline's held draw first (before_gl)
+      if (!write_back(a)) {
+        *stop = 0x111;
+        return false;
+      }
+      release(k);
+    }
     u.unwritten |= u.changed;
     u.changed = false;
   }
@@ -890,6 +961,13 @@ bool Targets::sync(uint32_t addr, uint32_t size, bool write, const uint8_t* byte
   // A fill of a whole held colour buffer: GL clears it to the same colour, and it stays held
   // (memory gets the bytes from the writer). A buffer drawn into since its flush is the current
   // pair's, which the writer may not meet (above).
+  // A writer of all of a set-aside copy's bytes supersedes them.
+  for (int k = 0; write && k < kSurfaces; ++k) {
+    const Surface& a = surf_[k];
+    if (a.held && a.aside && addr <= a.addr &&
+        uint64_t(a.addr) + uint64_t(a.width) * a.height * 4 <= end)
+      release(k);
+  }
   bool filled[kSurfaces] = {};
   if (write && bytes != nullptr && size >= 4 && size % 4 == 0 &&
       memcmp(bytes, bytes + 4, size - 4) == 0)

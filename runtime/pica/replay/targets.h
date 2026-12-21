@@ -279,6 +279,9 @@ class Targets final : public pica::Renderer {
     // Held; changed by a draw since the last flush; flushed, and those bytes not yet written to
     // VRAM.
     bool held = false, changed = false, unwritten = false;
+    // Set aside (set_aside()): a copy of a buffer's flushed bytes that owes VRAM them in the
+    // buffer's place; held in no pair, never bound or taken by a bind.
+    bool aside = false;
     uint64_t used = 0;  // when a pair with it was bound last (bind()'s count)
     uint64_t pair = 0;  // the Set::made of the pair bound with it last, 0 none
     // profile::LoadCause that dropped the last buffer held here, -1 before its first load: the
@@ -317,6 +320,13 @@ class Targets final : public pica::Renderer {
   bool changed(const Set& s) const { return surf(s, 0).changed || surf(s, 1).changed; }
   // `u` is no longer held (profile::LoadCause `cause`), nor any pair with it.
   void drop(int u, int cause);
+  // Copies `surf_[u]`, which owes VRAM a flush's bytes, in GL into a surface of its own that owes
+  // them in its place (Surface::aside), not one of `keep[2]`; `surf_[u]` then owes nothing.
+  bool set_aside(int u, const int keep[2]);
+  // Gives up the set-aside surface `u`: what it owed is superseded.
+  void release(int u);
+  // (Re)allocates surface `x`'s texture as a buffer of its kind at gw x gh.
+  void allocate(Surface& x, bool depth, uint32_t gw, uint32_t gh);
   // Writes what a flush left in `u` to VRAM.
   bool write_back(Surface& u);
   // Clears the colour surface `u` in GL to the GL word `rgba` (R in its low byte).
