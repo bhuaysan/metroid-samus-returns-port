@@ -124,9 +124,9 @@ class Targets final : public pica::Renderer {
   // is also no longer held, so that the next bind loads what was written. A transfer's output
   // held in GL in the range reaches memory first; a write that covers all of it drops it
   // instead. A write whose `bytes` (or nullptr: not known) repeat one 32-bit word and cover
-  // the whole of a held colour buffer not drawn into since its last flush (a MemoryFill) clears
-  // that buffer in GL to the word's colour instead: it stays held, and what it owed VRAM is the
-  // write's to give. Returns false, changing nothing, when `write` meets a held buffer while
+  // the whole of a held buffer not drawn into since its last flush (a MemoryFill) clears that
+  // buffer in GL to the word instead: it stays held, and what it owed VRAM is the write's to
+  // give. A depth buffer only when the word's depth is 0 or 0xFFFFFF (exact in GL). Returns false, changing nothing, when `write` meets a held buffer while
   // draws are not flushed; when a reader meets a pair whose buffer owes a flush's bytes and was
   // drawn into since, with stop_case() set; or when GL fails.
   bool sync(uint32_t addr, uint32_t size, bool write, const uint8_t* bytes = nullptr);
@@ -289,6 +289,8 @@ class Targets final : public pica::Renderer {
   bool write_back(Surface& u);
   // Clears the colour surface `u` in GL to the GL word `rgba` (R in its low byte).
   bool clear_colour(Surface& u, uint32_t rgba);
+  // Clears the depth surface `u` in GL to the VRAM word `word` (depth 0 or 0xFFFFFF only).
+  bool clear_depth(Surface& u, uint32_t word);
   // `u` owes VRAM a flush's bytes and was drawn into since.
   static bool after_flush(const Surface& u) { return u.unwritten && u.changed; }
   bool write_output(Output& o);

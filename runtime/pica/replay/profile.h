@@ -105,7 +105,7 @@ extern LoadStat loads[kLoadCauses];
 // Adds one load of a buffer of `bytes`, depth/stencil when `depth`, else colour, for `cause`,
 // while `on`.
 void record_load(LoadCause cause, bool depth, uint64_t bytes);
-// Writes that cleared a held colour buffer in GL instead of dropping it (targets.cpp,
+// Writes that cleared a held colour or depth buffer in GL instead of dropping it (targets.cpp,
 // Targets::sync: a fill over the whole buffer), counted only while `on`; reset() clears it.
 extern uint64_t gl_fills;
 // Buffers bound at another height in the place of a held one whose shared rows were copied in GL
