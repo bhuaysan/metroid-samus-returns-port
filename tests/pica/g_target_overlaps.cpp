@@ -7,10 +7,12 @@
 //   resized      5: 16x16 -> 16x8 at the same colour and depth addresses
 //   colour-same  4: same colour address, another depth address
 //   depth-same   3: same depth address, another colour address
-//   crossed      2: the new depth range (512 bytes) lies inside the held colour range (1024)
+//   crossed      2: once the new depth range (512 bytes) lies inside the held colour range
+//                    (1024), once the new colour range lies inside the held depth range
 //   partial      1: colour ranges meet at different starts, with no cross overlap
-// The four most frequent pairs are the first four kinds, 5, 4, 3 and 2; the partial pair (1) is
-// left out.
+// The cycles run lowest-count kinds first and interleave them, so first-seen order differs from
+// frequency order: the most frequent pairs are resized 5, colour-same 4, depth-same 3 and, among
+// the three count-1 pairs (partial and both crossed directions), the first seen, partial 1.
 #include <GLES3/gl32.h>
 
 #include "egl.h"
@@ -59,6 +61,8 @@ const Pair kDepthHeld{16, 16, 0x18030000, 0x18032000};
 const Pair kDepthNew{16, 16, 0x18033000, 0x18032000};
 const Pair kCrossedHeld{16, 16, 0x18040000, 0x18041000};
 const Pair kCrossedNew{16, 8, 0x18042000, 0x18040200};
+const Pair kCrossedReverseHeld{16, 16, 0x18044000, 0x18045000};
+const Pair kCrossedReverseNew{16, 8, 0x18045200, 0x18046000};
 const Pair kPartialHeld{16, 16, 0x18050000, 0x18051000};
 const Pair kPartialNew{16, 16, 0x18050200, 0x18052000};
 
@@ -76,11 +80,16 @@ int main() {
   pica::Gpu g;
   targets::Targets t(vram);
   g.set_renderer(&t);
-  for (int i = 0; i < 5; ++i) overlap_cycle(g, t, kResizedHeld, kResizedNew);
-  for (int i = 0; i < 4; ++i) overlap_cycle(g, t, kColourHeld, kColourNew);
-  for (int i = 0; i < 3; ++i) overlap_cycle(g, t, kDepthHeld, kDepthNew);
-  for (int i = 0; i < 2; ++i) overlap_cycle(g, t, kCrossedHeld, kCrossedNew);
-  overlap_cycle(g, t, kPartialHeld, kPartialNew);
+  for (int i = 0; i < 5; ++i) {
+    if (i == 0) {
+      overlap_cycle(g, t, kPartialHeld, kPartialNew);
+      overlap_cycle(g, t, kCrossedHeld, kCrossedNew);
+      overlap_cycle(g, t, kCrossedReverseHeld, kCrossedReverseNew);
+    }
+    if (i < 3) overlap_cycle(g, t, kDepthHeld, kDepthNew);
+    if (i < 4) overlap_cycle(g, t, kColourHeld, kColourNew);
+    overlap_cycle(g, t, kResizedHeld, kResizedNew);
+  }
 
   const uint64_t want[profile::kOverlapKinds] = {5, 4, 3, 2, 1};
   uint64_t total = 0;
@@ -99,9 +108,9 @@ int main() {
        kColourNew.colour, kColourNew.depth, kColourNew.w, kColourNew.h},
       {kDepthHeld.colour, kDepthHeld.depth, kDepthHeld.w, kDepthHeld.h,
        kDepthNew.colour, kDepthNew.depth, kDepthNew.w, kDepthNew.h},
-      {kCrossedHeld.colour, kCrossedHeld.depth, kCrossedHeld.w, kCrossedHeld.h,
-       kCrossedNew.colour, kCrossedNew.depth, kCrossedNew.w, kCrossedNew.h}};
-  const uint64_t kTopCount[4] = {5, 4, 3, 2};
+      {kPartialHeld.colour, kPartialHeld.depth, kPartialHeld.w, kPartialHeld.h,
+       kPartialNew.colour, kPartialNew.depth, kPartialNew.w, kPartialNew.h}};
+  const uint64_t kTopCount[4] = {5, 4, 3, 1};
   for (int i = 0; i < 4; ++i) {
     const profile::OverlapPair& p = profile::overlaps_frequent[i].pair;
     CHECK(profile::overlaps_frequent[i].count == kTopCount[i]);
@@ -118,14 +127,14 @@ int main() {
                "frequent: (held 0x18010000 0x18011000 16x16 -> new 0x18010000 0x18011000 16x8) "
                "5, (held 0x18020000 0x18022000 16x16 -> new 0x18020000 0x18023000 16x16) 4, "
                "(held 0x18030000 0x18032000 16x16 -> new 0x18033000 0x18032000 16x16) 3, "
-               "(held 0x18040000 0x18041000 16x16 -> new 0x18042000 0x18040200 16x8) 2") == 0);
+               "(held 0x18050000 0x18051000 16x16 -> new 0x18050200 0x18052000 16x16) 1") == 0);
 
   // Nothing is counted while the profile is off, and reset() clears the counts and the list.
   profile::on = false;
   overlap_cycle(g, t, kPartialHeld, kPartialNew);
   CHECK(profile::overlaps[profile::kOverlapPartial] == 1);
   CHECK(profile::loads[profile::kLoadOverlap].count == total);
-  CHECK(profile::overlaps_frequent_n == 4 && profile::overlaps_frequent[3].count == 2);
+  CHECK(profile::overlaps_frequent_n == 4 && profile::overlaps_frequent[3].count == 1);
   profile::on = true;
   profile::reset();
   for (int i = 0; i < profile::kOverlapKinds; ++i) CHECK(profile::overlaps[i] == 0);
