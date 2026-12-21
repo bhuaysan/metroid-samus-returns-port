@@ -3616,8 +3616,9 @@ int main(int argc, char** argv) {
     check(fake::log_wait("MEASURE pictures on the display, top: ", 0) != nullptr &&
               fake::log_wait("MEASURE pictures on the display, bottom: ", 0) != nullptr &&
               fake::log_wait("MEASURE causes: ", 0) != nullptr &&
-              fake::log_wait("MEASURE loads: ", 0) != nullptr,
-          "no MEASURE pictures on the display, causes or loads lines for the part measured");
+              fake::log_wait("MEASURE loads: ", 0) != nullptr &&
+              fake::log_wait("MEASURE overlaps: ", 0) != nullptr,
+          "no MEASURE pictures on the display, causes, loads or overlaps lines for the part measured");
     const char* d = fake::log_wait("MEASURE pictures on the display, top: ", 0);
     unsigned long long on = 0;
     check(d != nullptr && strstr(d, "against the guest's VBlanks: on time ") != nullptr &&
