@@ -3,7 +3,7 @@
 // buffer evicted because kSurfaces buffers were held, dropped for sharing bytes with the new
 // pair, dropped by a write in sync() (with its pair), and dropped by FRAMEBUFFER_INVALIDATE. A
 // w x h pair is w * h * 4 bytes each of colour and depth:
-// 16x16 = 1024, 32x16 = 2048, 32x8 = 1024, 16x8 = 512 and 8x8 = 256; the counts and bytes below
+// 16x16 = 1024, 32x16 = 2048, 32x8 = 1024, 8x16 = 512 and 8x8 = 256; the counts and bytes below
 // are worked out by hand.
 #include <GLES3/gl32.h>
 
@@ -78,10 +78,10 @@ int main() {
   // ago (the first 16x16 pair).
   setup_at(g, 32, 16, colour[4], depth[4]);
   bind_and_flush(g, t);
-  // A 16x8 pair (512 bytes each way) at the second pair's addresses shares bytes with it, not the
-  // same buffers: the held buffers are dropped for the overlap and the new ones load into their
-  // surfaces.
-  setup_at(g, 16, 8, colour[1], depth[1]);
+  // An 8x16 pair (512 bytes each way) at the second pair's addresses shares bytes with it, not
+  // the same buffers (of another width, so no rows are taken from them in GL): the held buffers
+  // are dropped for the overlap and the new ones load into their surfaces.
+  setup_at(g, 8, 16, colour[1], depth[1]);
   bind_and_flush(g, t);
   // A write over the held 8x8 pair's colour bytes in sync() drops the pair; binding its
   // registers again loads 256 bytes each way into the surfaces it left.
@@ -117,7 +117,7 @@ int main() {
   CHECK(strcmp(line, "loads: first 8 (3328 colour, 3328 depth bytes), evict 2 (2048 colour, "
                      "2048 depth bytes), overlap 2 (512 colour, 512 depth bytes), write 2 (256 "
                      "colour, 256 depth bytes), invalidate 2 (1024 colour, 1024 depth bytes); fills in "
-                     "GL 0") == 0);
+                     "GL 0, resized in GL 0") == 0);
 
   // Nothing is counted while the profile is off, and reset() clears the counts.
   put(g, 0x111, 1);  // flush the current pair so the next bind can move to another one
