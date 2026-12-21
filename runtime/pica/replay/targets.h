@@ -240,6 +240,9 @@ class Targets final : public pica::Renderer {
     Scale scale;
     uint32_t tag = 0;    // the texture at colour attachment 1 (tag()), 0 none
     uint64_t bound = 0;  // when it was bound last (bind()'s count)
+    // profile::LoadCause that dropped the last pair held here, -1 before its first load: the
+    // cause of the next load into this set (targets.cpp, profile.h).
+    int drop = -1;
   };
   // A transfer's output in GL: `bytes` at physical `addr`, `width` pixels by `rows` in memory,
   // gw x gh in GL (its source's `scale`), owed to memory while `owed`.

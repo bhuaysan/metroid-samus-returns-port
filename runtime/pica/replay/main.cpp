@@ -18,9 +18,10 @@
 //       from..to whose two screens are loaded prints "frame <k> top <crc32> bottom <crc32>": the
 //       crc32 of each screen's RGBA pixels as replay's PNG of that frame holds them (screen_shown;
 //       each a read-back, so time runs without `digest`), so two builds' pictures are compared at
-//       every frame. Then "pica-replay: frames <from>-<to>: draws ..." (profile.h,
-//       format_changes): per draw what changed since the draw before. Its last line is the
-//       replay's (END, STOP).
+//       every frame. Then "pica-replay: frames <from>-<to>: loads ..." (profile.h, format_loads):
+//       the render-target loads by cause with their colour and depth bytes, and
+//       "pica-replay: frames <from>-<to>: draws ..." (profile.h, format_changes): per draw what
+//       changed since the draw before. Its last line is the replay's (END, STOP).
 //   pica-replay digest <capture-dir> [--save <frame> <renderer.bin>] [--load <renderer.bin>]
 //       the renderer's part of a savestate: replays the recording as the app does and prints
 //       "frame <k> top <crc32> bottom <crc32>" (as `frames ... digest`) for every frame whose two
@@ -248,7 +249,9 @@ int frames(char** argv, int argc) {
            double(ns[kTexUpload]) / 1e6, (unsigned long long)count[kTexUpload],
            draws ? 1000.0 * ms_draw / double(draws) : 0.0, (unsigned long long)t0,
            (unsigned long long)t1);
-    char changed[1024];
+    char load_line[512], changed[1024];
+    format_loads(load_line, sizeof load_line);
+    printf("pica-replay: frames %u-%u: %s\n", from, to, load_line);
     format_changes(changed, sizeof changed);
     printf("pica-replay: frames %u-%u: draws %s\n", from, to, changed);
     if (k <= to) printf("pica-replay: FAIL the recording has %u frames\n", k), code = 2;

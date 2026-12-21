@@ -84,6 +84,28 @@ extern DrawChanges changes;
 // <v> span <s>) b <n> ... buffer <n>".
 void format_changes(char* buf, unsigned long size);
 
+// Render-target loads from VRAM (targets.cpp, Targets::bind), by why the set being filled was
+// free: counted only while `on`, like the stages; reset() clears them.
+enum LoadCause : int {
+  kLoadFirst,       // the set never held a pair: first use
+  kLoadEvict,       // all kSets pairs held; the one bound longest ago was evicted
+  kLoadOverlap,     // a held pair shared bytes with the new one and was dropped
+  kLoadWrite,       // a write in sync() dropped the held pair
+  kLoadInvalidate,  // FRAMEBUFFER_INVALIDATE dropped the pair
+  kLoadCauses
+};
+struct LoadStat {
+  uint64_t count;          // loads in this cause
+  uint64_t colour_bytes;   // bytes loaded from VRAM, colour
+  uint64_t depth_bytes;    // bytes loaded from VRAM, depth and stencil
+};
+extern LoadStat loads[kLoadCauses];
+// Adds one load of `bytes` colour and `bytes` depth/stencil bytes for `cause`, while `on`.
+void record_load(LoadCause cause, uint64_t bytes);
+// One line: "loads: first <n> (<c> colour, <d> depth bytes), evict ..., overlap ..., write ...,
+// invalidate ...".
+void format_loads(char* buf, unsigned long size);
+
 // What a slow texture miss (kTexUpload) spent its time on. While tex_slow_ns is non-zero, a
 // texture cache times each miss's decode (with the rows' reversal) and its GL calls apart and
 // reads the thread's rusage around it (getrusage(2) RUSAGE_THREAD returns the calling thread's
@@ -137,7 +159,7 @@ const MemStat& tex_mem_marked();
 // read" when a read failed).
 void format_tex_miss(char* buf, unsigned long size, const TexMiss& m);
 uint64_t now_ns();
-// Clears every stage's sum and count, and the changes.
+// Clears every stage's sum and count, the changes and the loads.
 void reset();
 // With `finish`: glFinish(), its time in kGpuWait.
 void gpu_wait();

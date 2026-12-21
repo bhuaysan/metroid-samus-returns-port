@@ -21,6 +21,7 @@ uint64_t ns[kStages];
 uint64_t count[kStages];
 uint64_t query_ns = 0, query_count = 0;
 DrawChanges changes;
+LoadStat loads[kLoadCauses];
 
 uint64_t tex_slow_ns = 0;
 bool tex_mem_each = false;
@@ -143,11 +144,31 @@ uint64_t now_ns() {
   return uint64_t(t.tv_sec) * 1000000000ull + uint64_t(t.tv_nsec);
 }
 
+void record_load(LoadCause cause, uint64_t bytes) {
+  if (!on) return;
+  loads[cause].count++;
+  loads[cause].colour_bytes += bytes;
+  loads[cause].depth_bytes += bytes;
+}
+
 void reset() {
   memset(ns, 0, sizeof ns);
   memset(count, 0, sizeof count);
   query_ns = query_count = 0;
   memset(&changes, 0, sizeof changes);
+  memset(loads, 0, sizeof loads);
+}
+
+void format_loads(char* buf, unsigned long size) {
+  static const char* const kName[kLoadCauses] = {"first", "evict", "overlap", "write",
+                                                 "invalidate"};
+  int at = snprintf(buf, size, "loads:");
+  for (int i = 0; i < kLoadCauses && at > 0 && size_t(at) < size; ++i)
+    at += snprintf(buf + at, size - size_t(at),
+                   "%s %s %llu (%llu colour, %llu depth bytes)", i == 0 ? "" : ",", kName[i],
+                   (unsigned long long)loads[i].count,
+                   (unsigned long long)loads[i].colour_bytes,
+                   (unsigned long long)loads[i].depth_bytes);
 }
 
 void format_changes(char* buf, unsigned long size) {
