@@ -170,6 +170,7 @@ bool threads_stop_at_set(const char* text, const char** why);
 // Bit 2, kLeverDivider1: a measuring switch for the frame divider; runtime/guest/main.cpp.
 constexpr uint32_t kLeverDivider1 = 1u << 2;
 // Bit 3, kLeverPanel: a measuring switch for the top screen's vertical view; runtime/guest/main.cpp.
+// This port implements neither lever, so main() refuses both by name.
 constexpr uint32_t kLeverPanel = 1u << 3;
 constexpr uint32_t kLeversKnown = kLeverDivider1 | kLeverPanel;
 // The mask --lever gave (threads.cpp), for main() to apply what is not the scheduler's.
@@ -223,7 +224,11 @@ uint32_t capture_boundary_mark();
 void capture_gx(const uint32_t* entry);
 void capture_list(uint32_t addr, uint32_t size);        // ProcessCommandList's list, as it is now
 void capture_memory(uint32_t addr, uint32_t size);      // guest bytes the GPU sees from now on
+// The same for a flush outside a GX command: inside the linear heap only the 32-byte blocks the
+// recording does not hold yet.
+void capture_flush(uint32_t addr, uint32_t size);
 void capture_framebuffer_info();                        // GSP's framebuffer info, as it is now
+void capture_framebuffer_load();   // the same, as GSP loads it at a VBlank pair (FBLOAD)
 // A system call is about to write these guest bytes (FSFile Read's pread): with --capture or
 // --boundary the write tracking's read-only pages there become writable first.
 void capture_will_write(uint32_t addr, uint32_t size);

@@ -110,6 +110,8 @@ exit "$fail" ) >"$J/clear.out" 2>&1 && echo 0 >"$J/clear.rc.tmp" || echo $? >"$J
 nrep=0; brep=""; kinds=""
 for case in "end|0|pica: END after 4 frames" \
             "draw|3|pica: STOP COLOR_OPERATION (0x100) frame 2" \
+            "depthmap-mode|3|pica: STOP DEPTHMAP_MODE (0x06D) frame 2" \
+            "wrap4|3|pica: STOP TEXUNIT0_PARAM (0x083) frame 2" \
             "transfer|3|pica: STOP GX DisplayTransfer 64x16 to 64x16 flags 0x00001001 frame 1" \
             "fbinfo|3|pica: STOP FBINFO top format 0x00000122 frame 1" \
             "texcopy|0|pica: END after 4 frames" \
@@ -125,7 +127,13 @@ for case in "end|0|pica: END after 4 frames" \
             "bad-type|2|pica-replay: FAIL frame 2 record 0: unknown type 9" \
             "cut|2|pica-replay: FAIL frame 1 record 0: size 140" \
             "bad-list|2|pica-replay: FAIL frame 2 record 4: LIST 0x30000208+0x20, but GX ProcessCommandList names LIST 0x30000200+0x20" \
-            "missing|2|pica-replay: FAIL frame 2 record 2: GX FlushCacheRegions is not followed by the records it causes"; do
+            "missing|2|pica-replay: FAIL frame 2 record 2: GX FlushCacheRegions is not followed by the records it causes" \
+            "memfill|0|pica: END after 4 frames" \
+            "memfill-missing|2|pica-replay: FAIL frame 1 record 1: GX MemoryFill is not followed by the records it causes" \
+            "rgba4|0|pica: END after 4 frames" \
+            "rgba8x2|0|pica: END after 4 frames" \
+            "fbinfo-dma3-linear|3|pica: STOP FBINFO top format 0x00000321 frame 1" \
+            "fbinfo-ab-bottom|3|pica: STOP FBINFO bottom format 0x00000121 frame 1"; do
   kind=${case%%|*}; kinds="$kinds $kind"
   rm -f "$FIX/rec-$kind.ok" "$FIX/rec-$kind.bad"
   ( rest=${case#*|}; want=${rest%%|*}; last=${rest#*|}
@@ -149,8 +157,8 @@ for kind in $kinds; do
     brep="$brep $kind"; cat "$FIX/rec-$kind.bad" 2>/dev/null || echo "      $kind: no result"
   fi
 done
-if [ "$nrep" -eq 18 ]; then
-  echo "ok:   pica-replay replays 18 synthetic recordings: two ENDs, ten named STOPs, six named FAILs"
+if [ "$nrep" -eq 26 ]; then
+  echo "ok:   pica-replay replays 26 synthetic recordings: five ENDs, fourteen named STOPs, seven named FAILs"
 else
   echo "FAIL: pica-replay replay:$brep"; fail=1
 fi
@@ -258,6 +266,60 @@ else
   echo "FAIL: pica-replay screens (exit $rc, compares $ct $cb):"
   cat "$FIX/rec-screens.got" "$FIX/rec-top.txt" "$FIX/rec-bottom.txt" | sed 's/^/      /'; fail=1
 fi
+# A DisplayTransfer with an output height below its input (240x400 to 240x320, flags 0x1004)
+# into the bottom screen's framebuffer: the bottom screen at the end of frame 1 equals, at
+# tolerance 0, the first 320 lines make-capture.py copied on its own.
+{ ( fail=0  # job crop-height
+rm -rf "$FIX/rec-crop-height"
+genfix "$FIX/rec-crop-height" python3 tests/pica/make-capture.py "$FIX/rec-crop-height" crop-height >"$FIX/rec-crop-height.want"
+set +e
+"$PR" replay "$FIX/rec-crop-height" 1 "$FIX/rec-crop-height/top.png" "$FIX/rec-crop-height/bottom.png" \
+  >"$FIX/rec-crop-height.got" 2>&1; rc=$?
+"$PR" compare "$FIX/rec-crop-height/bottom.png" "$FIX/rec-crop-height/want-bottom.png" 0 >"$FIX/rec-crop-height-bottom.txt" 2>&1; cb=$?
+set -e
+if [ "$rc" -eq 0 ] && cmp -s "$FIX/rec-crop-height.want" "$FIX/rec-crop-height.got" && [ "$cb" -eq 0 ] &&
+   [ "$(tail -n 1 "$FIX/rec-crop-height.got")" = "pica: END after 4 frames" ]; then
+  echo "ok:   pica-replay crops a DisplayTransfer's output height to the bottom screen exactly"
+else
+  echo "FAIL: pica-replay crop-height (exit $rc, compare $cb):"
+  cat "$FIX/rec-crop-height.got" "$FIX/rec-crop-height-bottom.txt" | sed 's/^/      /'; fail=1
+fi
+exit "$fail" ) >"$J/crop-height.out" 2>&1 && echo 0 >"$J/crop-height.rc.tmp" || echo $? >"$J/crop-height.rc.tmp"; mv "$J/crop-height.rc.tmp" "$J/crop-height.rc"; } &
+# GSP's load at a VBlank pair (FBLOAD): the same transfers with both flags clear in every FBINFO
+# and the screens loaded by the FBLOAD before the frame's end: the same images as 'screens'.
+rm -rf "$FIX/rec-fbload"
+genfix "$FIX/rec-fbload" python3 tests/pica/make-capture.py "$FIX/rec-fbload" fbload >"$FIX/rec-fbload.want"
+set +e
+"$PR" replay "$FIX/rec-fbload" 1 "$FIX/rec-fbload/top.png" "$FIX/rec-fbload/bottom.png" \
+  >"$FIX/rec-fbload.got" 2>&1; rc=$?
+"$PR" compare "$FIX/rec-fbload/top.png" "$FIX/rec-fbload/want-top.png" 0 >"$FIX/rec-fbload-top.txt" 2>&1; ct=$?
+"$PR" compare "$FIX/rec-fbload/bottom.png" "$FIX/rec-fbload/want-bottom.png" 0 >"$FIX/rec-fbload-bottom.txt" 2>&1; cb=$?
+set -e
+if [ "$rc" -eq 0 ] && cmp -s "$FIX/rec-fbload.want" "$FIX/rec-fbload.got" && [ "$ct" -eq 0 ] &&
+   [ "$cb" -eq 0 ] && [ "$(tail -n 1 "$FIX/rec-fbload.got")" = "pica: END after 4 frames" ]; then
+  echo "ok:   pica-replay loads the screens from an FBLOAD, not from an FBINFO with the flags clear"
+else
+  echo "FAIL: pica-replay fbload (exit $rc, compares $ct $cb):"
+  cat "$FIX/rec-fbload.got" "$FIX/rec-fbload-top.txt" "$FIX/rec-fbload-bottom.txt" | sed 's/^/      /'; fail=1
+fi
+# The top screen in AB (3D) mode with distinct left and right framebuffers and DMA size 3 in VRAM,
+# and the bottom screen with DMA size 3 in VRAM: the replay shows the left framebuffer and the
+# bottom screen exactly (tolerance 0).
+rm -rf "$FIX/rec-screens-ab"
+genfix "$FIX/rec-screens-ab" python3 tests/pica/make-capture.py "$FIX/rec-screens-ab" screens-ab >"$FIX/rec-screens-ab.want"
+set +e
+"$PR" replay "$FIX/rec-screens-ab" 1 "$FIX/rec-screens-ab/top.png" "$FIX/rec-screens-ab/bottom.png" \
+  >"$FIX/rec-screens-ab.got" 2>&1; rc=$?
+"$PR" compare "$FIX/rec-screens-ab/top.png" "$FIX/rec-screens-ab/want-top.png" 0 >"$FIX/rec-screens-ab-top.txt" 2>&1; ct=$?
+"$PR" compare "$FIX/rec-screens-ab/bottom.png" "$FIX/rec-screens-ab/want-bottom.png" 0 >"$FIX/rec-screens-ab-bottom.txt" 2>&1; cb=$?
+set -e
+if [ "$rc" -eq 0 ] && cmp -s "$FIX/rec-screens-ab.want" "$FIX/rec-screens-ab.got" && [ "$ct" -eq 0 ] &&
+   [ "$cb" -eq 0 ] && [ "$(tail -n 1 "$FIX/rec-screens-ab.got")" = "pica: END after 4 frames" ]; then
+  echo "ok:   pica-replay shows the left eye of an AB top screen and accepts DMA size 3 in VRAM"
+else
+  echo "FAIL: pica-replay screens-ab (exit $rc, compares $ct $cb):"
+  cat "$FIX/rec-screens-ab.got" "$FIX/rec-screens-ab-top.txt" "$FIX/rec-screens-ab-bottom.txt" | sed 's/^/      /'; fail=1
+fi
 # Native resolution (runtime/pica/replay/targets.h, native_screens; PICA_REPLAY_NATIVE=1): the same
 # recording's screens, from memory (no buffer is drawn), as presented: 640x384 and 640x480, each
 # the 1x golden taken up nearest (tests/pica/png-upscale.py checks every pixel on its own).
@@ -339,6 +401,31 @@ fi
 # counter-clockwise first is culled and the clockwise second drawn, so the bottom screen differs
 # from the golden when neither, both or the other one is culled (or the value stops).
 exit "$fail" ) >"$J/triangle.out" 2>&1 && echo 0 >"$J/triangle.rc.tmp" || echo $? >"$J/triangle.rc.tmp"; mv "$J/triangle.rc.tmp" "$J/triangle.rc"; } &
+{ ( fail=0  # job combiner
+# Stage 0 Previous (source 15) reads source value 3, texture 0 (runtime/pica/combiner.cpp,
+# 3dbrew "Using Previous (15) as a source in the first TEV stage returns the value of source
+# 3"): three 16x16 quads, alpha Replace of Previous with unit 0 on (texture 0's alpha;
+# measured in Azahar), both halves Previous with unit 0 off ((0, 0, 0, 0) like source 3 by the
+# disabled-texture assumption in runtime/pica/combiner.h, not measured) and RGB Modulate of
+# Previous and the constant; the bottom screen at the end of frame 3 equals, at tolerance 0,
+# the golden tests/pica/make-capture.py's own combiner computes (itself hand-checked by
+# combiner_self_check).
+rm -rf "$FIX/rec-combiner"
+genfix "$FIX/rec-combiner" python3 tests/pica/make-capture.py "$FIX/rec-combiner" combiner >"$FIX/rec-combiner.want"
+set +e
+LIBGL_ALWAYS_SOFTWARE=1 "$PR" replay "$FIX/rec-combiner" 3 "$FIX/rec-combiner/top.png" "$FIX/rec-combiner/bottom.png" \
+  >"$FIX/rec-combiner.got" 2>&1; rc=$?
+"$PR" compare "$FIX/rec-combiner/bottom.png" "$FIX/rec-combiner/want-bottom.png" 0 >"$FIX/rec-combiner-b.txt" 2>&1; cb=$?
+set -e
+if [ "$rc" -eq 0 ] && grep -v '^pica-replay: memory ' "$FIX/rec-combiner.got" | cmp -s "$FIX/rec-combiner.want" - &&
+   [ "$cb" -eq 0 ] && [ "$(tail -n 1 "$FIX/rec-combiner.got")" = "pica: END after 4 frames" ] &&
+   grep -qx 'pica-replay: SAME max difference 0 (tolerance 0)' "$FIX/rec-combiner-b.txt"; then
+  echo "ok:   pica-replay draws stage 0 Previous as texture 0, both halves and with unit 0 off, exactly like make-capture.py's combiner"
+else
+  echo "FAIL: pica-replay combiner (exit $rc, compare $cb):"
+  cat "$FIX/rec-combiner.got" "$FIX/rec-combiner-b.txt" | sed 's/^/      /'; fail=1
+fi
+exit "$fail" ) >"$J/combiner.out" 2>&1 && echo 0 >"$J/combiner.rc.tmp" || echo $? >"$J/combiner.rc.tmp"; mv "$J/combiner.rc.tmp" "$J/combiner.rc"; } &
 { ( fail=0  # job cull
 rm -rf "$FIX/rec-cull"
 genfix "$FIX/rec-cull" python3 tests/pica/make-capture.py "$FIX/rec-cull" cull >"$FIX/rec-cull.want"
@@ -394,6 +481,42 @@ else
   echo "FAIL: pica-replay textured-texcopy (exit $rc, compare $cb):"
   cat "$FIX/rec-textured-tc.got" "$FIX/rec-tex-tc-b.txt" | sed 's/^/      /'; fail=1
 fi
+# Clamp to border (wrap 1) on S, clamp to edge on T: a quad whose texture coordinates run
+# -0.5..1.5 over the top screen's buffer with nearest filters and BORDER_COLOR 0x081 non-zero;
+# the top screen at the end of frame 3 equals, at tolerance 0, make-capture.py's own sampler
+# (outside [0, 1) on S is the border colour, T clamps to its edge texel). The same picture on
+# the shader fallback path (PICA_GL_NO_BORDER_CLAMP=1, no GL CLAMP_TO_BORDER); wrap 4 stops at
+# TEXUNIT0_PARAM in the replays block.
+{ ( fail=0  # job border
+rm -rf "$FIX/rec-border"
+genfix "$FIX/rec-border" python3 tests/pica/make-capture.py "$FIX/rec-border" border >"$FIX/rec-border.want"
+set +e
+"$PR" replay "$FIX/rec-border" 3 "$FIX/rec-border/top.png" "$FIX/rec-border/bottom.png" >"$FIX/rec-border.got" 2>&1; rc=$?
+"$PR" compare "$FIX/rec-border/top.png" "$FIX/rec-border/want-top.png" 0 >"$FIX/rec-border-cmp.txt" 2>&1; cb=$?
+set -e
+if [ "$rc" -eq 0 ] && grep -v '^pica-replay: memory ' "$FIX/rec-border.got" | cmp -s "$FIX/rec-border.want" - &&
+   [ "$cb" -eq 0 ] && grep -qx 'pica-replay: SAME max difference 0 (tolerance 0)' "$FIX/rec-border-cmp.txt" &&
+   [ "$(tail -n 1 "$FIX/rec-border.got")" = "pica: END after 4 frames" ]; then
+  echo "ok:   pica-replay draws clamp to border on S and clamp to edge on T like the synthetic golden"
+else
+  echo "FAIL: pica-replay border (exit $rc, compare $cb):"
+  cat "$FIX/rec-border.got" "$FIX/rec-border-cmp.txt" | sed 's/^/      /'; fail=1
+fi
+# The shader fallback when the context has no GL CLAMP_TO_BORDER (the same recording, the same
+# output paths, the same golden at tolerance 0).
+set +e
+PICA_GL_NO_BORDER_CLAMP=1 "$PR" replay "$FIX/rec-border" 3 "$FIX/rec-border/top.png" "$FIX/rec-border/bottom.png" >"$FIX/rec-border-nb.got" 2>&1; nrc=$?
+"$PR" compare "$FIX/rec-border/top.png" "$FIX/rec-border/want-top.png" 0 >"$FIX/rec-border-nb-cmp.txt" 2>&1; ncb=$?
+set -e
+if [ "$nrc" -eq 0 ] && grep -v '^pica-replay: memory ' "$FIX/rec-border-nb.got" | cmp -s "$FIX/rec-border.want" - &&
+   [ "$ncb" -eq 0 ] && grep -qx 'pica-replay: SAME max difference 0 (tolerance 0)' "$FIX/rec-border-nb-cmp.txt" &&
+   [ "$(tail -n 1 "$FIX/rec-border-nb.got")" = "pica: END after 4 frames" ]; then
+  echo "ok:   pica-replay draws clamp to border through the fragment shader when GL has no border clamp"
+else
+  echo "FAIL: pica-replay border fallback (exit $nrc, compare $ncb):"
+  cat "$FIX/rec-border-nb.got" "$FIX/rec-border-nb-cmp.txt" | sed 's/^/      /'; fail=1
+fi
+exit "$fail" ) >"$J/border.out" 2>&1 && echo 0 >"$J/border.rc.tmp" || echo $? >"$J/border.rc.tmp"; mv "$J/border.rc.tmp" "$J/border.rc"; } &
 # The fragment operations: seven overlapping triangles with the depth test and write, four kinds
 # of blend with BLEND_COLOR, the alpha test keeping one triangle and discarding another (whose
 # depth would hide a later one), and the colour write mask; the bottom screen at the end of frame
@@ -415,11 +538,36 @@ else
   echo "FAIL: pica-replay fragment (exit $rc, compare $cb):"
   cat "$FIX/rec-fragment.got" "$FIX/rec-frag-b.txt" | sed 's/^/      /'; fail=1
 fi
+exit "$fail" ) >"$J/fragment.out" 2>&1 && echo 0 >"$J/fragment.rc.tmp" || echo $? >"$J/fragment.rc.tmp"; mv "$J/fragment.rc.tmp" "$J/fragment.rc"; } &
+{ ( fail=0  # job w-buffer
+rm -rf "$FIX/rec-w-buffer"
+genfix "$FIX/rec-w-buffer" python3 tests/pica/make-capture.py "$FIX/rec-w-buffer" w-buffer >"$FIX/rec-w-buffer.want"
+# The W-buffer (DEPTHMAP_MODE 0) depth test: under Z-buffer triangle 1 (drawn second) has depth
+# 0.375 and fails the Greater test behind triangle 0's 0.5; under W-buffer its depth is 0.75 and
+# it passes, covering the overlap. The top screen at the end of frame 3 equals, within 2 per
+# channel, the one tests/pica/make-capture.py computes with W-buffer depth; the same with the
+# separable programs, where the fragment shader gets pica_depth on its own.
+set +e
+LIBGL_ALWAYS_SOFTWARE=1 "$PR" replay "$FIX/rec-w-buffer" 3 "$FIX/rec-w-buffer/top.png" "$FIX/rec-w-buffer/bottom.png" \
+  >"$FIX/rec-w-buffer.got" 2>&1; rc=$?
+"$PR" compare "$FIX/rec-w-buffer/top.png" "$FIX/rec-w-buffer/want-top.png" 2 >"$FIX/rec-w-b.txt" 2>&1; ct=$?
+LIBGL_ALWAYS_SOFTWARE=1 PICA_REPLAY_SEPARABLE=1 "$PR" replay "$FIX/rec-w-buffer" 3 \
+  "$FIX/rec-w-buffer/sep-top.png" "$FIX/rec-w-buffer/sep-bottom.png" >"$FIX/rec-w-buffer.sep.got" 2>&1; src=$?
+"$PR" compare "$FIX/rec-w-buffer/sep-top.png" "$FIX/rec-w-buffer/want-top.png" 2 >"$FIX/rec-w-b-sep.txt" 2>&1; ct2=$?
+set -e
+if [ "$rc" -eq 0 ] && grep -v '^pica-replay: memory ' "$FIX/rec-w-buffer.got" | cmp -s "$FIX/rec-w-buffer.want" - &&
+   [ "$ct" -eq 0 ] && [ "$(tail -n 1 "$FIX/rec-w-buffer.got")" = "pica: END after 4 frames" ] &&
+   [ "$src" -eq 0 ] && [ "$ct2" -eq 0 ] && [ "$(tail -n 1 "$FIX/rec-w-buffer.sep.got")" = "pica: END after 4 frames" ]; then
+  echo "ok:   pica-replay draws W-buffered triangles whose depth order differs from Z-buffer, like the synthetic golden"
+else
+  echo "FAIL: pica-replay w-buffer (exit $rc $src, compares $ct $ct2):"
+  cat "$FIX/rec-w-buffer.got" "$FIX/rec-w-b.txt" "$FIX/rec-w-buffer.sep.got" "$FIX/rec-w-b-sep.txt" | sed 's/^/      /'; fail=1
+fi
+exit "$fail" ) >"$J/w-buffer.out" 2>&1 && echo 0 >"$J/w-buffer.rc.tmp" || echo $? >"$J/w-buffer.rc.tmp"; mv "$J/w-buffer.rc.tmp" "$J/w-buffer.rc"; } &
 # The renderer's repeats (pipeline.h): five blended draws that differ only in the vertex
 # uniforms c20 and c21 (position and colour) are drawn as instances of one call, each with its
 # own uniforms and in order: the picture equals the synthetic golden within 2 per channel, and
 # the draw count shows the instances.
-exit "$fail" ) >"$J/fragment.out" 2>&1 && echo 0 >"$J/fragment.rc.tmp" || echo $? >"$J/fragment.rc.tmp"; mv "$J/fragment.rc.tmp" "$J/fragment.rc"; } &
 { ( fail=0  # job repeats
 rm -rf "$FIX/rec-repeats"
 genfix "$FIX/rec-repeats" python3 tests/pica/make-capture.py "$FIX/rec-repeats" repeats >"$FIX/rec-repeats.want"
@@ -479,6 +627,34 @@ else
   echo "FAIL: pica-replay fog (exit $rc, compares $cb $ct):"
   cat "$FIX/rec-fog.got" "$FIX/rec-fog-b.txt" "$FIX/rec-fog-t.txt" | sed 's/^/      /'; fail=1
 fi
+{ ( fail=0  # job w-buffer-fog
+rm -rf "$FIX/rec-w-buffer-fog"
+genfix "$FIX/rec-w-buffer-fog" python3 tests/pica/make-capture.py "$FIX/rec-w-buffer-fog" w-buffer-fog >"$FIX/rec-w-buffer-fog.want"
+# W-buffer (DEPTHMAP_MODE 0) fog: two quads with w 2 (clip x and y doubled, z = -x_ndc / 2) and
+# the depth map's scale -1, offset 0.25, so W depth scale * z + offset * w runs 0 to 1 where Z
+# depth scale * z / w + offset runs 0 to 0.5; the second half has Z flip. The bottom screen at
+# the end of frame 3 equals, within 2 per channel, make-capture.py's golden read at the W depth,
+# in the default and separable pipelines; the top screen is unchanged.
+set +e
+LIBGL_ALWAYS_SOFTWARE=1 "$PR" replay "$FIX/rec-w-buffer-fog" 3 "$FIX/rec-w-buffer-fog/top.png" "$FIX/rec-w-buffer-fog/bottom.png" \
+  >"$FIX/rec-w-buffer-fog.got" 2>&1; rc=$?
+"$PR" compare "$FIX/rec-w-buffer-fog/bottom.png" "$FIX/rec-w-buffer-fog/want-bottom.png" 2 >"$FIX/rec-w-buffer-fog-b.txt" 2>&1; cb=$?
+"$PR" compare "$FIX/rec-w-buffer-fog/top.png" "$FIX/rec-w-buffer-fog/want-top.png" 0 >"$FIX/rec-w-buffer-fog-t.txt" 2>&1; ct=$?
+LIBGL_ALWAYS_SOFTWARE=1 PICA_REPLAY_SEPARABLE=1 "$PR" replay "$FIX/rec-w-buffer-fog" 3 \
+  "$FIX/rec-w-buffer-fog/sep-top.png" "$FIX/rec-w-buffer-fog/sep-bottom.png" >"$FIX/rec-w-buffer-fog.sep.got" 2>&1; src=$?
+"$PR" compare "$FIX/rec-w-buffer-fog/sep-bottom.png" "$FIX/rec-w-buffer-fog/want-bottom.png" 2 >"$FIX/rec-w-buffer-fog-b-sep.txt" 2>&1; cb2=$?
+"$PR" compare "$FIX/rec-w-buffer-fog/sep-top.png" "$FIX/rec-w-buffer-fog/want-top.png" 0 >"$FIX/rec-w-buffer-fog-t-sep.txt" 2>&1; ct2=$?
+set -e
+if [ "$rc" -eq 0 ] && grep -v '^pica-replay: memory ' "$FIX/rec-w-buffer-fog.got" | cmp -s "$FIX/rec-w-buffer-fog.want" - &&
+   [ "$cb" -eq 0 ] && [ "$ct" -eq 0 ] && [ "$(tail -n 1 "$FIX/rec-w-buffer-fog.got")" = "pica: END after 4 frames" ] &&
+   [ "$src" -eq 0 ] && [ "$cb2" -eq 0 ] && [ "$ct2" -eq 0 ] && [ "$(tail -n 1 "$FIX/rec-w-buffer-fog.sep.got")" = "pica: END after 4 frames" ]; then
+  echo "ok:   pica-replay draws W-buffer fog at the W depth, with Z flip, like the synthetic golden"
+else
+  echo "FAIL: pica-replay w-buffer-fog (exit $rc $src, compares $cb $ct $cb2 $ct2):"
+  cat "$FIX/rec-w-buffer-fog.got" "$FIX/rec-w-buffer-fog-b.txt" "$FIX/rec-w-buffer-fog-t.txt" \
+      "$FIX/rec-w-buffer-fog.sep.got" "$FIX/rec-w-buffer-fog-b-sep.txt" "$FIX/rec-w-buffer-fog-t-sep.txt" | sed 's/^/      /'; fail=1
+fi
+exit "$fail" ) >"$J/w-buffer-fog.out" 2>&1 && echo 0 >"$J/w-buffer-fog.rc.tmp" || echo $? >"$J/w-buffer-fog.rc.tmp"; mv "$J/w-buffer-fog.rc.tmp" "$J/w-buffer-fog.rc"; } &
 # The orientation: an "L" and a 16x16 texture whose texels all differ, drawn into the bottom
 # screen's buffer, transferred and presented. The bottom screen at the end of frame 3 equals,
 # exactly, the image tests/pica/make-capture.py paints in the screen's own axes (the L upright,
@@ -561,11 +737,11 @@ rm -rf "$FIX/rec-mask"
 genfix "$FIX/rec-mask" python3 tests/pica/make-capture.py "$FIX/rec-mask" mask >"$FIX/rec-mask.want"
 exit "$fail" ) >"$J/mask.out" 2>&1 && echo 0 >"$J/mask.rc.tmp" || echo $? >"$J/mask.rc.tmp"; mv "$J/mask.rc.tmp" "$J/mask.rc"; } &
 { ( fail=0; pj_need fragment equation mask textured orient  # job changes
-for case in "rec-fragment|7 draws, changed: pass 1 target 1 program 3 texture 1 format 1 uniform 7 state 6; none 0, mergeable 0, same arrays 0; masks 60:3 64:2 20:1 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 7 sampler0 0 sampler1 0 sampler2 0 bias 0 fog-colour 0 fog-lut 0 alpha-ref 2 tag-value 2 tag-map 0 buffer 0 lit 0 light 0 spec 0 lut-d0 0; instances 0 in 0 calls" \
-            "rec-equation|8 draws, changed: pass 1 target 1 program 1 texture 1 format 1 uniform 8 state 7; none 0, mergeable 0, same arrays 0; masks 60:6 20:1 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 8 sampler0 0 sampler1 0 sampler2 0 bias 0 fog-colour 0 fog-lut 0 alpha-ref 0 tag-value 1 tag-map 0 buffer 0 lit 0 light 0 spec 0 lut-d0 0; instances 0 in 0 calls" \
-            "rec-mask|3 draws, changed: pass 1 target 1 program 1 texture 1 format 1 uniform 1 state 3; none 0, mergeable 0, same arrays 0; masks 40:2 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 1 sampler0 0 sampler1 0 sampler2 0 bias 0 fog-colour 0 fog-lut 0 alpha-ref 0 tag-value 1 tag-map 0 buffer 0 lit 0 light 0 spec 0 lut-d0 0; instances 0 in 0 calls" \
-            "rec-textured|13 draws, changed: pass 1 target 1 program 4 texture 13 format 1 uniform 3 state 2; none 0, mergeable 0, same arrays 0; masks 08:8 2C:2 0C:1 48:1 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 0 sampler0 2 sampler1 0 sampler2 1 bias 3 fog-colour 0 fog-lut 0 alpha-ref 0 tag-value 3 tag-map 0 buffer 0 lit 0 light 0 spec 0 lut-d0 0; instances 0 in 0 calls" \
-            "rec-orient|3 draws, changed: pass 1 target 1 program 1 texture 1 format 1 uniform 1 state 1; none 2, mergeable 2, same arrays 2; masks 00:2 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 0 sampler0 1 sampler1 0 sampler2 0 bias 1 fog-colour 0 fog-lut 0 alpha-ref 0 tag-value 1 tag-map 0 buffer 0 lit 0 light 0 spec 0 lut-d0 0; instances 0 in 0 calls"; do
+for case in "rec-fragment|7 draws, changed: pass 1 target 1 program 3 texture 1 format 1 uniform 7 state 6; none 0, mergeable 0, same arrays 0; masks 60:3 64:2 20:1 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 7 sampler0 0 sampler1 0 sampler2 0 bias 0 border 0 border-axes 0 fog-colour 0 fog-lut 0 alpha-ref 2 tag-value 2 tag-map 0 buffer 0 lit 0 light 0 spec 0 lut-d0 0 lut-fr 0; instances 0 in 0 calls" \
+            "rec-equation|8 draws, changed: pass 1 target 1 program 1 texture 1 format 1 uniform 8 state 7; none 0, mergeable 0, same arrays 0; masks 60:6 20:1 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 8 sampler0 0 sampler1 0 sampler2 0 bias 0 border 0 border-axes 0 fog-colour 0 fog-lut 0 alpha-ref 0 tag-value 1 tag-map 0 buffer 0 lit 0 light 0 spec 0 lut-d0 0 lut-fr 0; instances 0 in 0 calls" \
+            "rec-mask|3 draws, changed: pass 1 target 1 program 1 texture 1 format 1 uniform 1 state 3; none 0, mergeable 0, same arrays 0; masks 40:2 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 1 sampler0 0 sampler1 0 sampler2 0 bias 0 border 0 border-axes 0 fog-colour 0 fog-lut 0 alpha-ref 0 tag-value 1 tag-map 0 buffer 0 lit 0 light 0 spec 0 lut-d0 0 lut-fr 0; instances 0 in 0 calls" \
+            "rec-textured|13 draws, changed: pass 1 target 1 program 4 texture 13 format 1 uniform 3 state 2; none 0, mergeable 0, same arrays 0; masks 08:8 2C:2 0C:1 48:1 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 0 sampler0 2 sampler1 0 sampler2 1 bias 3 border 3 border-axes 3 fog-colour 0 fog-lut 0 alpha-ref 0 tag-value 3 tag-map 0 buffer 0 lit 0 light 0 spec 0 lut-d0 0 lut-fr 0; instances 0 in 0 calls" \
+            "rec-orient|3 draws, changed: pass 1 target 1 program 1 texture 1 format 1 uniform 1 state 1; none 2, mergeable 2, same arrays 2; masks 00:2 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 0 sampler0 1 sampler1 0 sampler2 0 bias 1 border 1 border-axes 1 fog-colour 0 fog-lut 0 alpha-ref 0 tag-value 1 tag-map 0 buffer 0 lit 0 light 0 spec 0 lut-d0 0 lut-fr 0; instances 0 in 0 calls"; do
   rec=${case%%|*}; want="pica-replay: frames 0-3: draws ${case#*|}"
   # The counts are the separable programs' (a pipeline object, one uniform record per stage
   # program); the default's linked programs keep one record per pair, so a draw after a program
@@ -598,25 +774,25 @@ done
 # The deferral (the default) and the direct path (PICA_REPLAY_DIRECT=1, bit 0 of the lever) draw the
 # same pictures: the digests of each frame are equal on the synthetic recordings.
 exit "$fail" ) >"$J/changes.out" 2>&1 && echo 0 >"$J/changes.rc.tmp" || echo $? >"$J/changes.rc.tmp"; mv "$J/changes.rc.tmp" "$J/changes.rc"; } &
-{ ( fail=0; pj_need fragment equation mask textured orient triangle  # job digest-direct
+{ ( fail=0; pj_need fragment equation mask textured orient triangle w-buffer  # job digest-direct
 same=1
-for rec in rec-fragment rec-equation rec-mask rec-textured rec-orient rec-triangle; do
+for rec in rec-fragment rec-equation rec-mask rec-textured rec-orient rec-triangle rec-w-buffer; do
   d0=$(LIBGL_ALWAYS_SOFTWARE=1 "$PR" digest "$FIX/$rec" 2>&1 | grep '^frame ')
   d1=$(PICA_REPLAY_DIRECT=1 LIBGL_ALWAYS_SOFTWARE=1 "$PR" digest "$FIX/$rec" 2>&1 | grep '^frame ')
   if [ -z "$d0" ] || [ "$d0" != "$d1" ]; then echo "FAIL: pica-replay digests of $rec differ between the deferral and PICA_REPLAY_DIRECT=1"; same=0; fail=1; fi
 done
-[ "$same" -eq 1 ] && echo "ok:   pica-replay's digests are equal on the deferral and the direct path (6 synthetic recordings)"
+[ "$same" -eq 1 ] && echo "ok:   pica-replay's digests are equal on the deferral and the direct path (7 synthetic recordings)"
 # The slots (the default) and the single held draw (PICA_REPLAY_SINGLE=1, bit 6 of the lever) draw
 # the same pictures on the synthetic recordings (no depth ties there).
 exit "$fail" ) >"$J/digest-direct.out" 2>&1 && echo 0 >"$J/digest-direct.rc.tmp" || echo $? >"$J/digest-direct.rc.tmp"; mv "$J/digest-direct.rc.tmp" "$J/digest-direct.rc"; } &
-{ ( fail=0; pj_need fragment equation mask textured orient triangle  # job digest-single
+{ ( fail=0; pj_need fragment equation mask textured orient triangle w-buffer  # job digest-single
 same=1
-for rec in rec-fragment rec-equation rec-mask rec-textured rec-orient rec-triangle; do
+for rec in rec-fragment rec-equation rec-mask rec-textured rec-orient rec-triangle rec-w-buffer; do
   d0=$(LIBGL_ALWAYS_SOFTWARE=1 "$PR" digest "$FIX/$rec" 2>&1 | grep '^frame ')
   d1=$(PICA_REPLAY_SINGLE=1 LIBGL_ALWAYS_SOFTWARE=1 "$PR" digest "$FIX/$rec" 2>&1 | grep '^frame ')
   if [ -z "$d0" ] || [ "$d0" != "$d1" ]; then echo "FAIL: pica-replay digests of $rec differ between the slots and PICA_REPLAY_SINGLE=1"; same=0; fail=1; fi
 done
-[ "$same" -eq 1 ] && echo "ok:   pica-replay's digests are equal on the slots and the single held draw (6 synthetic recordings)"
+[ "$same" -eq 1 ] && echo "ok:   pica-replay's digests are equal on the slots and the single held draw (7 synthetic recordings)"
 # The four 3.2 calls are made only through glcompat (the extensions' on 3.1). pipeline.cpp's
 # glCopyImageSubData is in a path no draw reaches (nothing sets Combiner::unknown_alpha), so no
 # test could tell its revert; this does.
@@ -633,16 +809,16 @@ fi
 # frame are equal, on the deferral and on the direct path (listed calls and GL's at once), on the
 # synthetic recordings.
 exit "$fail" ) >"$J/glcompat.out" 2>&1 && echo 0 >"$J/glcompat.rc.tmp" || echo $? >"$J/glcompat.rc.tmp"; mv "$J/glcompat.rc.tmp" "$J/glcompat.rc"; } &
-{ ( fail=0; pj_need fragment equation mask textured orient triangle texcopy-alpha  # job digest-es31
+{ ( fail=0; pj_need fragment equation mask textured orient triangle texcopy-alpha w-buffer  # job digest-es31
 same=1
-for rec in rec-fragment rec-equation rec-mask rec-textured rec-orient rec-triangle rec-texcopy-alpha; do
+for rec in rec-fragment rec-equation rec-mask rec-textured rec-orient rec-triangle rec-texcopy-alpha rec-w-buffer; do
   for lever in 0 1; do
     d0=$(PICA_REPLAY_DIRECT=$lever LIBGL_ALWAYS_SOFTWARE=1 "$PR" digest "$FIX/$rec" 2>&1 | grep '^frame ')
     d1=$(PICA_GL_ES31=1 PICA_REPLAY_DIRECT=$lever LIBGL_ALWAYS_SOFTWARE=1 "$PR" digest "$FIX/$rec" 2>&1 | grep '^frame ')
     if [ -z "$d0" ] || [ "$d0" != "$d1" ]; then echo "FAIL: pica-replay digests of $rec differ between ES 3.2 and PICA_GL_ES31=1 (PICA_REPLAY_DIRECT=$lever)"; same=0; fail=1; fi
   done
 done
-[ "$same" -eq 1 ] && echo "ok:   pica-replay's digests are equal on OpenGL ES 3.2 and 3.1 (7 synthetic recordings, deferral and direct)"
+[ "$same" -eq 1 ] && echo "ok:   pica-replay's digests are equal on OpenGL ES 3.2 and 3.1 (8 synthetic recordings, deferral and direct)"
 exit "$fail" ) >"$J/digest-es31.out" 2>&1 && echo 0 >"$J/digest-es31.rc.tmp" || echo $? >"$J/digest-es31.rc.tmp"; mv "$J/digest-es31.rc.tmp" "$J/digest-es31.rc"; } &
 { ( fail=0  # job png-upscale
 # png-upscale.py checks the integer nearest-neighbour rule of the load into a scaled buffer
@@ -812,8 +988,10 @@ elif echo 'int main() { return 0; }' | $NDK_CXX -x c++ -fsanitize=address,undefi
 fi
 if [ -n "$SAN_CXX" ]; then
   rm -rf "$FIX/asan"; mkdir -p "$FIX/asan/obj"; nsan=0; bsan=""
+  # runtime/pica/replay/shaderlist.cpp is GL-free and reads RomFS bytes: t_shaderlist runs it
+  # under the sanitizers too.
   SANFLAGS="-std=c++20 -O1 -g -fPIC -fsanitize=address,undefined -fno-sanitize-recover=all -fno-exceptions -fno-rtti -I runtime/pica -I runtime/pica/replay -I tests/pica"
-  SANSRC="runtime/pica/*.cpp"
+  SANSRC="runtime/pica/*.cpp runtime/pica/replay/shaderlist.cpp"
   export SANFLAGS FIX SAN_CXX SAN_LD
   set +e
   ls $SANSRC | xargs -P "$(nproc)" -I{} sh -c \
@@ -922,14 +1100,19 @@ pj_join texcopy-alpha
 pj_join savestate
 pj_join glfail
 pj_join screens
+pj_join crop-height
 pj_join triangle
+pj_join combiner
 pj_join cull
 pj_join textured
 pj_join textured-tc
+pj_join border
 pj_join fragment
+pj_join w-buffer
 pj_join repeats
 pj_join equation
 pj_join fog
+pj_join w-buffer-fog
 pj_join orient
 pj_join mask
 pj_join changes

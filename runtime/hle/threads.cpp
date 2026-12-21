@@ -191,11 +191,13 @@ uint64_t next_vblank_index(uint64_t now) {
 }
 // g_vblank_k: the index of the next VBlank pair to raise. g_frames: the VBlank pairs raised so
 // far. g_frames_max: --frames' count (0 when not given). g_stop_at: --stop-at-frame's count
-// (0 when not given).
+// (0 when not given). g_lever: --lever's mask (ipc.h kLever*), set by main() before the game
+// starts and read only.
 uint64_t g_vblank_k = 1;
 uint32_t g_frames = 0;
 uint32_t g_frames_max = 0;
 uint32_t g_stop_at = 0;
+uint32_t g_lever = 0;
 
 // --frames and --stop-at-frame: a decimal whole number from 1 to 999999999.
 constexpr const char* kCountWhy = "not a whole number from 1 to 999999999";
@@ -623,6 +625,24 @@ bool threads_stop_at_set(const char* text, const char** why) {
   g_stop_at = n;
   return true;
 }
+
+bool lever_set(const char* text, const char** why) {
+  uint32_t n = 0, digits = 0;
+  for (; text[digits] >= '0' && text[digits] <= '9' && digits < 10; ++digits)
+    n = n * 10 + uint32_t(text[digits] - '0');
+  if (digits == 0 || digits > 9 || text[digits] != '\0') {
+    *why = "not a whole number from 0 to 999999999";
+    return false;
+  }
+  if ((n & ~kLeversKnown) != 0) {
+    *why = "a bit no lever has";
+    return false;
+  }
+  g_lever = n;
+  return true;
+}
+
+uint32_t lever_mask() { return g_lever; }
 
 KObject* thread_current() {
   return g_owner->object;

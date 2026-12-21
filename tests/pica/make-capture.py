@@ -38,15 +38,40 @@ linear heap after applying every MEMORY record in order, then the last line.
              with a MEMORY record and one with a DisplayTransfer and draws both again; also writes
              DIR/want-bottom.png as computed here (texels decoded here, t = 0 the last row in
              memory), compared like triangle's
+  border     the same as end, and frame 2 draws an 8x8 RGBA8 texture over the top screen's
+             240x400 buffer with texture coordinates -0.5 to 1.5 on both axes: clamp to border
+             on S, clamp to edge on T, nearest filters and a non-zero border colour (0x081);
+             frame 3 transfers the top screen to the linear heap. DIR/want-top.png is computed
+             by this file's own sampler (border outside [0, 1) on S, edge texel on T)
+  wrap4      the same as border with S wrap 4: the draw stops at TEXUNIT0_PARAM (0x083) in
+             frame 2
   fragment   the same as triangle, with seven overlapping triangles in constant colours that
              exercise the fragment operations: the depth test and write, blending with the blend
              factors and BLEND_COLOR, the alpha test keeping and discarding a triangle, the colour
              write mask; DIR/want-bottom.png as computed here
+  combiner   the same as end, and frame 2 draws three 16x16 textured quads into the bottom
+             screen's buffer with source 15 (Previous) in stage 0: alpha Replace of Previous
+             with texture 0 on (its alpha), both halves Previous with unit 0 off (0, 0, 0, 0),
+             and RGB Modulate of Previous and the constant; DIR/want-bottom.png as computed
+             here by its own combiner, compared at tolerance 0
+  w-buffer   the same as end, and frame 2 draws two overlapping triangles into the top screen's
+             buffer in W-buffer mode (DEPTHMAP_MODE 0), their order under W different from Z;
+             frame 3 transfers both screens and loads the framebuffer info; also writes
+             DIR/want-top.png, the top screen as computed here with W-buffer depth, for
+             `pica-replay replay DIR 3 DIR/top.png DIR/bottom.png`
+  depthmap-mode
+             the same as draw, with DEPTHMAP_MODE 2: the draw stops at DEPTHMAP_MODE, by name
   fog        the same as triangle, with two quads in a combiner constant through fog mode 5: the
              top half of the bottom buffer without, the bottom half with Z flip, each with its
              depth running from 0 to 1 across the buffer's first axis, and a fog table of our own
              sent in frame 2's list; DIR/want-bottom.png as computed here (the table read at each
              pixel centre's depth)
+  w-buffer-fog
+             the same as fog in W-buffer mode (DEPTHMAP_MODE 0), with the depth map's scale -1
+             and offset 0.25 and vertex w 2 (clip x and y doubled): the W depth scale * z +
+             offset * w runs 0 to 1 across the buffer where the Z depth scale * z / w + offset
+             runs 0 to 0.5; DIR/want-bottom.png as computed here (the table read at each pixel
+             centre's clamped W depth, with Z flip on the second half)
   cull       the same as triangle with FACECULLING_CONFIG 1, "Front Face (Counter Clockwise)"
              (3dbrew), and the second triangle's indices in the other order: the first runs
              counter-clockwise in the window's axes (x right, y up the rows) and is culled, the
@@ -57,12 +82,44 @@ linear heap after applying every MEMORY record in order, then the last line.
              axes (orient_golden), and prints the memory line from this file's own rasterizer
              (orient_rasterize), so that the image and the bytes of the render target each pin
              the chain from the vertices to the screen
+  memfill    the same as end, and frame 1 sends two MemoryFills (GSP Shared Memory, "MemoryFill"),
+             each followed by the MEMORY records of the bytes the guest filled: one into VRAM with
+             buffer 1 skipped (start 0), one with both buffers, in the linear heap and in VRAM
+  memfill-missing  the same with the first fill's record left out: a named FAIL
   transfer   the same, and frame 1 sends a DisplayTransfer of a kind not implemented (flipped)
+  rgba4      the same as end, and frame 1 sends a 128x128 tiled RGBA4 to linear RGBA4
+             DisplayTransfer (flags 0x4400) from VRAM into the linear heap; the memory line is
+             computed here by moving each 16-bit pixel's two bytes from its tile to its row
+  rgba8x2    the same as end, and frame 1 sends a 256x512 tiled RGBA8 to tiled RGBA8
+             DisplayTransfer with the 2x2 downscale (flags 0x02000020) in VRAM, its output at
+             0x1F5E0000 (the halved 128x256 image ends at VRAM's end); the memory line is
+             computed here as the mean of each four input pixels, rounded down, at
+             tiled_index(x, y, 128)
   screens    the same, and frame 1 sends three kinds of DisplayTransfer (2x1 downscale, crop,
              plain) from tiled buffers we filled, with framebuffer info for both screens; also
              writes DIR/want-top.png and DIR/want-bottom.png, the screens at the end of frame 1,
              for `pica-replay replay DIR 1 DIR/top.png DIR/bottom.png`
+  crop-height
+             the same as end, and frame 1 sends a 240x400 to 240x320 tiled RGBA8 to linear RGB8
+             DisplayTransfer with crop (flags 0x1004) into the bottom screen's framebuffer: the
+             output is the input's first 320 lines; also writes DIR/want-bottom.png, the bottom
+             screen at the end of frame 1, for `pica-replay replay DIR 1 DIR/top.png
+             DIR/bottom.png`
   fbinfo     the same as screens, with a top-screen format that is not implemented
+  fbload     the same as screens, but every FBINFO has both flags clear (no screen is loaded
+             there) and GSP's load at the VBlank pair, an FBLOAD with both flags set, comes
+             before the frame's closing FBINFO: the same screens, the same want-*.png
+  screens-ab the top screen is in AB (3D) mode with DMA size 3 (format 0x321), its left and
+             right framebuffers are distinct and in VRAM, and the right one is filled with other
+             pixels; the bottom screen has DMA size 3 (format 0x301) and its framebuffer is in
+             VRAM. Also writes DIR/want-top.png (the left framebuffer) and DIR/want-bottom.png,
+             both at the end of frame 1
+  fbinfo-dma3-linear
+             the same as screens-ab, with the top framebuffer in the linear heap: DMA size 3
+             stops there by name
+  fbinfo-ab-bottom
+             the same as screens-ab, with the bottom screen in AB (format 0x121): AB on the
+             bottom screen stops by name
   texcopy    the same as end, and frame 1 sends two TextureCopy commands, each followed by the
              framebuffer info GSP loads: linear heap to VRAM with gaps (input lines of 0x50 bytes,
              gap 0x10, so the last line is cut; output lines of 0x40, gap 0x20, over bytes that
@@ -101,7 +158,7 @@ import struct
 import sys
 import zlib
 
-GX, LIST, MEMORY, FBINFO = 1, 2, 3, 4
+GX, LIST, MEMORY, FBINFO, FBLOAD = 1, 2, 3, 4, 5
 # VRAM at 0x1F000000, 0x600000 bytes (3dbrew "Memory layout"); this title's linear heap at
 # 0x30000000, 0x08000000 bytes (docs/titles/msr.md section 4).
 VRAM, VRAM_SIZE = 0x1F000000, 0x600000
@@ -132,6 +189,7 @@ def ranged(kind, addr, data):
 
 TOP_IN, BOTTOM_IN = VRAM + 0x10000, VRAM + 0x100000
 TOP_OUT, CROP_OUT, BOTTOM_OUT = LINEAR + 0x100000, LINEAR + 0x200000, LINEAR + 0x300000
+TOP_AB_LEFT, TOP_AB_RIGHT, BOTTOM_AB = VRAM + 0x200000, VRAM + 0x300000, VRAM + 0x400000
 
 
 def tiled_index(x, y, w):
@@ -154,6 +212,27 @@ def tiled(w, h, pixel):
     return bytes(out)
 
 
+def tiled_rgba4(w, h):
+    """A tiled RGBA4 buffer: pixel (x, y) is the 16-bit value x << 8 | y, little-endian."""
+    out = bytearray(w * h * 2)
+    for y in range(h):
+        for x in range(w):
+            i = 2 * tiled_index(x, y, w)
+            out[i:i + 2] = struct.pack('<H', x << 8 | y)
+    return bytes(out)
+
+
+def tiled_rgba8(w, h, pixel):
+    """A tiled RGBA8 buffer: pixel (x, y) gives R, G, B, A, stored as the bytes A, B, G, R."""
+    out = bytearray(w * h * 4)
+    for y in range(h):
+        for x in range(w):
+            r, g, b, a = pixel(x, y)
+            i = 4 * tiled_index(x, y, w)
+            out[i:i + 4] = bytes((a, b, g, r))
+    return bytes(out)
+
+
 def screens_frame(kind):
     """Frame 1 of 'screens' and 'fbinfo'. In each pair of top pixels along the first axis every
     channel has two values of the same parity, so that the downscale's mean needs no rounding."""
@@ -163,12 +242,51 @@ def screens_frame(kind):
     top_format = 0x122 if kind == 'fbinfo' else 0x121
     info = words(0x100, 0, TOP_OUT, TOP_OUT, 0x2D0, top_format, 0, 0, *[0] * 8,
                  0x100, 0, BOTTOM_OUT, 0, 0x2D0, 0x101, 0, 0, *[0] * 8)
+    # 'fbload': the headers' flag bytes (byte 1) clear in every FBINFO; the FBLOAD has them set.
+    shown = info if kind != 'fbload' else info[:1] + b'\0' + info[2:0x41] + b'\0' + info[0x42:]
+    load = [(FBLOAD, info)] if kind == 'fbload' else []
     return [ranged(MEMORY, TOP_IN, top), ranged(MEMORY, BOTTOM_IN, bottom),
             gx(0x01000103, TOP_IN, TOP_OUT, 400 << 16 | 480, 400 << 16 | 480, 0x01001000),
-            (FBINFO, info),
+            (FBINFO, shown),
             gx(0x01000103, TOP_IN, CROP_OUT, 400 << 16 | 480, 400 << 16 | 240, 0x1004),
-            (FBINFO, info),
+            (FBINFO, shown),
             gx(0x01000103, BOTTOM_IN, BOTTOM_OUT, 320 << 16 | 240, 320 << 16 | 240, 0x1000),
+            (FBINFO, shown)] + load + [(FBINFO, shown)]
+
+
+def crop_height_frame():
+    """Frame 1 of 'crop-height': a 240x400 tiled RGBA8 buffer transferred plain to the top
+    screen's 240x400 RGB8 framebuffer and with crop bit 2 to the bottom screen's 240x320
+    framebuffer (flags 0x1004), whose height is below the input's."""
+    src = tiled(240, 400, lambda x, y: (x & 0xFF, y & 0xFF, (x ^ y) & 0xFF))
+    info = words(0x100, 0, TOP_OUT, TOP_OUT, 0x2D0, 0x121, 0, 0, *[0] * 8,
+                 0x100, 0, BOTTOM_OUT, 0, 0x2D0, 0x101, 0, 0, *[0] * 8)
+    return [ranged(MEMORY, TOP_IN, src),
+            gx(0x01000103, TOP_IN, TOP_OUT, 400 << 16 | 240, 400 << 16 | 240, 0x1000),
+            (FBINFO, info),
+            gx(0x01000103, TOP_IN, BOTTOM_OUT, 400 << 16 | 240, 320 << 16 | 240, 0x1004),
+            (FBINFO, info)]
+
+
+def screens_ab_frame(kind):
+    """Frame 1 of 'screens-ab' and its two stop kinds. For 'screens-ab' the top screen is in AB
+    with distinct left and right framebuffers and DMA size 3 in VRAM, and the bottom screen has
+    DMA size 3 in VRAM. 'fbinfo-dma3-linear' puts the top framebuffer in the linear heap;
+    'fbinfo-ab-bottom' puts the bottom screen in AB."""
+    top = tiled(480, 400, lambda x, y: ((x - (x & 1) + 2 * (x & 1)) & 0xFF, (3 * y) & 0xFF,
+                                        (4 * x + y) & 0xFF))
+    bottom = tiled(240, 320, lambda x, y: (x & 0xFF, y & 0xFF, (x ^ y) & 0xFF))
+    linear = kind == 'fbinfo-dma3-linear'
+    top_left = TOP_OUT if linear else TOP_AB_LEFT
+    top_right = top_left if linear else TOP_AB_RIGHT
+    bottom_format = 0x121 if kind == 'fbinfo-ab-bottom' else 0x301
+    info = words(0x100, 0, top_left, top_right, 0x2D0, 0x321, 0, 0, *[0] * 8,
+                 0x100, 0, BOTTOM_AB, 0, 0x2D0, bottom_format, 0, 0, *[0] * 8)
+    right = [] if linear else [ranged(MEMORY, TOP_AB_RIGHT, counter(0x46500, 23))]
+    return [ranged(MEMORY, TOP_IN, top), ranged(MEMORY, BOTTOM_IN, bottom)] + right + [
+            gx(0x01000103, TOP_IN, top_left, 400 << 16 | 480, 400 << 16 | 480, 0x01001000),
+            (FBINFO, info),
+            gx(0x01000103, BOTTOM_IN, BOTTOM_AB, 320 << 16 | 240, 320 << 16 | 240, 0x1000),
             (FBINFO, info), (FBINFO, info)]
 
 
@@ -309,6 +427,76 @@ def rasterize(vram, order=range(6), cull_ccw=False):
                     continue
                 c = const if t == 1 else [sum(w[i] * v[i][2][k] for i in range(3)) for k in range(4)]
                 o = BOTTOM_IN - VRAM + 4 * tiled_index(x, 319 - y, 240)
+                vram[o:o + 4] = bytes(min(255, int(c[k] * 255 + 0.5)) for k in (3, 2, 1, 0))
+
+
+# 'w-buffer': the two triangles of 'triangle' in the top screen's 240x400 buffer at TOP_IN
+# (physical 0x18010000; depth D24S8 at 0x18200000, initially zero), with DEPTHMAP_TRANSFORM_ENABLE
+# 1, SCALE -1, OFFSET 0.25 and DEPTHMAP_MODE 0 (W-buffer). Triangle 0 has clip-space w 1, triangle
+# 1 w 2 with its clip x and y doubled, so both cover the same window positions. Both have z -0.25:
+# under Z depth = scale * z / w + offset is 0.5 for triangle 0 and 0.375 for triangle 1; under W
+# depth = (scale * z / w + offset) * w = scale * z + offset * w is 0.5 and 0.75. Under depth test
+# Greater with write, triangle 1 (drawn second) fails only under Z. Triangle 0 shows the vertex
+# colours, triangle 1 TRI_CONSTANT.
+WBUF_Z, WBUF_OFFSET, WBUF_SCALE = -0.25, 0.25, -1.0
+
+
+def wbuffer_setup():
+    """TRI_SETUP changed to the top screen's 240x400 buffer, W-buffer mode, transform enabled with
+    scale -1 and offset 0.25, and depth test Greater with write."""
+    out = []
+    for reg, value in TRI_SETUP:
+        if reg == 0x11D:
+            value = physical(TOP_IN) >> 3
+        elif reg in (0x11E, 0x06E):
+            value = 1 << 24 | 399 << 12 | 240
+        elif reg == 0x043:
+            value = f24(200)
+        elif reg == 0x04C:
+            value = 1
+        elif reg == 0x06D:
+            value = 0
+        elif reg == 0x107:
+            value = 0x1F61
+        elif reg == 0x114 or reg == 0x115:
+            value = 2
+        out.append((reg, value))
+        if reg == 0x04C:
+            out += [(0x04D, f24(WBUF_SCALE)), (0x04E, f24(WBUF_OFFSET))]
+    return out
+
+
+def wbuffer_rasterize(vram):
+    """The two triangles of 'w-buffer' into TOP_IN in `vram`, apart from runtime/pica: per pixel
+    centre inside a triangle (as rasterize()), depth under W = scale * z + offset * w (constant
+    per triangle: z and w are the same at all three vertices), depth test Greater against 0 and
+    write, and the colour (triangle 0's vertices interpolated linearly, w 1; triangle 1 the
+    constant). Window row y is memory row 399 - y."""
+    const = [(TRI_CONSTANT >> s & 0xFF) / 255 for s in (0, 8, 16, 24)]
+    depth = [[0.0] * 240 for _ in range(400)]
+    for t in range(2):
+        w = 1.0 if t == 0 else 2.0
+        d = WBUF_SCALE * WBUF_Z + WBUF_OFFSET * w
+        v = [(int(8 * x), int(8 * y), (r, g, b, 1.0))
+             for x, y, r, g, b in TRI_VERTICES[3 * t:3 * t + 3]]
+        area = (v[1][0] - v[0][0]) * (v[2][1] - v[0][1]) - (v[2][0] - v[0][0]) * (v[1][1] - v[0][1])
+        for y in range(400):
+            for x in range(240):
+                px, py = 8 * x + 4, 8 * y + 4
+                bary = []
+                for i in range(3):
+                    a, b = v[(i + 1) % 3], v[(i + 2) % 3]
+                    e = (b[0] - a[0]) * (py - a[1]) - (b[1] - a[1]) * (px - a[0])
+                    assert e != 0, (t, x, y)
+                    bary.append(e / area)
+                if min(bary) < 0:
+                    continue
+                if not d > depth[y][x]:
+                    continue
+                depth[y][x] = d
+                c = const if t == 1 else [sum(bary[i] * v[i][2][k] for i in range(3))
+                                          for k in range(4)]
+                o = TOP_IN - VRAM + 4 * tiled_index(x, 399 - y, 240)
                 vram[o:o + 4] = bytes(min(255, int(c[k] * 255 + 0.5)) for k in (3, 2, 1, 0))
 
 
@@ -486,6 +674,187 @@ def tex_rasterize(vram, mem, frame):
                 vram[o:o + 4] = bytes((c[3], c[2], c[1], c[0]))
 
 
+# The combiner recording: three 16x16 quads into the bottom screen's buffer exercising source
+# 15 (Previous) in stage 0 (runtime/pica/combiner.cpp): alpha Replace of Previous with texture 0
+# on (texture 0's alpha), both halves Previous with unit 0 off ((0, 0, 0, 0)), and RGB Modulate
+# of Previous and the constant. The golden is this file's own combiner, combiner_run() below,
+# with the stage registers each draw writes; compared with GL at tolerance 0.
+COMB_TEX = VRAM + 0x24000
+
+
+def comb_pixel(x, y):
+    """Texel (x memory column, y memory row) of 'combiner': R x 16, G y 16,
+    B 0x20 + 8x + 4y, A x * 17."""
+    return (x * 16, y * 16, (0x20 + 8 * x + 4 * y) & 0xFF, x * 17)
+
+
+def combiner_texture():
+    return tiled_rgba8(16, 16, comb_pixel)
+
+
+# (x, y, stage 0 (SOURCE, OPERAND, COMBINER, COLOR, SCALE), unit 0 on, FRAGOP_ALPHA_TEST)
+COMBINER_QUADS = [
+    (16, 16, (0x0EEF0EEE, 0, 0, 0xFF8040E0, 0), True, 0x8061),
+    (16, 64, (0x0FFF0FFF, 0, 0, 0, 0), False, 0x0021),
+    (16, 112, (0x0EEE0EEF, 0, 1, 0xFF404040, 0), True, 0),
+]
+COMB_PASS = (0x0FFF0FFF, 0, 0, 0, 0)
+
+
+def combiner_operand(op, alpha):
+    """(components, one minus) of a combiner operand: RGB 0 source colour, 1 one minus, 2/3
+    source alpha, 4/5 red, 8/9 green, 12/13 blue; alpha 0/1 source alpha, 2/3 red, 4/5 green,
+    6/7 blue (3dbrew GPU/Internal Registers, "RGB/Alpha operand values")."""
+    if alpha:
+        c = 3 if op < 2 else op // 2 - 1
+        return [c, c, c], (op & 1) != 0
+    if op < 2:
+        return [0, 1, 2], op == 1
+    c = 3 if op < 4 else op // 4 - 1
+    return [c, c, c], (op & 1) != 0
+
+
+def combiner_run(stages, primary, texel, off=0):
+    """Six decoded stages (SOURCE, OPERAND, COMBINER, COLOR, SCALE each) on one fragment,
+    apart from runtime/pica: source 15 in stage 0 is source 3 (texture 0), texture 0 off when
+    its bit is in `off` reads (0, 0, 0, 0), combine modes Replace and Modulate, the operands,
+    scales and the clamp; returns R, G, B, A in 0..1. Other modes/sources stop by name."""
+    prev = [0.0, 0.0, 0.0, 0.0]
+    for i, (src, op, comb, colour, scale) in enumerate(stages):
+        const = [(colour >> (8 * k) & 0xFF) / 255.0 for k in range(4)]
+        nxt = [0.0, 0.0, 0.0, 0.0]
+        for h in range(2):
+            mode = comb >> (16 * h) & 0xF
+            if mode == 0:
+                nargs = 1
+            elif mode == 1:
+                nargs = 2
+            else:
+                raise ValueError('combiner recording: combine mode %u not modelled' % mode)
+            args = []
+            for k in range(nargs):
+                v = src >> (16 * h + 4 * k) & 0xF
+                if i == 0 and v == 15:
+                    v = 3
+                if off >> v & 1:
+                    raw = [0.0, 0.0, 0.0, 0.0]
+                elif v == 0:
+                    raw = primary
+                elif 3 <= v <= 5:
+                    raw = texel[v - 3]
+                elif v == 14:
+                    raw = const
+                elif v == 15:
+                    raw = prev
+                else:
+                    raise ValueError('combiner recording: source %u not modelled' % v)
+                o = op >> (4 * k) & 0xF if h == 0 else op >> (12 + 4 * k) & 0x7
+                comps, minus = combiner_operand(o, h == 1)
+                args.append([1.0 - raw[comps[n]] if minus else raw[comps[n]] for n in range(3)])
+            sc = 1 << (scale >> (16 * h) & 3)
+            for n in range(3 if h == 0 else 1):
+                r = args[0][n]
+                if mode == 1:
+                    r *= args[1][n]
+                r = min(1.0, max(0.0, r * sc))
+                nxt[n if h == 0 else 3] = r
+        prev = nxt
+    return prev
+
+
+def combiner_self_check():
+    """The three stage-0 Previous cases on combiner_run() against hand-worked values; raises if
+    the file's own combiner differs."""
+    tex = [[0.5, 0.25, 0.75, 0.4], [0.0] * 4, [0.0] * 4]
+    # Alpha Replace of Previous with texture 0 on: texture 0's alpha, RGB constant.
+    out = combiner_run([(0x0EEF0EEE, 0, 0, 0xFF8040E0, 0)] + [COMB_PASS] * 5,
+                       [0.0] * 4, tex)
+    assert out == [0xE0 / 255.0, 0x40 / 255.0, 0x80 / 255.0, 0.4]
+    # One minus that alpha, operand applied as source 3.
+    out = combiner_run([(0x0EEF0EEE, 0x1000, 0, 0xFF8040E0, 0)] + [COMB_PASS] * 5,
+                       [0.0] * 4, tex)
+    assert out == [0xE0 / 255.0, 0x40 / 255.0, 0x80 / 255.0, 1.0 - 0.4]
+    # Both halves Previous with unit 0 off: (0, 0, 0, 0).
+    out = combiner_run([(0x0FFF0FFF, 0, 0, 0, 0)] + [COMB_PASS] * 5,
+                       [0.0] * 4, tex, 1 << 3)
+    assert out == [0.0, 0.0, 0.0, 0.0]
+    # RGB Modulate of Previous and the constant (0x80 each channel): texture 0 colour x constant.
+    out = combiner_run([(0x0EEE0EEF, 0, 1, 0xFF808080, 0)] + [COMB_PASS] * 5,
+                       [0.0] * 4, tex)
+    want = [int(v * 255 + 0.5) for v in (0.5 * (0x80 / 255.0), 0.25 * (0x80 / 255.0),
+                                         0.75 * (0x80 / 255.0), 1.0)]
+    assert want == [64, 32, 96, 255], want
+    assert [int(v * 255 + 0.5) for v in out] == want
+
+
+def combiner_alpha_keeps(reg, alpha):
+    if not (reg & 1):
+        return True
+    return compare(reg >> 4 & 7, int(alpha * 255.0 + 0.5), reg >> 8 & 0xFF)
+
+
+def combiner_rasterize(vram):
+    """The three quads of 'combiner' into the bottom buffer, apart from runtime/pica: each pixel
+    centre inside the 16x16 quad samples texel (i, 15 - j) (nearest, t = 0 the last row in
+    memory), runs combiner_run() on the draw's stages and the texture, applies its alpha test,
+    and writes the result (RGBA8) to window row y in memory row 319 - y."""
+    for x, y, stage0, unit0, alpha_test in COMBINER_QUADS:
+        stages = [stage0] + [COMB_PASS] * 5
+        off = 0 if unit0 else 1 << 3
+        for j in range(16):
+            for i in range(16):
+                r, g, b, a = comb_pixel(i, 15 - j)
+                tex = [[r / 255.0, g / 255.0, b / 255.0, a / 255.0], [0.0] * 4, [0.0] * 4]
+                out = combiner_run(stages, [0.0] * 4, tex, off)
+                if not combiner_alpha_keeps(alpha_test, out[3]):
+                    continue
+                o = BOTTOM_IN - VRAM + 4 * tiled_index(x + i, 319 - (y + j), 240)
+                vram[o:o + 4] = bytes(min(255, max(0, int(v * 255.0 + 0.5))) for v in
+                                      (out[3], out[2], out[1], out[0]))
+
+
+def combiner_list():
+    """The frame-2 list of 'combiner': TEX_BASE, then per quad its texture unit (unit 0 on or
+    off), stage 0 registers, alpha test, index range and draw; FLUSH at the end."""
+    regs = TEX_BASE[:]
+    for q, (_, _, (src, op, comb, colour, scale), unit0, alpha_test) in enumerate(COMBINER_QUADS):
+        regs += [(0x080, 0x00011001 if unit0 else 0), (0x082, 16 << 16 | 16), (0x083, 0),
+                 (0x084, 0), (0x085, physical(COMB_TEX) >> 3), (0x08E, 0),
+                 (0x0C0, src), (0x0C1, op), (0x0C2, comb), (0x0C3, colour), (0x0C4, scale),
+                 (0x104, alpha_test),
+                 (0x227, 0x80000000 | (0x08000500 + 12 * q)), (0x25F, 1), (0x22F, 1),
+                 (0x231, 1)]
+    regs += [(0x111, 1)]
+    return words(*[w for reg, value in regs for w in (value, 0x000F0000 | reg)], *FIN)
+
+
+def combiner_vertices():
+    verts, idx = b'', b''
+    for q, (x, y, _, _, _) in enumerate(COMBINER_QUADS):
+        for cx, cy, u, v in ((x, y, 0, 0), (x + 16, y, 1, 0), (x, y + 16, 0, 1),
+                             (x + 16, y + 16, 1, 1)):
+            verts += struct.pack('<8f', cx / 120 - 1, cy / 160 - 1, -0.5, 1, u, v, u, v)
+        idx += struct.pack('<6H', 4 * q, 4 * q + 1, 4 * q + 2, 4 * q + 1, 4 * q + 3, 4 * q + 2)
+    return verts, idx
+
+
+def combiner_frames():
+    """Frames 2 and 3 of 'combiner'."""
+    L, V = LINEAR, VRAM
+    verts, idx = combiner_vertices()
+    a = combiner_list()
+    info = words(0x100, 0, TOP_OUT, TOP_OUT, 0x2D0, 0x121, 0, 0, *[0] * 8,
+                 0x100, 0, BOTTOM_OUT, 0, 0x2D0, 0x101, 0, 0, *[0] * 8)
+    f2 = [ranged(MEMORY, BOTTOM_IN, tiled(240, 320, lambda x, y: (0x10, 0x20, 0x30))),
+          ranged(MEMORY, COMB_TEX, combiner_texture()),
+          ranged(MEMORY, V + 0x4000, verts), ranged(MEMORY, L + 0x500, idx),
+          gx(0x01000105, L + 0x600, len(a)), ranged(MEMORY, L + 0x600, a),
+          gx(0x01000101, L + 0x600, len(a)), ranged(LIST, L + 0x600, a), (FBINFO, info)]
+    f3 = [gx(0x01000103, BOTTOM_IN, BOTTOM_OUT, 320 << 16 | 240, 320 << 16 | 240, 0x1000),
+          (FBINFO, info), (FBINFO, info)]
+    return f2, f3
+
+
 # The quads of 'orient', each given as the rectangle a viewer of the bottom screen sees
 # (x, y from the top-left of its 320x240 image, width, height) and the texel it shows: None for the
 # whole texture, upright (memory row 0 at the top) and unmirrored, else one texel (column, memory
@@ -619,6 +988,95 @@ def tex_frames(kind):
           gx(0x01000103, BOTTOM_IN, BOTTOM_OUT, 320 << 16 | 240, 320 << 16 | 240, 0x1000),
           (FBINFO, info), (FBINFO, info)]
     return f2, f3
+
+
+# The 'border' recording: one 8x8 RGBA8 texture at BORDER_TEX drawn over the top screen's
+# 240x400 buffer with texture coordinates -0.5..1.5 on both axes, S clamp to border (wrap 1),
+# T clamp to edge (wrap 0), nearest filters and the non-zero border colour BORDER_COLOR in
+# GPUREG_TEXUNIT0_BORDER_COLOR (0x081, bytes R, G, B, A). 'wrap4' is the same with S wrap 4,
+# which stops at TEXUNIT0_PARAM.
+BORDER_TEX = VRAM + 0x300000
+BORDER_W = 8
+BORDER_COLOR = (0xE0, 0x40, 0x20, 0xFF)
+
+
+def border_pixel(x, y):
+    """Texel (x, y) of 'border': each channel made up here and distinct from BORDER_COLOR."""
+    return (16 * x + 8, 16 * y + 4, 16 * (x ^ y) + 2, 0xFF)
+
+
+def border_texture():
+    return tiled_rgba8(BORDER_W, BORDER_W, border_pixel)
+
+
+def border_vertices():
+    """Four vertices of the top screen's full 240x400 quad: position x4 (v0) and texture
+    coordinate x4 (u, v, u, v) in v1, texture coordinates -0.5 at 0 to 1.5 at 240 or 400."""
+    verts = b''
+    for cx, cy, u, v in ((0, 0, -0.5, -0.5), (240, 0, 1.5, -0.5),
+                         (0, 400, -0.5, 1.5), (240, 400, 1.5, 1.5)):
+        verts += struct.pack('<8f', cx / 120 - 1, cy / 200 - 1, -0.5, 1, u, v, u, v)
+    return verts
+
+
+def border_frames(kind):
+    """Frames 2 and 3 of 'border' and 'wrap4'."""
+    L, V = LINEAR, VRAM
+    fb = words(*[0xFB000000 | i for i in range(32)])
+    setup = []
+    for reg, value in TEX_BASE:
+        if reg in (0x11E, 0x06E):  # top screen: 240x400
+            value = 1 << 24 | 399 << 12 | 240
+        elif reg == 0x11D:
+            value = physical(TOP_IN) >> 3
+        elif reg == 0x041:
+            value = f24(120)
+        elif reg == 0x043:
+            value = f24(200)
+        setup.append((reg, value))
+    wrap_s = 4 if kind == 'wrap4' else 1
+    border_value = (BORDER_COLOR[0] | BORDER_COLOR[1] << 8 | BORDER_COLOR[2] << 16 |
+                    BORDER_COLOR[3] << 24)
+    setup += [(0x080, 0x00011001), (0x081, border_value),
+              (0x082, BORDER_W << 16 | BORDER_W), (0x083, wrap_s << 12),
+              (0x084, 0), (0x085, physical(BORDER_TEX) >> 3), (0x08E, 0),
+              (0x0C0, 0x00030003), (0x0C1, 0), (0x0C2, 0),
+              (0x227, 0x88000500), (0x25F, 1), (0x22F, 1), (0x231, 1), (0x111, 1)]
+    lst = words(*[w for reg, value in setup for w in (value, 0x000F0000 | reg)], *FIN)
+    idx = struct.pack('<6H', 0, 1, 2, 1, 3, 2)
+    info = words(0x100, 0, TOP_OUT, TOP_OUT, 0x2D0, 0x121, 0, 0, *[0] * 8,
+                 0x100, 0, BOTTOM_OUT, 0, 0x2D0, 0x101, 0, 0, *[0] * 8)
+    f2 = [ranged(MEMORY, TOP_IN, tiled(240, 400, lambda x, y: (0x10, 0x20, 0x30))),
+          ranged(MEMORY, BOTTOM_IN, tiled(240, 320, lambda x, y: (0x10, 0x20, 0x30))),
+          ranged(MEMORY, BORDER_TEX, border_texture()),
+          ranged(MEMORY, V + 0x4000, border_vertices()),
+          ranged(MEMORY, L + 0x500, idx),
+          gx(0x01000105, L + 0x600, len(lst)), ranged(MEMORY, L + 0x600, lst),
+          gx(0x01000101, L + 0x600, len(lst)), ranged(LIST, L + 0x600, lst),
+          (FBINFO, fb)]
+    f3 = [gx(0x01000103, TOP_IN, TOP_OUT, 400 << 16 | 240, 400 << 16 | 240, 0x1000),
+          (FBINFO, info),
+          gx(0x01000103, BOTTOM_IN, BOTTOM_OUT, 320 << 16 | 240, 320 << 16 | 240, 0x1000),
+          (FBINFO, info), (FBINFO, info)]
+    return f2, f3
+
+
+def border_rasterize(vram):
+    """The quad of 'border' into the top buffer, apart from runtime/pica: nearest sampling at
+    each pixel centre, S wrap 1 (border outside [0, 1)), T wrap 0 (clamp to edge), memory row
+    399 - y; the texture's GL t = 0 is memory row 15."""
+    top = TOP_IN - VRAM
+    for y in range(400):
+        for x in range(240):
+            u = -0.5 + (x + 0.5) * 2.0 / 240
+            v = -0.5 + (y + 0.5) * 2.0 / 400
+            if u < 0.0 or u >= 1.0:
+                c = BORDER_COLOR
+            else:
+                vc = min(max(v, 0.0), 0.999999)
+                c = border_pixel(int(u * BORDER_W), BORDER_W - 1 - int(vc * BORDER_W))
+            o = top + 4 * tiled_index(x, 399 - y, 240)
+            vram[o:o + 4] = bytes((c[3], c[2], c[1], c[0]))
 
 
 # The draws of 'fragment', into the same buffers as 'triangle' with the depth buffer read and
@@ -827,6 +1285,25 @@ FOG_SETUP = [r for r in TRI_SETUP if r[0] not in (0x227, 0x25F, 0x22F, 0x231, 0x
              (0x22F, 1), (0x231, 1), (0x0E1, FOG_COLOURS[1]), (0x0E0, FOG_MODES[1]),
              (0x227, 0x8800050C), (0x25F, 1), (0x22F, 1), (0x231, 1), (0x111, 1)]
 
+# 'w-buffer-fog': FOG_SETUP in W-buffer mode with the depth map of 'w-buffer' (scale -1, offset
+# 0.25) and vertex w 2; clip x and y are doubled so the quads cover the same pixels, and
+# z = -x_ndc / 2 gives W depth = scale * z + offset * w = (x_ndc + 1) / 2, where the Z depth
+# scale * z / w + offset would be half that.
+WBUF_FOG_W = 2.0
+
+
+def wbuffer_fog_setup():
+    out = []
+    for reg, value in FOG_SETUP:
+        if reg == 0x06D:
+            value = 0
+        elif reg == 0x04C:
+            value = 1
+        out.append((reg, value))
+        if reg == 0x04C:
+            out += [(0x04D, f24(WBUF_SCALE)), (0x04E, f24(WBUF_OFFSET))]
+    return out
+
 
 def fog_factor(depth, flip):
     """The table read at a depth, apart from runtime/pica: 128 entries over 0..1,
@@ -852,6 +1329,26 @@ def fog_pixels(vram):
             vram[o:o + 4] = bytes(min(255, int(c[k] * 255 + 0.5)) for k in (3, 2, 1, 0))
 
 
+def wbuffer_fog_pixels(vram):
+    """The two quads of 'w-buffer-fog' into the bottom buffer: rows 0-159 without Z flip,
+    160-319 with it; pixel (x, y) has window x_ndc = 2 * (x + 0.5) / 240 - 1, vertex
+    z = -x_ndc / 2 and w = 2, so its clamped W-buffer depth WBUF_SCALE * z + WBUF_OFFSET * w
+    = (x_ndc + 1) / 2 = (x + 0.5) / 240, where the fog table is read; RGB = colour * f + fog *
+    (1 - f), alpha 1."""
+    const = [(TRI_CONSTANT >> s & 0xFF) / 255 for s in (0, 8, 16)]
+    for y in range(320):
+        t = 0 if y < 160 else 1
+        fog = [(FOG_COLOURS[t] >> s & 0xFF) / 255 for s in (0, 8, 16)]
+        for x in range(240):
+            x_ndc = 2 * (x + 0.5) / 240 - 1
+            z = -x_ndc / 2
+            d = min(1.0, max(0.0, WBUF_SCALE * z + WBUF_OFFSET * WBUF_FOG_W))
+            f = fog_factor(d, t == 1)
+            c = [const[k] * f + fog[k] * (1 - f) for k in range(3)] + [1.0]
+            o = BOTTOM_IN - VRAM + 4 * tiled_index(x, 319 - y, 240)
+            vram[o:o + 4] = bytes(min(255, int(c[k] * 255 + 0.5)) for k in (3, 2, 1, 0))
+
+
 def frames(kind):
     """The frames, each a list of (type, payload) records, before any breakage."""
     L, V = LINEAR, VRAM
@@ -860,6 +1357,9 @@ def frames(kind):
     list_b = words(0x11, 0x803F0041, 0x22, 0x33, 0x44, 0, *FIN)
     if kind == 'draw':
         list_b = words(*[w for reg, value in DRAW for w in (value, 0x000F0000 | reg)], *FIN)
+    if kind == 'depthmap-mode':  # DRAW with DEPTHMAP_MODE 2: its draw stops at 0x06D
+        list_b = words(*[w for reg, value in DRAW
+                         for w in (2 if reg == 0x06D else value, 0x000F0000 | reg)], *FIN)
     fb = words(*[0xFB000000 | i for i in range(32)])
     f0 = [ranged(MEMORY, L + 0x80, counter(0x21, 1)),               # FlushDataCache, odd size
           gx(0x01000100, L, V + 0x100, 0x40, 0, 0, 0, 1),            # RequestDMA
@@ -874,8 +1374,24 @@ def frames(kind):
     f1 = [(FBINFO, fb)]
     if kind == 'transfer':
         f1 = [gx(0x01000103, V, L + 0x1000, 16 << 16 | 64, 16 << 16 | 64, 0x1001), (FBINFO, fb), (FBINFO, fb)]
-    if kind in ('screens', 'fbinfo'):
+    if kind == 'rgba4':
+        f1 = [ranged(MEMORY, V + 0x30000, tiled_rgba4(128, 128)),
+              gx(0x01000103, V + 0x30000, L + 0x10000, 128 << 16 | 128, 128 << 16 | 128, 0x4400),
+              (FBINFO, fb), (FBINFO, fb)]
+    if kind == 'rgba8x2':
+        f1 = [ranged(MEMORY, V + 0x100000,
+                     tiled_rgba8(256, 512, lambda x, y: ((x * 7 + y * 3 + x * y) & 0xFF,
+                                                         (x * 5 + y * 11 + x * y * 3) & 0xFF,
+                                                         (x * 13 + y * 2 + (x * y >> 1)) & 0xFF,
+                                                         (x * 3 + y * 17 + (x * y >> 2)) & 0xFF))),
+              gx(0x01000103, V + 0x100000, V + 0x5E0000, 512 << 16 | 256, 512 << 16 | 256,
+                 0x02000020), (FBINFO, fb), (FBINFO, fb)]
+    if kind in ('screens', 'fbinfo', 'fbload'):
         f1 = screens_frame(kind)
+    if kind == 'crop-height':
+        f1 = crop_height_frame()
+    if kind in ('screens-ab', 'fbinfo-dma3-linear', 'fbinfo-ab-bottom'):
+        f1 = screens_ab_frame(kind)
     if kind in ('texcopy', 'texcopy-flags', 'texcopy-fbinfo', 'texcopy-fbinfo'):
         f1 = texcopy_frame(kind)
     if kind == 'texcopy-overlap':  # output lines of 0x40, gap 0x20 from 0x380: 0x10 bytes shared
@@ -884,6 +1400,15 @@ def frames(kind):
               (FBINFO, fb), (FBINFO, fb)]
     if kind == 'outside':
         f1 = [ranged(MEMORY, 0x08000000, counter(8, 5)), (FBINFO, fb)]
+    if kind in ('memfill', 'memfill-missing'):
+        fill = lambda value, n: words(*[value] * (n // 4))   # a 32-bit fill, control 0x201
+        f1 = [gx(0x01000102, V + 0x2000, 0x11223344, V + 0x2100, 0, 0, 0, 0x201),
+              ranged(MEMORY, V + 0x2000, fill(0x11223344, 0x100)),
+              gx(0x01000102, L + 0x3000, 0xAABBCCDD, L + 0x3040, V + 0x4000, 0x55667788, V + 0x4080,
+                 0x201 | 0x201 << 16),
+              ranged(MEMORY, L + 0x3000, fill(0xAABBCCDD, 0x40)),
+              ranged(MEMORY, V + 0x4000, fill(0x55667788, 0x80)),
+              (FBINFO, fb)]
     f2 = [ranged(MEMORY, L + 0x80, counter(0x10, 6)),               # overwrites part of frame 0's
           *([ranged(MEMORY, V + 0x3000, counter(0x80, 8)),          # 'draw': 8 vertices,
              ranged(MEMORY, L + 0x400, words(0x00060005, 0x0007))]  #   indices 5, 6, 7
@@ -895,9 +1420,10 @@ def frames(kind):
           ranged(MEMORY, L + LINEAR_SIZE - 4, counter(4, 7)),       # the heap's last word
           (FBINFO, fb)]
     f3 = [(FBINFO, fb)]
-    if kind in ('triangle', 'cull', 'fragment', 'fog', 'after-invalidate', 'after-read',
-                'texcopy-alpha', 'texcopy-into-drawn'):
-        setup = {'triangle': TRI_SETUP, 'fragment': FRAG_SETUP, 'fog': FOG_SETUP}.get(kind, TRI_SETUP)
+    if kind in ('triangle', 'cull', 'fragment', 'fog', 'w-buffer-fog', 'after-invalidate',
+                'after-read', 'texcopy-alpha', 'texcopy-into-drawn'):
+        setup = {'triangle': TRI_SETUP, 'fragment': FRAG_SETUP, 'fog': FOG_SETUP,
+                 'w-buffer-fog': wbuffer_fog_setup()}.get(kind, TRI_SETUP)
         if kind == 'cull':
             setup = [(0x040, 1)] + setup
         if kind == 'texcopy-alpha':
@@ -936,6 +1462,14 @@ def frames(kind):
                              for x, y in ((-1, y0), (1, y0), (1, y1), (-1, y1)))
             indices = words(0x00010000, 0x00000002, 0x00030002, 0x00050004, 0x00040006,
                             0x00070006)
+        if kind == 'w-buffer-fog':
+            # The same two quads with w = 2, clip x and y doubled and z = -x_ndc / 2.
+            verts = b''.join(struct.pack('<8f', WBUF_FOG_W * x, WBUF_FOG_W * y, -x / 2,
+                                         WBUF_FOG_W, 1, 1, 1, 1)
+                             for y0, y1 in ((-1, 0), (0, 1))
+                             for x, y in ((-1, y0), (1, y0), (1, y1), (-1, y1)))
+            indices = words(0x00010000, 0x00000002, 0x00030002, 0x00050004, 0x00040006,
+                            0x00070006)
         f2 = [ranged(MEMORY, BOTTOM_IN, tiled(240, 320, lambda x, y: (0x10, 0x20, 0x30))),
               ranged(MEMORY, V + 0x4000, verts),
               ranged(MEMORY, L + 0x500, indices),
@@ -955,10 +1489,36 @@ def frames(kind):
             f3 = [ranged(MEMORY, L + 0x3000, counter(0x1000, 11)),
                   gx(0x01000104, L + 0x3000, BOTTOM_IN, 0x1000, 0, 0, 0x8), (FBINFO, info),
                   (FBINFO, info)]
+    if kind == 'w-buffer':
+        setup = wbuffer_setup()
+        tri = words(*[w for reg, value in setup for w in (value, 0x000F0000 | reg)], *FIN)
+        verts = b''.join(struct.pack('<8f', (x / 120 - 1) * (1 if i < 3 else 2),
+                                     (y / 200 - 1) * (1 if i < 3 else 2), WBUF_Z,
+                                     1 if i < 3 else 2, r, g, b, 1)
+                         for i, (x, y, r, g, b) in enumerate(TRI_VERTICES))
+        indices = words(0x00010000, 0x00030002, 0x00050004, 0)
+        f2 = [ranged(MEMORY, TOP_IN, tiled(240, 400, lambda x, y: (0x10, 0x20, 0x30))),
+              ranged(MEMORY, V + 0x4000, verts),
+              ranged(MEMORY, L + 0x500, indices),
+              gx(0x01000105, L + 0x600, len(tri)),
+              ranged(MEMORY, L + 0x600, tri),
+              gx(0x01000101, L + 0x600, len(tri)),
+              ranged(LIST, L + 0x600, tri),
+              (FBINFO, fb)]
+        info = words(0x100, 0, TOP_OUT, TOP_OUT, 0x2D0, 0x121, 0, 0, *[0] * 8,
+                     0x100, 0, BOTTOM_OUT, 0, 0x2D0, 0x101, 0, 0, *[0] * 8)
+        f3 = [gx(0x01000103, TOP_IN, TOP_OUT, 400 << 16 | 240, 400 << 16 | 240, 0x1000),
+              (FBINFO, info),
+              gx(0x01000103, BOTTOM_IN, BOTTOM_OUT, 320 << 16 | 240, 320 << 16 | 240, 0x1000),
+              (FBINFO, info), (FBINFO, info)]
     if kind in ('textured', 'textured-texcopy'):
         f2, f3 = tex_frames(kind)
     if kind == 'orient':
         f2, f3 = orient_frames()
+    if kind == 'combiner':
+        f2, f3 = combiner_frames()
+    if kind in ('border', 'wrap4'):
+        f2, f3 = border_frames(kind)
     return [f0, f1, f2, f3]
 
 
@@ -983,19 +1543,42 @@ def write(directory, fr, kind):
 
 
 def transfer(mem, w):
-    """A DisplayTransfer of the three kinds the recordings send: tiled RGBA8 to linear RGB8 (bytes
-    B, G, R), with crop (the first out_w pixels of each row) or 2x1 downscale (the mean)."""
-    in_w, in_h, out_w = w[3] & 0xFFFF, w[3] >> 16, w[4] & 0xFFFF
+    """A DisplayTransfer of the kinds the recordings send: tiled RGBA8 to linear RGB8 (bytes
+    B, G, R), with crop (the first out_w pixels of each row) or 2x1 downscale (the mean); tiled
+    RGBA4 to linear RGBA4, each 16-bit pixel's two bytes moved unchanged; or tiled RGBA8 to
+    tiled RGBA8 with the 2x2 downscale, each output pixel the mean of four input pixels'
+    A, B, G, R bytes rounded down, at tiled_index(x, y, w/2)."""
+    in_w, in_h, out_w, out_h = w[3] & 0xFFFF, w[3] >> 16, w[4] & 0xFFFF, w[4] >> 16
+    src, dst = mem(w[1]), mem(w[2])
+    if w[5] == 0x4400:
+        for y in range(out_h):
+            for x in range(out_w):
+                i = src[1] + 2 * tiled_index(x, y, in_w)
+                o = dst[1] + 2 * (y * out_w + x)
+                dst[0][o:o + 2] = src[0][i:i + 2]
+        return
+    if w[5] == 0x02000020:
+        ow, oh = in_w // 2, in_h // 2
+        for y in range(oh):
+            for x in range(ow):
+                total = [0, 0, 0, 0]
+                for dy in range(2):
+                    for dx in range(2):
+                        i = src[1] + 4 * tiled_index(2 * x + dx, 2 * y + dy, in_w)
+                        for c in range(4):
+                            total[c] += src[0][i + c]
+                o = dst[1] + 4 * tiled_index(x, y, ow)
+                dst[0][o:o + 4] = bytes(v // 4 for v in total)
+        return
     half = (w[5] >> 24 & 3) == 1
     ow = out_w // 2 if half else out_w
-    src, dst = mem(w[1]), mem(w[2])
     # Three bytes by their offsets: slicing from the pixel to the end of the memory first copied
     # megabytes per pixel (45 s for the `screens` recording, 9 s for each drawn one).
     def bgr(x, y):
         o = src[1] + 4 * tiled_index(x, y, in_w)
         return src[0][o + 1:o + 4]
 
-    for y in range(in_h):
+    for y in range(out_h):
         for x in range(ow):
             a = bgr(2 * x if half else x, y)
             b = bgr(2 * x + 1, y) if half else a
@@ -1024,6 +1607,31 @@ def write_png(path, width, height, raw):
                 chunk(b'IDAT', zlib.compress(raw, 0)) + chunk(b'IEND', b''))
 
 
+def fbinfo_stop(p, k):
+    """The STOP line load_screens' rules give for an FBINFO payload, or None."""
+    for i, screen in enumerate(('top', 'bottom')):
+        off = 0x40 * i
+        if not (p[off + 1] & 1):
+            continue
+        if p[off] > 1:
+            return 'pica: STOP FBINFO %s header 0x%08X frame %d' % (
+                screen, struct.unpack_from('<I', p, off)[0], k)
+        e = off + 4 + 0x1C * p[off]
+        left, right, stride, fmt = struct.unpack_from('<IIII', p, e + 4)
+        mode = (fmt >> 4) & 3
+        if ((fmt & ~0x337) != 0 or (fmt & 7) != 1 or not (mode == 0 or (i == 0 and mode == 2))):
+            return 'pica: STOP FBINFO %s format 0x%08X frame %d' % (screen, fmt, k)
+        if stride != 0x2D0:
+            return 'pica: STOP FBINFO %s stride 0x%X frame %d' % (screen, stride, k)
+        rows = 400 if i == 0 else 320
+        def in_vram(addr):
+            return VRAM <= addr and addr + stride * rows <= VRAM + VRAM_SIZE
+        if (fmt >> 8 & 3) == 3 and (
+                not in_vram(left) or (i == 0 and mode == 2 and not in_vram(right))):
+            return 'pica: STOP FBINFO %s format 0x%08X frame %d' % (screen, fmt, k)
+    return None
+
+
 def expected(fr, kind, directory):
     fails = {
         'bad-header': 'capture.bin: the header is not "PICACAP", version 1, first frame at 16',
@@ -1032,6 +1640,7 @@ def expected(fr, kind, directory):
         'cut': 'frame 1 record 0: size 140',
         'bad-list': 'frame 2 record 4: LIST 0x30000208+0x20, but GX ProcessCommandList names LIST 0x30000200+0x20',
         'missing': 'frame 2 record 2: GX FlushCacheRegions is not followed by the records it causes',
+        'memfill-missing': 'frame 1 record 1: GX MemoryFill is not followed by the records it causes',
     }
     if kind in fails:
         line = fails[kind]
@@ -1057,7 +1666,7 @@ def expected(fr, kind, directory):
                 if kind == 'after-read':  # its source drawn into after a FLUSH
                     last = ('pica: STOP GX DisplayTransfer read of 0x%08X+0x%X in render targets '
                             'drawn into after a FLUSH frame %d' % (physical(w[1]), 4 * (w[3] & 0xFFFF) * (w[3] >> 16), k))
-                elif w[5] in (0x1000, 0x1004, 0x01001000):
+                elif w[5] in (0x1000, 0x1004, 0x01001000, 0x4400, 0x02000020):
                     transfer(mem, w)
                     pending = True  # the FBINFO that follows loads the screens
                 else:
@@ -1081,10 +1690,13 @@ def expected(fr, kind, directory):
                         w[3], w[4], w[5], w[6], k)
             elif t == FBINFO and pending:
                 pending = False
-                if struct.unpack_from('<I', p, 20)[0] != 0x121:
-                    last = 'pica: STOP FBINFO top format 0x%08X frame %d' % (struct.unpack_from('<I', p, 20)[0], k)
+                line = fbinfo_stop(p, k)
+                if line is not None:
+                    last = line
             elif t == LIST and kind == 'draw' and k == 2:
                 last = 'pica: STOP COLOR_OPERATION (0x100) frame 2'
+            elif t == LIST and kind == 'depthmap-mode' and k == 2:
+                last = 'pica: STOP DEPTHMAP_MODE (0x06D) frame 2'
             elif t == LIST and kind == 'after-invalidate' and k == 2:
                 last = 'pica: STOP FRAMEBUFFER_INVALIDATE (0x110) after draws that follow a FLUSH frame 2'
             elif t == LIST and kind == 'triangle' and k == 2:
@@ -1093,40 +1705,63 @@ def expected(fr, kind, directory):
                 rasterize(vram, CULL_ORDER, cull_ccw=True)
             elif t == LIST and kind == 'fragment' and k == 2:
                 fragment_raster(vram)
+            elif t == LIST and kind == 'w-buffer' and k == 2:
+                wbuffer_rasterize(vram)
             elif t == LIST and kind == 'fog' and k == 2:
                 fog_pixels(vram)
+            elif t == LIST and kind == 'w-buffer-fog' and k == 2:
+                wbuffer_fog_pixels(vram)
             elif t == LIST and kind in ('textured', 'textured-texcopy'):
                 tex_rasterize(vram, mem, k)
             elif t == LIST and kind == 'orient':
                 orient_rasterize(vram)
+            elif t == LIST and kind == 'combiner' and k == 2:
+                combiner_rasterize(vram)
+            elif t == LIST and kind == 'border' and k == 2:
+                border_rasterize(vram)
+            elif t == LIST and kind == 'wrap4' and k == 2:
+                last = 'pica: STOP TEXUNIT0_PARAM (0x083) frame 2'
             if last.startswith('pica: STOP'):
                 break
         if last.startswith('pica: STOP'):
             break
-        if (kind, k) in (('screens', 1), ('triangle', 3), ('cull', 3), ('textured', 3), ('textured-texcopy', 3), ('fragment', 3), ('fog', 3), ('orient', 3)):
-            for name, at, rows in (('top', TOP_OUT, 400), ('bottom', BOTTOM_OUT, 320)):
-                png(os.path.join(directory, 'want-%s.png' % name), rows, linear, at - LINEAR)
+        if (kind, k) in (('screens', 1), ('crop-height', 1), ('fbload', 1), ('screens-ab', 1), ('triangle', 3), ('cull', 3), ('textured', 3), ('textured-texcopy', 3), ('border', 3), ('fragment', 3), ('combiner', 3), ('w-buffer', 3), ('fog', 3), ('w-buffer-fog', 3), ('orient', 3)):
+            if kind == 'screens-ab':
+                screen_mem = vram
+                at_list = (('top', TOP_AB_LEFT, 400), ('bottom', BOTTOM_AB, 320))
+                offset = VRAM
+            else:
+                screen_mem = linear
+                at_list = (('top', TOP_OUT, 400), ('bottom', BOTTOM_OUT, 320))
+                offset = LINEAR
+            for name, at, rows in at_list:
+                png(os.path.join(directory, 'want-%s.png' % name), rows, screen_mem, at - offset)
                 if kind == 'orient' and name == 'bottom':
                     orient_golden(os.path.join(directory, 'want-bottom.png'))
                 shots += 'pica-replay: wrote %s %dx240\n' % (os.path.join(directory, name + '.png'), rows)
     # texcopy-alpha: its draws reach memory at the end, in GL's pixels (and without the first
     # triangle's alpha): the memory line is not computed.
-    if kind in ('triangle', 'cull', 'textured', 'textured-texcopy', 'fragment', 'fog',
-                'texcopy-alpha'):
+    if kind in ('triangle', 'cull', 'textured', 'textured-texcopy', 'border', 'fragment', 'combiner',
+                'w-buffer', 'fog', 'w-buffer-fog', 'texcopy-alpha'):
         return shots + last + '\n'
     return shots + 'pica-replay: memory VRAM crc32 %08X linear heap crc32 %08X\n%s\n' % (
         zlib.crc32(vram), zlib.crc32(linear), last)
 
 
 def main(argv):
-    kinds = ('end', 'draw', 'triangle', 'cull', 'textured', 'fragment', 'mask', 'equation', 'repeats', 'fog', 'orient', 'transfer', 'screens',
-             'fbinfo', 'texcopy', 'texcopy-flags', 'texcopy-fbinfo', 'texcopy-overlap', 'texcopy-alpha',
+    kinds = ('end', 'draw', 'triangle', 'cull', 'textured', 'border', 'wrap4', 'fragment', 'combiner', 'w-buffer', 'depthmap-mode',
+             'mask', 'equation', 'repeats', 'fog', 'w-buffer-fog', 'orient', 'transfer', 'rgba4',
+             'rgba8x2', 'screens',
+             'crop-height', 'fbinfo', 'fbload', 'screens-ab', 'fbinfo-dma3-linear', 'fbinfo-ab-bottom',
+             'texcopy', 'texcopy-flags', 'texcopy-fbinfo', 'texcopy-overlap', 'texcopy-alpha',
              'texcopy-into-drawn', 'textured-texcopy', 'outside', 'after-invalidate', 'after-read', 'bad-header',
-             'bad-offset', 'bad-type', 'cut', 'bad-list', 'missing')
+             'bad-offset', 'bad-type', 'cut', 'bad-list', 'missing', 'memfill', 'memfill-missing')
     if len(argv) != 3 or argv[2] not in kinds:
         print('usage: make-capture.py DIR {%s}' % ','.join(kinds), file=sys.stderr)
         return 2
     kind = argv[2]
+    if kind == 'combiner':
+        combiner_self_check()
     global FRAG_DRAWS, FRAG_SETUP
     if kind == 'mask':  # the fragment recording with other draws
         FRAG_DRAWS, FRAG_SETUP, kind = MASK_DRAWS, frag_setup(MASK_DRAWS), 'fragment'
@@ -1140,6 +1775,8 @@ def main(argv):
         fr[2][4] = (t, struct.pack('<I', LINEAR + 0x208) + p[4:])
     if kind == 'missing':  # frame 2's FlushCacheRegions without its MEMORY record
         del fr[2][2]
+    if kind == 'memfill-missing':  # frame 1's first MemoryFill without its MEMORY record
+        del fr[1][1]
     write(argv[1], fr, kind)
     sys.stdout.write(expected(fr, kind, argv[1]))
     return 0

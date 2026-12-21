@@ -115,7 +115,6 @@
 - <https://www.3dbrew.org/wiki/GSPGPU:FlushDataCache> — 2026-12-18 — sha256 7c9165d6356c22d651542cacfd9efa10c6a6454acb664b2a750ac456c8df4cc8
 - <https://www.3dbrew.org/wiki/GSPGPU:SetInternalPriorities> — 2026-12-18 — sha256 c53c7224962cc20d8cbd58464cfb0ebf3c6a70ee3a7d1f67b80fe052e5bdded3
 - <https://www.3dbrew.org/wiki/GSPGPU:SetLcdForceBlack> — 2026-12-18 — sha256 120b8ff2423f16e5f74ecdbd6bdc7f9de90849a4effdd588ce532418c5cb551a
-- <https://www.3dbrew.org/wiki/GSP_Services> — 2026-12-18 — sha256 5d5da276237de984bfae6da7324b8b46de1ec8501f375cb935986a00b006ea72
 - <https://www.3dbrew.org/wiki/GSPGPU:SetAxiConfigQoSMode> — 2026-12-18 — sha256 6be46d0c822b70dadf8d3761fe5fe4455d089387c9c4e2bf0eb36367187b4b88
 - <https://www.3dbrew.org/wiki/HID_Services> — 2026-12-18 — sha256 6943c4244524488d0bffd2598043dd1e6673659dbd36d15e3ed44a225c00b613
 - <https://www.3dbrew.org/wiki/HID_Shared_Memory> — 2026-12-18 — sha256 68cf70778b06e6c683fe0025c932d30f9cb839b00b5369d1ea4602b19df81382
@@ -165,3 +164,14 @@
 - <https://www.3dbrew.org/wiki/Y2R:SetSendingV> — 2026-12-18 — sha256 330796c86a3ce103a0bc4c3cba7e8531e124a977613686e59c8e1c4c9c627b40
 - <https://www.3dbrew.org/wiki/Y2R:SetReceiving> — 2026-12-18 — sha256 d11aa483d251afd36478b08ed155614700990a5718afca931af69e0bd3ee7465
 - <https://www.3dbrew.org/wiki/Y2R:StartConversion> — 2026-12-18 — sha256 a70037e3bcabe156d8215ab751011167a698cd2636214e1c45241b49571a8024
+- <https://www.3dbrew.org/wiki/SHBIN> — 2026-12-19 — sha256 6193b3e8498ad6f1d6160e70c6e1f07cfc333f1ca30ac5769c9032bbdc24aebd
+- <https://www.kernel.org/doc/html/latest/filesystems/proc.html> — 2026-12-19 — sha256 59e8ac8a679bf83802db77377f4a92c9a5744dd48a992f906b9cc4a5bd3a7ea7
+- <https://www.3dbrew.org/wiki/GSPGPU:WriteHWRegs> — 2026-12-20 — sha256 8f64901f7b4d715fa516b7e73cf459a1078b91335d8f9691867131f18d046797
+- <https://www.3dbrew.org/wiki/GSPGPU:WriteHWRegsWithMask> — 2026-12-20 — sha256 69a9cda6af88fe8a224e52a048fed1911464578645bd23661d5a0d4117a29f4a
+- <https://www.3dbrew.org/wiki/GSP_Services> — 2026-12-20 — sha256 205ea2fafba96d4fa6ba556320f9cfebe7a9f52c787ce2ce3e8b87dbc2560a6e
+- <https://registry.khronos.org/OpenGL-Refpages/es3.0/html/gl_FragDepth.xhtml> — 2026-12-20 — sha256 4b4c74850ad3bb55db5be5a74105acd628e98bc068436d7d4ae54f56b79f4aee
+- <https://registry.khronos.org/OpenGL-Refpages/es3.0/html/glDepthRangef.xhtml> — 2026-12-20 — sha256 0582cacc4a7a4eff1edf80916230e19e850f139a467cb72bf0d26d116ae7e8fe
+- <https://registry.khronos.org/OpenGL/extensions/OES/OES_texture_border_clamp.txt> — 2026-12-20 — sha256 51fdee3c8cfe815086dc50f5bca8810043b0254c95c4218127910622cb329be6
+- <https://registry.khronos.org/OpenGL/extensions/EXT/EXT_texture_border_clamp.txt> — 2026-12-20 — sha256 ddfb409c6125c9a7064881633c203b759d9aa3ca4cf28075de33edca9ddbff9e
+- <https://www.3dbrew.org/wiki/FS:CreateDirectory> — 2026-12-20 — sha256 f335d37949c0463c2f6898e9e812af657594ab3c483ec4d272098b13474c4dec
+- <https://www.3dbrew.org/wiki/FSFile:SetPriority> — 2026-12-20 — sha256 6ae1d35e802b9d318e15f78fa4a2bb12d6547005cafa5378f7586c5d39af8511

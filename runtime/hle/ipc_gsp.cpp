@@ -39,6 +39,11 @@ constexpr uint32_t kSharedSize = 0x1000;
 // (3dbrew "GSP Shared Memory", GX Command Queue).
 constexpr uint32_t kQueue = 0x800, kQueueEntries = 15;
 
+// Client 0's framebuffer info: the top screen's 0x40 bytes at +0x200, the bottom's at +0x240,
+// each a header (byte 0 the entry index, byte 1 the flags) and two entries (3dbrew "GSP Shared
+// Memory", Framebuffer Info).
+constexpr uint32_t kFbInfo = 0x200;
+
 // Client 0's interrupt queue, at +0: byte 0 the index of the oldest unread entry, byte 1 the
 // count, byte 3 flags (bit 0 skip PDC), the list of interrupt ids at +0xC, 0x34 entries
 // (3dbrew "GSP Shared Memory", Interrupt Queue). A new id goes after the unread ones, then the
@@ -54,6 +59,77 @@ constexpr uint8_t kInterruptPsc0 = 0, kInterruptPsc1 = 1, kInterruptPdc0 = 2, kI
 // https://www.3dbrew.org/wiki/Memory_Management).
 constexpr uint32_t kLinearBase = 0x30000000, kLinearEnd = 0x38000000;
 constexpr uint32_t kVramEnd = kVram + kVramSize;
+
+// The result RegisterInterruptRelayQueue answers. Measured: Azahar (unchanged, Old 3DS mode,
+// GDB stub, tools/azahar-svctrace.py) answers this game's only registration (site 0x001e2f0c)
+// with result word 0x2A07, not 0. The game (Ghidra, our image): 0x001c9a4c compares the result
+// with 0x2a07 and stores the outcome in its GSP state; 0x0017b774 reads it back and only then
+// writes the LCD and GPU init registers (WriteHWRegs, WriteHWRegsWithMask) and queues its first
+// DisplayTransfer. With result 0 the game never queues a DisplayTransfer (our capture, 300
+// frames on the host).
+// ASSUMPTION: 0x2A07 is the answer to a process's first registration; it was measured only for
+// this game's one registration, and a second one stops here by name; flips if a saved page
+// gives 0x2A07 another condition.
+constexpr uint32_t kRelayFirstResult = 0x2A07;
+
+// WriteHWRegs and WriteHWRegsWithMask take a register offset relative to 0x1EB00000 (3dbrew
+// "GSPGPU:WriteHWRegs", https://www.3dbrew.org/wiki/GSPGPU:WriteHWRegs, "GSPGPU:WriteHWRegs
+// WithMask", https://www.3dbrew.org/wiki/GSPGPU:WriteHWRegsWithMask): "The GPU register offset
+// must be <0x420000", the size "must be <=0x80 and word-aligned", the offset word-aligned.
+// Accepted here are the registers the game writes (measured on the host with a logging stand-in,
+// one write of 4 bytes each, before its first frame), by the blocks 3dbrew "GPU/External
+// Registers" (https://www.3dbrew.org/wiki/GPU/External_Registers, "Map") names: the framebuffer
+// setup of both screens ("PDC0" 0x1EF00400 and "PDC1" 0x1EF00500, 0x100 bytes each), the
+// registers listed as written on GPU init (0x1EF00004, 0x1EF00050, 0x1EF00054, 0x1EF01000,
+// 0x1EF01080, 0x1EF010C0, 0x1EF010D0), the control words of both Memory Fill units
+// (0x1EF0001C, 0x1EF0002C: "bit0: start/busy, bit1: finished"), and 0x1EF00C18 in the Transfer
+// Engine block. Every other register stops by name.
+// ASSUMPTION: writing these registers changes nothing the port shows: the screens are taken from
+// the framebuffer info in the shared memory ("After loading this entry data into GSP state, the
+// GSP module then writes this framebuffer state to the LCD registers", 3dbrew "GSP Shared
+// Memory"), the GPU init words configure hardware the port does not model, and GX MemoryFill
+// runs to its end inside its command, so no fill is busy; flips if the game reads one back
+// (ReadHWRegs) or a picture depends on one.
+constexpr uint32_t kHwRegsBase = 0x1EB00000;
+constexpr uint32_t kFillControl0 = 0x1EF0001C, kFillControl1 = 0x1EF0002C;
+bool hw_register_known(uint32_t va) {
+  if (va >= 0x1EF00400 && va < 0x1EF00600) return true;   // framebuffer setup, both screens
+  switch (va) {
+    case 0x1EF00004: case 0x1EF00050: case 0x1EF00054:
+    case 0x1EF01000: case 0x1EF01080: case 0x1EF010C0: case 0x1EF010D0:
+    case kFillControl0: case kFillControl1:
+    case 0x1EF00C18:
+      return true;
+    default:
+      return false;
+  }
+}
+
+// One WriteHWRegs (mask nullptr) or WriteHWRegsWithMask request: checks the words, then each
+// register the request names; nothing is stored (the ASSUMPTION above). A Memory Fill control
+// word whose new bit 0 would be set starts a fill ("A memory fill is triggered by setting bit0
+// in the control register", GPU/External Registers), which this command does not model: stop.
+// The register's old bit 0 is clear, because MemoryFill ends inside its GX command; with a mask
+// the new bit 0 is then data & mask.
+void write_hw_regs(const char* name, const uint32_t* cmd, bool masked) {
+  const uint32_t offset = cmd[1], size = cmd[2], data = cmd[4];
+  const uint32_t mask = masked ? cmd[6] : 0;
+  if (!g_right) hle_stop("%s without the rendering rights", name);
+  if ((offset & 3) != 0 || offset >= 0x420000 || size == 0 || size > 0x80 || (size & 3) != 0 ||
+      size > 0x420000 - offset || cmd[3] != ((size << 14) | 2) || !guest_range_ok(data, size) ||
+      (masked && (cmd[5] != ((size << 14) | 0x402) || !guest_range_ok(mask, size))))
+    hle_stop("%s offset 0x%x size 0x%x descriptors 0x%08x 0x%08x", name, unsigned(offset),
+             unsigned(size), unsigned(cmd[3]), unsigned(masked ? cmd[5] : 0));
+  for (uint32_t i = 0; i < size; i += 4) {
+    const uint32_t va = kHwRegsBase + offset + i;
+    uint32_t value, bits = 0xFFFFFFFFu;
+    memcpy(&value, reinterpret_cast<const void*>(data + i), 4);
+    if (masked) memcpy(&bits, reinterpret_cast<const void*>(mask + i), 4);
+    if (!hw_register_known(va)) hle_stop("%s register 0x%08x", name, unsigned(va));
+    if ((va == kFillControl0 || va == kFillControl1) && (value & bits & 1) != 0)
+      hle_stop("%s register 0x%08x starts a memory fill", name, unsigned(va));
+  }
+}
 
 // "GSP fills the interrupt list, then triggers the event set with RegisterInterruptRelayQueue"
 // (3dbrew "GSP Shared Memory", Interrupt Queue). An index or count of 0x34 or more stops.
@@ -202,8 +278,9 @@ void gx_memory_fill(const uint32_t* entry) {
 // Memory", https://www.3dbrew.org/wiki/GSP_Shared_Memory, DisplayTransfer; 3dbrew "GPU/External
 // Registers", https://www.3dbrew.org/wiki/GPU/External_Registers, Transfer Engine). The transfer
 // is acknowledged and not done: neither buffer is read or written, it counts as finished at once
-// and queues PPF (4) through gsp_complete. Only the documented tiled->linear transfers that
-// "Has interrupt" are accepted; every other mode or pair of formats stops.
+// and queues PPF (4) through gsp_complete. Accepted: the documented tiled->linear transfers
+// that "Has interrupt", and the tiled->tiled RGBA8 to RGBA8 transfer with the 2x2 downscale
+// ("Tiled to tiled"); every other mode or pair of formats stops.
 void gx_display_transfer(const uint32_t* entry) {
   // PPF is not PDC: "other interrupts are only sent to the process with rendering rights"
   // (GSP Shared Memory, Interrupt Queue).
@@ -212,32 +289,56 @@ void gx_display_transfer(const uint32_t* entry) {
   const uint32_t in_w = entry[3] & 0xFFFF, in_h = entry[3] >> 16;
   const uint32_t out_w = entry[4] & 0xFFFF, out_h = entry[4] >> 16;
   const uint32_t in_fmt = flags >> 8 & 7, out_fmt = flags >> 12 & 7;
-  // Transfer flags: bit 0 flip, bit 2 crop, bits 8-10 and 12-14 the formats, bits 24-25 the
-  // downscale (1 2x1, 2 2x2, "3 = invalid"); every other bit is another mode (linear->tiled,
-  // TextureCopy, tiled->tiled, 32x32 blocks) or "Not writable" (GPU/External Registers, Transfer
-  // flags). Formats 0-4: RGBA8, RGB8, RGB565, RGB5A1, RGBA4 (Framebuffer color formats). "Has
-  // interrupt": RGBA8 to any, RGB8 to RGB8, a 16-bit format to a 16-bit one.
-  const bool pair = in_fmt == 0 || (in_fmt == 1 && out_fmt == 1) || (in_fmt >= 2 && out_fmt >= 2);
-  // Tiled to linear: "Output dimensions must not be bigger than input ones", "Width
-  // dimensions must be >= 64", "Height dimensions must be >= 16"; bit 2 "is required when the
-  // output width is less than the input width". With a downscale "input and output dimensions
-  // should be the same ... and width/2 must also follow alignment constraints" (GPU/External
-  // Registers, Tiled to linear).
-  // ASSUMPTION: width alignment is checked in pixels, the stricter reading; the page says
-  // "aligned to 16 bytes when doing RGB8 transfers" and "aligned to 8 bytes" otherwise; flips if
-  // the game sends a width that is a multiple of 8 pixels but not 16 in an RGB8 transfer.
-  const uint32_t align = in_fmt == 1 || out_fmt == 1 ? 16 : 8;
-  const uint32_t scale = flags >> 24 & 3;
-  if (scale == 3 || (scale != 0 && (in_w != out_w || in_h != out_h || in_w / 2 % align != 0)) ||
-      (flags & ~0x03007705u) != 0 || in_fmt > 4 || out_fmt > 4 || !pair || out_w > in_w ||
-      out_h > in_h || out_w < 64 || out_h < 16 || in_w % align != 0 || out_w % align != 0 ||
-      (out_w < in_w && (flags & 4) == 0))
-    hle_stop("DisplayTransfer %ux%u to %ux%u flags 0x%08x", unsigned(in_w), unsigned(in_h),
-             unsigned(out_w), unsigned(out_h), unsigned(flags));
-  static constexpr uint64_t kBytes[5] = {4, 3, 2, 2, 2};   // per pixel, by format
-  if (!gx_buffer_ok(src, uint64_t(in_w) * in_h * kBytes[in_fmt]) ||
-      !gx_buffer_ok(dst, uint64_t(out_w) * out_h * kBytes[out_fmt]))
-    hle_stop("DisplayTransfer 0x%08x to 0x%08x", unsigned(src), unsigned(dst));
+  if ((flags & 0x20) != 0) {   // tiled->tiled
+    // "Tiled to tiled" (GPU/External Registers): "Officially this is always used with 2x2
+    // downscale", "Output dimensions should not be bigger than input ones", "Width dimensions
+    // must be >= 64", "Height dimensions must be >= 32", "Width dimensions are required to be
+    // aligned to 64 bytes when doing RGB8/RGBA8 transfers" (read as pixels, as the ASSUMPTION in
+    // the tiled->linear branch below says). Accepted: RGBA8 to RGBA8 with the 2x2 downscale,
+    // flags exactly 0x02000020, input and output dimensions the same; the width a multiple of
+    // 64 pixels and >= 64, the height a multiple of 16 pixels and >= 32 so that the halved
+    // output is whole 8x8 tiles, neither above 2048. Every other tiled->tiled form stops.
+    // The output is the (w/2) x (h/2) image: gbatek "3DS GPU", GPU_MEMCOPY_DISPLAY_SIZE, "Input
+    // size before downscale (the output size is the same, unless downscale was used)", and
+    // GPU_MEMCOPY_FLAGS bits 24-25, "Output Downscale (0=No, 1=Height/2, 2=WidthAndHeight/2,
+    // 3=Invalid)". So the RGBA8 destination span is (w/2) * (h/2) * 4 bytes.
+    if (flags != 0x02000020u || in_w != out_w || in_h != out_h || in_w < 64 ||
+        in_w % 64 != 0 || in_h < 32 || in_h % 16 != 0 || in_w > 2048 || in_h > 2048)
+      hle_stop("DisplayTransfer %ux%u to %ux%u flags 0x%08x", unsigned(in_w), unsigned(in_h),
+               unsigned(out_w), unsigned(out_h), unsigned(flags));
+    if (!gx_buffer_ok(src, uint64_t(in_w) * in_h * 4) ||
+        !gx_buffer_ok(dst, uint64_t(in_w / 2) * (in_h / 2) * 4))
+      hle_stop("DisplayTransfer 0x%08x to 0x%08x", unsigned(src), unsigned(dst));
+  } else {
+    // Transfer flags: bit 0 flip, bit 2 crop, bits 8-10 and 12-14 the formats, bits 24-25 the
+    // downscale (1 2x1, 2 2x2, "3 = invalid"); every other bit is another mode (linear->tiled,
+    // TextureCopy, 32x32 blocks) or "Not writable" (GPU/External Registers, Transfer flags).
+    // Formats 0-4: RGBA8, RGB8, RGB565, RGB5A1, RGBA4 (Framebuffer color formats). "Has
+    // interrupt": RGBA8 to any, RGB8 to RGB8, a 16-bit format to a 16-bit one.
+    const bool pair = in_fmt == 0 || (in_fmt == 1 && out_fmt == 1) || (in_fmt >= 2 && out_fmt >= 2);
+    // Tiled to linear: "Output dimensions must not be bigger than input ones", "Width
+    // dimensions must be >= 64", "Height dimensions must be >= 16"; bit 2 "is required when the
+    // output width is less than the input width". With a downscale "input and output dimensions
+    // should be the same ... and width/2 must also follow alignment constraints" (GPU/External
+    // Registers, Tiled to linear).
+    // ASSUMPTION: width alignment is checked in pixels, the stricter reading; the page says
+    // "aligned to 16 bytes when doing RGB8 transfers" and "aligned to 8 bytes" otherwise for
+    // tiled->linear, and "aligned to 64 bytes when doing RGB8/RGBA8 transfers" for tiled->tiled;
+    // flips if the game sends a tiled->linear RGB8 width that is a multiple of 8 pixels but not
+    // 16, or a tiled->tiled RGBA8 width that is a multiple of 16 pixels but not 64.
+    const uint32_t align = in_fmt == 1 || out_fmt == 1 ? 16 : 8;
+    const uint32_t scale = flags >> 24 & 3;
+    if (scale == 3 || (scale != 0 && (in_w != out_w || in_h != out_h || in_w / 2 % align != 0)) ||
+        (flags & ~0x03007705u) != 0 || in_fmt > 4 || out_fmt > 4 || !pair || out_w > in_w ||
+        out_h > in_h || out_w < 64 || out_h < 16 || in_w % align != 0 || out_w % align != 0 ||
+        (out_w < in_w && (flags & 4) == 0))
+      hle_stop("DisplayTransfer %ux%u to %ux%u flags 0x%08x", unsigned(in_w), unsigned(in_h),
+               unsigned(out_w), unsigned(out_h), unsigned(flags));
+    static constexpr uint64_t kBytes[5] = {4, 3, 2, 2, 2};   // per pixel, by format
+    if (!gx_buffer_ok(src, uint64_t(in_w) * in_h * kBytes[in_fmt]) ||
+        !gx_buffer_ok(dst, uint64_t(out_w) * out_h * kBytes[out_fmt]))
+      hle_stop("DisplayTransfer 0x%08x to 0x%08x", unsigned(src), unsigned(dst));
+  }
   // GSP loads the framebuffer info "once the GPU finishes processing GX commands 3 or 4"
   // (GSP Shared Memory, Framebuffer Info): what it would load now.
   capture_framebuffer_info();
@@ -329,6 +430,25 @@ void gx_process_command_list(const uint32_t* entry) {
   gsp_raise_interrupt(kInterruptP3D);
 }
 
+// GSP loads the framebuffer info at each VBlank pair: every screen whose flag (header byte 1
+// bit 0) is set is loaded, and then "it sets flag to value 0" (3dbrew "GSP Shared Memory",
+// https://www.3dbrew.org/wiki/GSP_Shared_Memory, Framebuffer Info Header). The page says GSP
+// loads it "once the GPU finishes processing GX commands 3 or 4"; this port loads it at VBlank,
+// as measured in Azahar (unchanged, Old 3DS mode, GDB stub): the game sets both flags after its
+// frame-0 DisplayTransfer, and at its next GX command both are 0 again, with no interrupt but
+// VBlank delivered and no GX command enqueued in between (breakpoints on the game's interrupt
+// callbacks 0x001a03ac, 0x001a03b0, 0x001a03a8, 0x001a02dc, 0x001bf208 and on its enqueue
+// 0x001ae170). The game needs it: 0x0015982c waits for its VBlank counter to change and then
+// again while the flag is set. The capture records the info before the flags are cleared
+// (FBLOAD); only the flags change here.
+void load_framebuffer_info() {
+  uint8_t* info = reinterpret_cast<uint8_t*>(g_shared->b) + kFbInfo;
+  if ((info[1] & 1) == 0 && (info[0x41] & 1) == 0) return;
+  capture_framebuffer_load();
+  for (uint32_t screen = 0; screen < 2; ++screen)
+    if ((info[0x40 * screen + 1] & 1) != 0) info[0x40 * screen + 1] = 0;
+}
+
 }  // namespace
 
 // Queue pending GX completions or a VBlank pair for the game when no guest thread can run
@@ -358,6 +478,7 @@ KObject* gsp_vblank(bool* pair) {
     return g_interrupt_event;
   }
   if ((list[3] & 1) != 0) return nullptr;
+  load_framebuffer_info();
   const uint8_t ids[2] = {kInterruptPdc0, kInterruptPdc1};
   for (const uint8_t id : ids) {
     if (list[0] >= kInterruptEntries || list[1] >= kInterruptPdcEntries)
@@ -538,6 +659,29 @@ void gsp_request(uint32_t* cmd) {
       }
       return;
     }
+    case 0x00010082:  // WriteHWRegs (3dbrew "GSPGPU:WriteHWRegs",
+                      // https://www.3dbrew.org/wiki/GSPGPU:WriteHWRegs)
+      // Word 1 the register offset from 0x1EB00000, 2 the size, 3 the descriptor of static
+      // buffer 0, 4 the data. "This writes the input data to the specified GPU register
+      // address." 3dbrew "GSP Services" (https://www.3dbrew.org/wiki/GSP_Services): the GSP
+      // rights are required. Reply 0x00010040: the result (also Azahar's reply to each of the
+      // game's requests, GDB stub at svc site 0x001c9ce0).
+      write_hw_regs("WriteHWRegs", cmd, false);
+      cmd[0] = ipc_header(0x1, 1, 0);
+      cmd[1] = 0;               // result
+      return;
+    case 0x00020084:  // WriteHWRegsWithMask (3dbrew "GSPGPU:WriteHWRegsWithMask",
+                      // https://www.3dbrew.org/wiki/GSPGPU:WriteHWRegsWithMask)
+      // Words 1-4 as WriteHWRegs, 5 the descriptor of static buffer 1, 6 the mask. "GPU
+      // register = (register & ~maskword) | (data & maskword)." The rights are required (GSP
+      // Services). The page gives the reply header 0x00020080 but lists only the result word;
+      // Azahar (unchanged, Old 3DS mode, GDB stub at the game's svc site 0x001c9d90) answers
+      // all four of the game's requests with header 0x00020040 and result 0, and the game reads
+      // only the result word, so that is the reply here.
+      write_hw_regs("WriteHWRegsWithMask", cmd, true);
+      cmd[0] = ipc_header(0x2, 1, 0);
+      cmd[1] = 0;               // result
+      return;
     case 0x00130042: {  // RegisterInterruptRelayQueue
                         // (3dbrew "GSPGPU:RegisterInterruptRelayQueue",
                         // https://www.3dbrew.org/wiki/GSPGPU:RegisterInterruptRelayQueue)
@@ -546,6 +690,7 @@ void gsp_request(uint32_t* cmd) {
       // shared memory handle. "The specified KEvent handle is used by the application GSP
       // thread, when the event is triggered by GSP module this application thread can then
       // write GX commands to the shared memory." Only flags 1 and descriptor 0x0 are answered.
+      // The result is kRelayFirstResult (see there), not 0.
       // The block is 0x1000 bytes and read-write: GSP writes its interrupt queue and the
       // application writes the framebuffer info and GX command queue (GSP Shared Memory).
       if (g_interrupt_event != nullptr) hle_stop("RegisterInterruptRelayQueue twice");
@@ -560,7 +705,7 @@ void gsp_request(uint32_t* cmd) {
       g_shared->c = 3;             // read-write: 3 in MapMemoryBlock's permissions
       object_retain(g_shared);
       cmd[0] = ipc_header(0x13, 2, 2);
-      cmd[1] = 0;               // result
+      cmd[1] = kRelayFirstResult;
       cmd[2] = 0;               // GSP module thread index
       cmd[3] = 0;               // translation descriptor 0x0: one handle, copied
       cmd[4] = handle_open(g_shared);
@@ -627,7 +772,7 @@ void gsp_request(uint32_t* cmd) {
           addr >= kLinearEnd || !guest_range_ok(addr, size))
         hle_stop("FlushDataCache 0x%08x+0x%x process 0x%08x", unsigned(addr), unsigned(size),
                  unsigned(cmd[4]));
-      capture_memory(addr, size);   // what the GPU sees there from now on
+      capture_flush(addr, size);    // what the GPU sees there from now on
       cmd[0] = ipc_header(0x8, 1, 0);
       cmd[1] = 0;               // result
       return;
@@ -657,7 +802,7 @@ void gsp_request(uint32_t* cmd) {
           addr >= kLinearEnd || size > kLinearEnd - addr || !guest_range_ok(addr, size))
         hle_stop("StoreDataCache 0x%08x+0x%x process 0x%08x", unsigned(addr), unsigned(size),
                  unsigned(cmd[4]));
-      capture_memory(addr, size);   // what the GPU sees there from now on
+      capture_flush(addr, size);    // what the GPU sees there from now on
       cmd[0] = ipc_header(0x1F, 1, 0);
       cmd[1] = 0;               // result
       return;

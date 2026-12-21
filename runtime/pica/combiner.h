@@ -20,10 +20,12 @@
 namespace pica {
 
 // The source values of GPUREG_TEXENVi_SOURCE that runtime/pica implements: primary colour,
-// textures 0-2, the stage's constant, the previous stage's result; the previous buffer in stages
-// 1-5; and the fragment primary and secondary colour (the lighting's output) with lighting on as
-// lighting.h computes them (Combiner::lit). Sources 1 and 2 with lighting off, and a texture
-// source (3-6) of a unit that is off, read (0, 0, 0, 0) (Combiner::zeros).
+// textures 0-2, the stage's constant, the previous stage's result; source 15 (Previous) in
+// stage 0 reads source 3 (texture 0), both halves with that half's operand, and (0, 0, 0, 0)
+// when unit 0 is off (combiner_config); the previous buffer in stages 1-5; and the fragment
+// primary and secondary colour (the lighting's output) with lighting on as lighting.h computes
+// them (Combiner::lit). Sources 1 and 2 with lighting off, and a texture source (3-6) of a unit
+// that is off, read (0, 0, 0, 0) (Combiner::zeros).
 enum : uint8_t {
   kSrcPrimary = 0,
   kSrcFragPrimary = 1,
@@ -38,8 +40,9 @@ enum : uint8_t {
 // The bits of Combiner::sources that are a texture unit's.
 constexpr uint32_t kTextureSources = 1u << kSrcTexture0 | 1u << kSrcTexture1 | 1u << kSrcTexture2;
 
-// One stage, [0] its RGB half and [1] its alpha half, as the registers hold them: three sources,
-// three operands, the combine mode, the scale (1, 2 or 4).
+// One stage, [0] its RGB half and [1] its alpha half, as combiner_config() decodes them: three
+// sources (stage 0's Previous 15 becomes source 3, texture 0), three operands, the combine mode,
+// the scale (1, 2 or 4).
 struct TevStage {
   uint8_t src[2][3], op[2][3], combine[2], scale[2];
 };
@@ -69,17 +72,20 @@ struct Combiner {
   const char* stop_why;
   // Lighting on and source 1 or 2 read (lighting_check() passed): source 1 is the fragment
   // primary colour, `lit_primary` (its ambient part, the same for every fragment, R, G, B, A in
-  // 0..1) plus the diffuse terms of the lights in `lit_light`; source 2 the secondary colour, the
-  // specular terms of the lights in `lit_light` and `lit_spec` with the D0 table `lit_lut`; what
-  // the program computes `lit_shape`; all as lighting_setup() gives them. Uniforms in the GLSL
-  // (`uniform vec4 pica_lit`, `pica_light[16]`, `pica_spec[16]`, `pica_lut_d0[64]`), inputs of
-  // lighting_colours(). Else false and sources 1 and 2 read as (0, 0, 0, 0).
+  // 0..1) plus the diffuse terms of the lights in `lit_light`, its alpha the Fresnel value where
+  // lit_shape has kLitFresnel; source 2 the secondary colour, the specular terms of the lights
+  // in `lit_light` and `lit_spec` with the D0 table `lit_lut` and, for Fresnel, the FR table
+  // `lit_fr_lut`; what the program computes `lit_shape`; all as lighting_setup() gives them.
+  // Uniforms in the GLSL (`uniform vec4 pica_lit`, `pica_light[16]`, `pica_spec[16]`,
+  // `pica_lut_d0[64]`, `pica_lut_fr[64]`), inputs of lighting_colours(). Else false and sources 1
+  // and 2 read as (0, 0, 0, 0).
   bool lit;
   uint32_t lit_shape;
   float lit_primary[4];
   float lit_light[2 * kMaxLights][4];
   float lit_spec[2 * kMaxLights][4];
   float lit_lut[256];
+  float lit_fr_lut[256];
 };
 
 // The first register of stage i's five (SOURCE, OPERAND, COMBINER, COLOR, SCALE follow it).
@@ -93,7 +99,8 @@ constexpr uint32_t texenv_reg(uint32_t i) { return i < 4 ? 0x0C0 + 8 * i : 0x0F0
 // it off, is `zeros` too; texture 3 on stops.
 // With lighting on (lighting.h) a read of source 1 or 2 stops at the register lighting_check()
 // names when there is one, its reason in `c->stop_why`, else is let through with c->lit and the
-// other lit_* fields set.
+// other lit_* fields set. Source 15 in stage 0 is decoded as source 3 (texture 0), or as
+// Combiner::zeros when unit 0 is off; the previous buffer (13) in stage 0 still stops.
 uint32_t combiner_config(const Gpu& gpu, Combiner* c);
 
 // The fragment shader of `c` as GLSL ES 3.10 source, into `*source` (malloc'd, the
@@ -103,13 +110,16 @@ uint32_t combiner_config(const Gpu& gpu, Combiner* c);
 // vec4 pica_lit` and, when combiner_lit_mapped(), the diffuse terms of `uniform vec4
 // pica_light[16]` (lighting.h, kMaxLights) over the interpolated quaternion; source 2 with c.lit
 // the specular terms of the same lights, `uniform vec4 pica_spec[16]` and the D0 table `uniform
-// vec4 pica_lut_d0[64]` (where c.lit_shape uses it); the result to `out vec4 pica_colour`. The
-// text depends on `v`, `c` and c.lit_shape but not on the lights' values: those are uniforms.
+// vec4 pica_lut_d0[64]` (where c.lit_shape uses it); source 1's alpha with kLitFresnel from
+// `uniform vec4 pica_lut_fr[64]`, the FR table, at its input and scale; the result to `out vec4
+// pica_colour`. The text depends on `v`, `c` and c.lit_shape but not on the lights' values:
+// those are uniforms.
 // A texture source N calls `vec4 pica_texture<N>()`, which `textures` must define (GLSL text put
 // before main(); the texture units' GLSL supplies it); nullptr when `c` reads no texture.
 // `alpha_func` is the alpha test's function (Fragment::alpha_func): with any but Always (1) the
 // result's alpha is compared with `uniform float pica_alpha_ref` and a fragment that fails is
-// discarded. With `c.fog` the result goes through fog_glsl()'s pica_fog().
+// discarded. With `c.fog` the result goes through fog_glsl()'s pica_fog(): at the clamped
+// W-buffer depth with `w_buffer`, else at gl_FragCoord.z.
 // The colour is output 0, and output 1 is `out vec4 pica_tag`, every channel `uniform float
 // pica_tag_value` (the caller's per-pixel record of an alpha left unknown).
 // `count` other than kCountNone makes a program that only counts fragments; after the alpha test
@@ -118,12 +128,18 @@ uint32_t combiner_config(const Gpu& gpu, Combiner* c);
 // kCountFactorNonZero, when zero_factor(c) holds, a fragment whose other argument of that Modulate
 // is exactly 0.0 in R, G and B (the fragments whose colour could depend on sources 1 and 2; when
 // it does not hold, none).
+// With `w_buffer` the program writes `gl_FragDepth` from the position outputs that carry z and w
+// (`pica_o`, the varyings vsh_glsl() writes) as scale * z + offset * w, the W-buffer depth
+// (GPUREG_DEPTHMAP_MODE 0, 3dbrew GPU/Internal Registers), with `uniform vec2 pica_depth` the
+// depth scale and offset; the same clamped depth is passed to pica_fog() when c.fog is set.
+// Without it the shader text is as it was for the Z-buffer path.
 // Returns kNumRegs, or SH_OUTMAP_O0 (0x050) when a stage reads the primary colour and `v` does
-// not map all four of its components, or when c.lit_light holds a light and not
-// combiner_lit_mapped().
+// not map all four of its components, or when c.lit_light holds a light or c.lit_shape needs
+// Fresnel (lit_needs_quat()) and not combiner_lit_mapped().
 enum : uint8_t { kCountNone = 0, kCountTagged = 1, kCountFactorNonZero = 2 };
 uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textures,
-                       char** source, uint8_t alpha_func = 1, uint8_t count = kCountNone);
+                       char** source, uint8_t alpha_func = 1, uint8_t count = kCountNone,
+                       bool w_buffer = false);
 
 // Whether the result's colour channels depend on sources 1 and 2 (c.unknown_rgb, its alpha not:
 // !c.unknown_alpha) only as one factor of a product: stage s, the first stage that reads source
@@ -142,7 +158,8 @@ void combiner_run(const Combiner& c, const float primary[4], const float texel[3
                   float out[4], const float* lit = nullptr, const float* lit2 = nullptr);
 
 // Whether `v` maps the vertex outputs the lighting of `c` reads per fragment: the quaternion's
-// four components, and the view vector's three where lit_needs_view(c.lit_shape).
+// four components (needed for the lights or Fresnel), and the view vector's three where
+// lit_needs_view(c.lit_shape).
 bool combiner_lit_mapped(const Combiner& c, const VshConfig& v);
 
 // The fragment operations and fragment-stage features beyond the combiner: kNumRegs when the

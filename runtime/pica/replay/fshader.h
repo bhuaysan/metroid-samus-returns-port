@@ -35,6 +35,7 @@
 
 #include "combiner.h"
 #include "fog.h"
+#include "texunit.h"
 #include "vshader.h"
 
 namespace fshader {
@@ -61,7 +62,9 @@ class Cache {
   // when GL does not compile or link a stage or the pipeline does not validate (a failure of
   // ours, not the game's: the info log goes to stderr). Needs a current GLES 3.1 context.
   // `alpha_func` as pica::combiner_glsl() takes it, part of the key, and so is `count`
-  // (pica::kCountNone, or a program that only counts fragments, pica::combiner_glsl()).
+  // (pica::kCountNone, or a program that only counts fragments, pica::combiner_glsl()) and
+  // `w_buffer` (pica::combiner_glsl()'s W-buffer mode; part of the key only when set, so every
+  // Z-buffer key stays as it was).
   // A stage program is made once per cache, the vertex one per vertex shader, the fragment one
   // per fragment source, however many pipelines share it. With a binary directory set
   // (set_binary_dir) a stage program is loaded from its saved binary when there is one, and `vs`
@@ -79,7 +82,7 @@ class Cache {
   // Program::linked.
   uint32_t get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t vs,
                const char* textures, Program* program, uint8_t alpha_func, uint8_t count,
-               vshader::Cache* vs_cache, bool linked = false);
+               vshader::Cache* vs_cache, bool linked = false, bool w_buffer = false);
   // How many pipelines were made.
   uint32_t size() const { return n_; }
   // How many separate programs were made, vertex and fragment.
@@ -108,7 +111,7 @@ class Cache {
   uint32_t n_ = 0, cap_ = 0;
   // The texture text of the last get() and its FNV-1a, so that a draw with the same text (most
   // draws) compares it instead of hashing it byte by byte.
-  char text_[1024] = {};
+  char text_[pica::kTexunitGlslMax] = {};
   uint64_t text_hash_ = 0;
   bool text_held_ = false;
   Stage* vertex_ = nullptr;

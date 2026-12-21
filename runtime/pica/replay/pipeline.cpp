@@ -60,11 +60,13 @@ constexpr UniformInfo kUniformInfo[] = {
     {"pica_depth", kVec2, 1},                {"pica_const", kVec4, 6},
     {"pica_sampler0", kInt, 1},              {"pica_sampler1", kInt, 1},
     {"pica_sampler2", kInt, 1},              {"pica_bias", kFloats, 3},
+    {"pica_border", kVec4, 3},               {"pica_border_axes", kInt, 1},
     {"pica_fog_colour", kVec4, 1},           {"pica_fog_lut", kVec4, pica::kFogEntries / 2},
     {"pica_alpha_ref", kFloat, 1},           {"pica_tag_value", kFloat, 1},
     {"pica_tag_map", kInt, 1},               {"pica_buffer", kVec4, 1},
     {"pica_lit", kVec4, 1},                  {"pica_light", kVec4, 2 * pica::kMaxLights},
-    {"pica_spec", kVec4, 2 * pica::kMaxLights}, {"pica_lut_d0", kVec4, 64}};
+    {"pica_spec", kVec4, 2 * pica::kMaxLights}, {"pica_lut_d0", kVec4, 64},
+    {"pica_lut_fr", kVec4, 64}};
 constexpr int kUniformCount = int(sizeof kUniformInfo / sizeof *kUniformInfo);
 constexpr uint32_t bytes_of(const UniformInfo& u) {
   return u.kind == kVec4 ? 16 * u.count : u.kind == kVec2 ? 8 : 4 * u.count;
@@ -550,11 +552,13 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   *stop = pica::combiner_config(gpu, &c);
   if (*stop != pica::kNumRegs)  // with lighting on, by name and reason (pica::Combiner::stop_why)
     return c.stop_why != nullptr ? refuse(*stop, c.stop_why, stop) : false;
-  // The lights' terms read the quaternion and, where the secondary colour needs it, the view
-  // vector (pica::combiner_glsl stops too, but a program the cache holds is not translated
-  // again).
+  // The lights' terms and Fresnel read the quaternion and, where the secondary colour or
+  // Fresnel needs it, the view vector (pica::combiner_glsl stops too, but a program the cache
+  // holds is not translated again).
   *stop = 0x050;
-  if (c.lit && c.lit_light[1][3] != 0 && !pica::combiner_lit_mapped(c, v)) return false;
+  if (c.lit && (c.lit_light[1][3] != 0 || pica::lit_needs_quat(c.lit_shape)) &&
+      !pica::combiner_lit_mapped(c, v))
+    return false;
   // The alpha test on with function Never ("0 Never", GPUREG_FRAGOP_ALPHA_TEST,
   // https://www.3dbrew.org/wiki/GPU/Internal_Registers): every fragment fails it and writes
   // neither colour nor depth, and fragment_ops() stops at what else could write (stencil, early
@@ -571,11 +575,17 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   pica::TexUnit t[3];
   const uint8_t* texels[3] = {};
   float bias[3] = {0, 0, 0};
+  float border[3][4] = {};
+  int32_t border_axes = 0;
+  const bool border_clamp = glcompat::border_clamp();
   for (uint32_t n = 0; n < 3; ++n) {
     if (!(units >> n & 1)) continue;
     uint8_t uv[2];
     *stop = pica::texunit_config(gpu, n, &t[n]);
     if (*stop != pica::kNumRegs) return false;
+    memcpy(border[n], t[n].border_colour, sizeof border[n]);
+    if (!border_clamp && t[n].wrap_s == pica::kWrapBorder) border_axes |= 1 << (2 * n);
+    if (!border_clamp && t[n].wrap_t == pica::kWrapBorder) border_axes |= 2 << (2 * n);
     *stop = 0x050;
     if (!pica::texunit_coords(v, n, uv)) return false;
     texels[n] = at(t[n].addr, t[n].bytes);
@@ -647,7 +657,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   const char* units_text = units != 0 ? text_ : nullptr;
   const bool linked = (levers & kLeverSeparable) == 0;
   *stop = programs_.get(c, v, shader, units_text, &program, f.alpha_func, pica::kCountNone,
-                        &shaders_, linked);
+                        &shaders_, linked, d.w_buffer);
   if (*stop != pica::kNumRegs) return false;
   // The uniforms of the draw's program, and of the count's: the values vshader::set_uniforms,
   // fshader::set_uniforms, textures::set_uniforms and fshader::set_fog_uniforms set, through
@@ -666,6 +676,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     set(vs, kUB, &bools);
     set(vs, kUDepth, depth);
     Sent& s = sent(p.linked != 0 ? p.linked : p.fragment);
+    set(s, kUDepth, depth);  // the W-buffer fragment shader reads it too; absent on the Z path
     set(s, kUConst, &c.constant[0][0]);
     set(s, kUBuffer, c.buffer_colour);  // none where no stage reads the buffer
     if (c.lit) {  // lighting on (lighting.h); each only where the program declares it
@@ -673,12 +684,15 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
       set(s, kULight, &c.lit_light[0][0]);
       set(s, kUSpec, &c.lit_spec[0][0]);
       set(s, kULutD0, c.lit_lut);
+      set(s, kULutFr, c.lit_fr_lut);
     }
     for (uint32_t n = 0; n < 3; ++n) {
       const GLint unit = GLint(n);
       if (units >> n & 1) set(s, Uniform(kUSampler0 + n), &unit);
     }
     set(s, kUBias, bias);
+    set(s, kUBorder, border);
+    set(s, kUBorderAxes, &border_axes);
     if (fog.on) {
       const float colour[4] = {fog.colour[0], fog.colour[1], fog.colour[2], fog.flip ? 1.0f : 0.0f};
       set(s, kUFogColour, colour);
@@ -731,7 +745,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     if (zero) {
       fshader::Program counter;
       *stop = programs_.get(c, v, shader, units_text, &counter, f.alpha_func,
-                            pica::kCountFactorNonZero, &shaders_, linked);
+                            pica::kCountFactorNonZero, &shaders_, linked, d.w_buffer);
       if (*stop != pica::kNumRegs) return false;
       uniforms(counter);
     }
@@ -809,7 +823,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     const UnknownAlpha& u = unknown_[same];
     fshader::Program counter;
     *stop = programs_.get(c, v, shader, units_text, &counter, f.alpha_func, pica::kCountTagged,
-                          &shaders_, linked);
+                          &shaders_, linked, d.w_buffer);
     if (*stop != pica::kNumRegs) return false;
     glcompat::copy_image_sub_data(u.tag, GL_TEXTURE_2D, 0, 0, 0, 0, u.copy, GL_TEXTURE_2D, 0, 0, 0,
                                   0, GLsizei(u.gw), GLsizei(u.gh), 1);
@@ -963,8 +977,9 @@ bool same_draw(const pica::Draw& a, const pica::Draw& b) {
       a.viewport_x != b.viewport_x || a.viewport_y != b.viewport_y ||
       a.viewport_w != b.viewport_w || a.viewport_h != b.viewport_h ||
       memcmp(&a.depth_scale, &b.depth_scale, 4) != 0 ||
-      memcmp(&a.depth_offset, &b.depth_offset, 4) != 0 || a.depth_test != b.depth_test ||
-      a.depth_write != b.depth_write || a.depth_func != b.depth_func ||
+      memcmp(&a.depth_offset, &b.depth_offset, 4) != 0 || a.w_buffer != b.w_buffer ||
+      a.depth_test != b.depth_test || a.depth_write != b.depth_write ||
+      a.depth_func != b.depth_func ||
       memcmp(a.colour_write, b.colour_write, sizeof a.colour_write) != 0)
     return false;
   for (uint32_t i = 0; i < a.attributes && i < 12; ++i)
@@ -1047,7 +1062,7 @@ bool Pipeline::find_variant(const pica::Gpu& gpu, const Held& h, fshader::Progra
     if (units != 0 && !pica::texunit_glsl(c, v, units, text, sizeof text)) return false;
     fshader::Program p;
     if (programs_.get(c, v, shader, units != 0 ? text : nullptr, &p, f.alpha_func,
-                      pica::kCountNone, &shaders_, linked) != pica::kNumRegs ||
+                      pica::kCountNone, &shaders_, linked, h.d.w_buffer) != pica::kNumRegs ||
         glGetError() != GL_NO_ERROR)
       return false;
     // Without kLeverSeparable a variant whose pair is still queued (fshader.h set_pair_queue: its
@@ -1343,7 +1358,7 @@ void Pipeline::snapshot(Held& h, const Sent& from) {
   // Not c (the instances'), nor the lights' (a held draw has lighting off: draw()).
   for (int u = 0; u < kUniforms; ++u) {
     const bool take = from.have[u] && u != kUC && u != kULit && u != kULight && u != kUSpec &&
-                      u != kULutD0;
+                      u != kULutD0 && u != kULutFr;
     h.snap[u] = take;
     if (take)
       memcpy(h.snap + kUniforms + kUniformAt.at[u], from.last + kUniformAt.at[u],

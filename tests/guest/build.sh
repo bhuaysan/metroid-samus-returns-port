@@ -10,6 +10,8 @@
 # Usage: sh tests/guest/build.sh <out-dir>
 set -eu
 OUT=$(mkdir -p "${1:?usage: build.sh <out-dir>}" && cd "$1" && pwd)
+# Compilers at once: tools/jobs.sh (half the cores, capped by the free memory; MSR_JOBS sets it).
+JOBS=$(sh "$(dirname "$0")/../../tools/jobs.sh")
 cd "$(dirname "$0")"
 NDK=${ANDROID_NDK:-$HOME/Tools/android-sdk/ndk/27.2.12479018}
 CC=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang
@@ -34,7 +36,7 @@ export CC TARGET LINK OUT
 for src in f_*.c t_*.c s_*.c c_*.c b_*.c; do
   [ -e "$src" ] || continue
   printf '%s\n' "$src"
-done | xargs -P "$(nproc)" -n 1 sh -c '
+done | xargs -P "$JOBS" -n 1 sh -c '
   src=$1
   exec $CC $TARGET $LINK -Wl,-N -Wl,-z,stack-size=0x4000 -O1 -ffreestanding -fno-builtin \
     -Wall -Wextra -Werror -o "$OUT/${src%.c}.elf" rt.s "$src" rt_mem.c

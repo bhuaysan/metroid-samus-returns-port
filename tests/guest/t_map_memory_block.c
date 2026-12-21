@@ -17,7 +17,7 @@ void test_main(void) {
   cmd[0] = 0x00130042u; cmd[1] = 1; cmd[2] = 0; cmd[3] = e.r[1];
   struct Regs q = {{gsp, 0, 0, 0, 0, 0}};
   svc_call(0x32, &q);                                 // RegisterInterruptRelayQueue
-  CHECK(q.r[0] == 0 && cmd[1] == 0);
+  CHECK(q.r[0] == 0 && cmd[1] == 0x2A07u);          // result: ipc_gsp.cpp kRelayFirstResult
   const uint32_t block = cmd[4];
 
   struct Regs m = {{block, 0x10000000u, 3, 0x10000000u, 0, 0}};

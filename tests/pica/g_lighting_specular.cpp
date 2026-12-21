@@ -289,8 +289,8 @@ int main() {
     const float texel[3][4] = {{0x40 / 255.0f, 0x50 / 255.0f, 0x60 / 255.0f, 0x70 / 255.0f}};
     const float primary[4] = {0, 0, 0, 1};
     float lit[4], lit2[4], ref[4];
-    pica::lighting_colours(c.lit_shape, c.lit_primary, c.lit_light, c.lit_spec, c.lit_lut, t.q,
-                           t.view, texel[0], lit, lit2);
+    pica::lighting_colours(c.lit_shape, c.lit_primary, c.lit_light, c.lit_spec, c.lit_lut,
+                           c.lit_fr_lut, t.q, t.view, texel[0], lit, lit2);
     pica::combiner_run(c, primary, texel, ref, lit, lit2);
     bool same = true;
     for (uint32_t n = 0; n < 4; ++n) same &= uint8_t(ref[n] * 255.0f + 0.5f) == t.want[n];
@@ -363,8 +363,9 @@ int main() {
                                {0xC0 / 255.0f, 0x80 / 255.0f, 1, 1}};
     const float primary[4] = {0, 0, 0, 1};
     float lit[4], lit2[4], ref[4];
-    pica::lighting_colours(c.lit_shape, c.lit_primary, c.lit_light, c.lit_spec, c.lit_lut, t.q,
-                           vz, texel[pica::lit_bump_unit(c.lit_shape)], lit, lit2);
+    pica::lighting_colours(c.lit_shape, c.lit_primary, c.lit_light, c.lit_spec, c.lit_lut,
+                           c.lit_fr_lut, t.q, vz, texel[pica::lit_bump_unit(c.lit_shape)], lit,
+                           lit2);
     pica::combiner_run(c, primary, texel, ref, lit, lit2);
     bool same = true;
     for (uint32_t n = 0; n < 4; ++n) same &= uint8_t(ref[n] * 255.0f + 0.5f) == t.want[n];
@@ -397,8 +398,8 @@ int main() {
                                {1, 1, 0x80 / 255.0f, 1}};
     const float primary[4] = {0, 0, 0, 1};
     float lit[4], lit2[4], ref[4];
-    pica::lighting_colours(c.lit_shape, c.lit_primary, c.lit_light, c.lit_spec, c.lit_lut, qid,
-                           vz, texel[1], lit, lit2);
+    pica::lighting_colours(c.lit_shape, c.lit_primary, c.lit_light, c.lit_spec, c.lit_lut,
+                           c.lit_fr_lut, qid, vz, texel[1], lit, lit2);
     pica::combiner_run(c, primary, texel, ref, lit, lit2);
     if (ref[0] != 0) printf("normal map past the unit disc: combiner_run %f\n", ref[0]);
     CHECK(ref[0] == 0 && ref[1] == 0 && ref[2] == 0);

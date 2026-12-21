@@ -73,8 +73,8 @@ struct StateFs {   // ipc_fs.cpp: the archives' handles (0: none), the next hand
   uint64_t archives[16], archive_next;
   uint32_t priority, priority_set, archive_changed, pad;
 };
-struct StateFsFile {   // ipc_fs.cpp: an open save file's session (an object index) and its name
-  uint32_t object, pad;
+struct StateFsFile {   // ipc_fs.cpp: an open save file's session, priority and name
+  uint32_t object, priority;
   char name[256];      // "/" and the name, NUL-terminated
 };
 struct StateY2r {   // ipc_y2r.cpp: DriverInitialize answered, DriverFinalize not yet
@@ -207,14 +207,14 @@ const char* dsp_state_check(const StateDsp& s, const StateDspInput* inputs, cons
 void dsp_state_load(const StateDsp& s, const StateDspInput* inputs, KObject* const* objects);
 bool dsp_state_memory(const StateDsp& s, uint32_t* addr, uint32_t* len);   // mapped: DSP memory
 // state.cpp's host file steps, shared with the save archive's commit (ipc_fs.cpp): one file
-// copied anew and fsynced (false: errno says why); a directory fsynced; every entry of a directory
-// of files unlinked, then the directory removed.
+// copied anew and fsynced (false: errno says why); a directory fsynced; every file and one
+// directory level of files unlinked, then the directory removed.
 bool state_copy_file(const char* from, const char* to);
 bool state_sync_dir(const char* dir);
 void state_remove_files(const char* dir);
 const char* fs_save_dir();                                          // ipc_fs.cpp: --save-dir
 const char* fs_savedata_dir();
-bool fs_save_name_ok(const char* name);   // "/" and a name OpenFile admits
+bool fs_save_name_ok(const char* name);   // "/" path OpenFile admits, one directory level at most
 void fs_state_save(StateFs* s);
 uint32_t fs_state_files(StateFsFile* out, uint32_t max);   // the open save files (indices numbered)
 const char* fs_state_check(const StateFs& s, const StateFsFile* files, uint32_t files_n,

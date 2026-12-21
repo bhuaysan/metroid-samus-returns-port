@@ -298,6 +298,9 @@ Read from `build/import/code.elf` at the addresses below.
 - FS:OpenDirectory: the wrapper at `0x00423a2c` writes header literal `0x080b0102`
   (`0x00423a8c`) and sends it with `SendSyncRequest` (`0x00423a70`); the caller
   `0x00423268` calls it at `0x004232b8`.
+- The game's higher-level OpenDirectory caller at `0x00520690`, through `0x00422f2c`, only
+  checks the sign of the result (`result >> 31`), reading any failure as "not there" (Ghidra on
+  `build/import/code.elf`).
 - FSDir:Read: the wrapper at `0x00423df0` writes header literal `0x08010042`
   (`0x00423e40`) and sends it with `SendSyncRequest` (`0x00423e24`). It computes
   word 2 as `((Entry Count * 0x228) << 4) | 0xC`: `0x00423e14` multiplies r3 by

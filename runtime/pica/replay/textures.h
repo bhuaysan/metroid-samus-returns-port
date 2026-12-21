@@ -23,11 +23,11 @@ class Cache final : public targets::Watcher {
   Cache& operator=(const Cache&) = delete;
   ~Cache();
 
-  // Binds unit n's texture to GL texture unit n with a sampler of `t`'s filters, wraps and
-  // levels. `src` holds its t.bytes bytes (every level). From the cache, or decoded and uploaded
-  // so that GL's t = 0 is the last row in memory. Returns pica::kNumRegs, the unit's ADDR1 when
-  // texture_decode() refuses the data (an ETC1 block it leaves undefined), or 0x111 when GL
-  // fails. Needs a current GLES context.
+  // Binds unit n's texture to GL texture unit n with a sampler of `t`'s filters, wraps, border
+  // colour and levels. `src` holds its t.bytes bytes (every level). From the cache, or decoded
+  // and uploaded so that GL's t = 0 is the last row in memory. Returns pica::kNumRegs, the unit's
+  // ADDR1 when texture_decode() refuses the data (an ETC1 block it leaves undefined), or 0x111
+  // when GL fails. Needs a current GLES context.
   // The sampler's parameters and the binds go through `gl` (calls.h); a miss's decode and upload
   // into a new texture object are made at once.
   uint32_t bind(uint32_t n, const pica::TexUnit& t, const uint8_t* src,
@@ -57,6 +57,7 @@ class Cache final : public targets::Watcher {
   struct Sampler {
     int32_t min, mag, wrap_s, wrap_t;
     float min_lod, max_lod;
+    float border[4];
     bool set;
   };
   Sampler sampled_[3] = {};

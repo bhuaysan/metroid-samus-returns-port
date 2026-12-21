@@ -83,6 +83,18 @@ EGLContext create_context(EGLDisplay display, EGLConfig config, EGLContext share
 
 int minor() { return g_minor; }
 
+bool border_clamp() {
+  static const bool off = [] {
+    const char* v = getenv("PICA_GL_NO_BORDER_CLAMP");
+    return v != nullptr && v[0] == '1';
+  }();
+  if (off) return false;
+  if (g_minor != 1) return true;
+  const char* extensions = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
+  return has(extensions, "GL_EXT_texture_border_clamp") ||
+         has(extensions, "GL_OES_texture_border_clamp");
+}
+
 const char* missing_extension(int minor, const char* extensions) {
   if (minor != 1) return nullptr;
   if (!has(extensions, "GL_EXT_copy_image") && !has(extensions, "GL_OES_copy_image"))

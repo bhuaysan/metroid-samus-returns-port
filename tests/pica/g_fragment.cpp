@@ -217,6 +217,68 @@ int main() {
     printf("alpha test: %u of 1000 kept; %u setups read the buffer; %u Dot3 RGB stages\n", kept_n,
            buffered, dotted);
     CHECK(kept_n > 250 && kept_n < 750 && buffered > 300 && dotted > 300);
+
+    // Stage 0 Previous (source 15) reads source value 3, texture 0, in both halves (3dbrew
+    // "Using Previous (15) as a source in the first TEV stage returns the value of source 3",
+    // read as source value 3; measured in Azahar: alpha Replace of Previous with texture unit 0
+    // on equals texture 0's alpha; with unit 0 off it reads (0, 0, 0, 0) like source 3 by the
+    // disabled-texture assumption in runtime/pica/combiner.h, not measured). ASSUMPTION: the RGB
+    // half follows the same rule as the alpha half measured here; flips if a 3DS frame with
+    // Previous in stage 0's RGB differs from Azahar's.
+    {
+      struct Case {
+        uint32_t src, op, comb, colour;
+        bool unit0;
+        float texel[4];
+        uint8_t want[4];
+      } cases[] = {
+          {0x0EEF0EEE, 0, 0, 0xFF8040E0, true, {64 / 255.0f, 128 / 255.0f, 192 / 255.0f,
+                                                102 / 255.0f}, {0xE0, 0x40, 0x80, 102}},
+          {0x0FFF0FFF, 0, 0, 0, false, {0.5f, 0.5f, 0.5f, 0.5f}, {0, 0, 0, 0}},
+          {0x0EEE0EEF, 0, 1, 0xFF808080, true, {0.5f, 0.25f, 0.75f, 0.4f}, {64, 32, 96, 255}},
+      };
+      for (const Case& k : cases) {
+        pica::Gpu g;
+        put(g, 0x080, 0x407);
+        put(g, 0x0C0, k.src);
+        put(g, 0x0C1, k.op);
+        put(g, 0x0C2, k.comb);
+        put(g, 0x0C3, k.colour);
+        put(g, 0x0C4, 0);
+        for (uint32_t i = 1; i < 6; ++i) put(g, pica::texenv_reg(i), 0x0FFF0FFF);
+        if (!k.unit0) put(g, 0x080, 0);
+        pica::Combiner c;
+        CHECK(pica::combiner_config(g, &c) == pica::kNumRegs);
+        char* source = nullptr;
+        CHECK(pica::combiner_glsl(c, v, kTextures, &source, 1) == pica::kNumRegs);
+        const GLuint fs = compile(GL_FRAGMENT_SHADER, source);
+        free(source);
+        const GLuint prog = glCreateProgram();
+        glAttachShader(prog, vs);
+        glAttachShader(prog, fs);
+        glLinkProgram(prog);
+        GLint ok = GL_FALSE;
+        glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+        CHECK(ok == GL_TRUE);
+        glUseProgram(prog);
+        float texel[3][4] = {{k.texel[0], k.texel[1], k.texel[2], k.texel[3]}, {}, {}};
+        glUniform4fv(glGetUniformLocation(prog, "pica_t"), 3, &texel[0][0]);
+        fshader::set_uniforms(prog, c);
+        glClearColor(kClear[0] / 255.0f, kClear[1] / 255.0f, kClear[2] / 255.0f,
+                     kClear[3] / 255.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        uint8_t px[4];
+        glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        for (uint32_t n = 0; n < 4; ++n)
+          if (px[n] != k.want[n]) printf("stage 0 previous case%u channel %u: %u, want %u\n",
+                                         unsigned(&k - cases), n, px[n], k.want[n]);
+        CHECK(px[0] == k.want[0] && px[1] == k.want[1] && px[2] == k.want[2] &&
+              px[3] == k.want[3]);
+        glDeleteProgram(prog);
+        glDeleteShader(fs);
+      }
+    }
     glDeleteShader(vs);
     glDeleteVertexArrays(1, &vao);
     glDeleteRenderbuffers(1, &rb);

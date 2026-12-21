@@ -41,9 +41,24 @@ uint32_t fog_config(const Gpu& g, Fog* f) {
 // times the fraction past it, clamped to 0..1; with Z flip at 1 - depth ("1 - depth when Z flip
 // is set", GPUREG_FOG_LINEAR_SLOPE). The factor weighs the colour against the fog colour as the
 // page gives it for linear fog: "RGB = f * color + (1 - f) * GPUREG_FOG_COLOR; alpha is
-// unchanged". ASSUMPTION: the table is read this way and the fog mode uses the same mix; flips if
-// a 3DS frame shows otherwise.
-const char* fog_glsl() {
+// unchanged". The depth is gl_FragCoord.z in Z-buffer mode; with `w_buffer` it is the argument,
+// the clamped W-buffer depth (3dbrew GPU/Internal Registers: in W-buffer mode the depth map's
+// result is multiplied by the clip-space w), which the combiner also writes to gl_FragDepth.
+// ASSUMPTION: the table is read this way and the fog mode uses the same mix; flips if a 3DS
+// frame shows otherwise.
+const char* fog_glsl(bool w_buffer) {
+  if (w_buffer)
+    return "uniform vec4 pica_fog_colour;\n"
+           "uniform vec4 pica_fog_lut[64];\n"
+           "vec4 pica_fog(vec4 colour, float depth) {\n"
+           "  float d = pica_fog_colour.w != 0.0 ? 1.0 - depth : depth;\n"
+           "  float x = clamp(d, 0.0, 1.0) * 128.0;\n"
+           "  float i = min(floor(x), 127.0);\n"
+           "  vec4 e = pica_fog_lut[int(i) / 2];\n"
+           "  vec2 entry = int(i) % 2 == 0 ? e.xy : e.zw;\n"
+           "  float f = clamp(entry.x + entry.y * (x - i), 0.0, 1.0);\n"
+           "  return vec4(colour.rgb * f + pica_fog_colour.rgb * (1.0 - f), colour.a);\n"
+           "}\n";
   return "uniform vec4 pica_fog_colour;\n"
          "uniform vec4 pica_fog_lut[64];\n"
          "vec4 pica_fog(vec4 colour) {\n"

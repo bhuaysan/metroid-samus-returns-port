@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 #include "egl.h"
+#include "glcompat.h"
 #include "pica_test.h"
 #include "profile.h"
 #include "targets.h"
@@ -156,6 +157,36 @@ int main() {
     CHECK(value == GL_NEAREST_MIPMAP_NEAREST);
     glGetSamplerParameteriv(GLuint(s), GL_TEXTURE_WRAP_S, &value);
     CHECK(value == GL_CLAMP_TO_EDGE);
+
+    // Clamp to border on S: CLAMP_TO_BORDER where the context has it, else CLAMP_TO_EDGE for the
+    // shader fallback; the border colour is sampler state on both paths (texunit_glsl()'s
+    // uniform uses the same value when there is no GL border clamp).
+    m.wrap_s = pica::kWrapBorder;
+    m.wrap_t = pica::kWrapEdge;
+    const float border1[4] = {0.25f, 0.5f, 0.75f, 1.0f};
+    memcpy(m.border_colour, border1, sizeof border1);
+    const uint32_t before_border = cache.sampler_calls();
+    CHECK(cache.bind(2, m, src) == pica::kNumRegs);
+    CHECK(cache.sampler_calls() == before_border + 1);
+    glGetSamplerParameteriv(GLuint(s), GL_TEXTURE_WRAP_S, &value);
+    CHECK(value == (glcompat::border_clamp() ? GL_CLAMP_TO_BORDER : GL_CLAMP_TO_EDGE));
+    if (glcompat::border_clamp()) {
+      float got[4] = {};
+      glGetSamplerParameterfv(GLuint(s), GL_TEXTURE_BORDER_COLOR, got);
+      for (int k = 0; k < 4; ++k) CHECK(got[k] == border1[k]);
+    }
+    // The same setup again sends nothing; another border colour is one sampler state change.
+    CHECK(cache.bind(2, m, src) == pica::kNumRegs);
+    CHECK(cache.sampler_calls() == before_border + 1);
+    m.border_colour[1] = 0.375f;
+    CHECK(cache.bind(2, m, src) == pica::kNumRegs);
+    CHECK(cache.sampler_calls() == before_border + 2);
+    if (glcompat::border_clamp()) {
+      float got[4] = {};
+      glGetSamplerParameterfv(GLuint(s), GL_TEXTURE_BORDER_COLOR, got);
+      CHECK(got[0] == border1[0] && got[1] == 0.375f && got[2] == border1[2] &&
+            got[3] == border1[3]);
+    }
 
     // An ETC1 block in differential mode whose red leaves 0..31 (31 + 1): refused, not kept.
     uint8_t* e = fcram + 0x200000;

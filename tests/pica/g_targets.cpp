@@ -472,6 +472,44 @@ int main() {
       }
   }
 
+  // A tiled RGBA4 to linear RGBA4 transfer whose source is a held colour buffer stops by name:
+  // it is not implemented in GL and does not fall back to the CPU silently.
+  {
+    const uint32_t src = 0x18010000, src_depth = 0x18014000, dst = 0x20100000;
+    const pica::Transfer tr = {128, 16, 128, 16, 0x4400};
+    uint32_t in_bytes = 0, out_bytes = 0;
+    CHECK(pica::transfer_sizes(tr, &in_bytes, &out_bytes));
+    pica::Gpu h;
+    targets::Targets u(vram, fcram);
+    h.set_renderer(&u);
+    setup_at(h, 128, 16, src, src_depth);
+    CHECK(u.bind(h) == pica::kNumRegs);
+    put(h, 0x111, 1);
+    bool done = true;
+    CHECK(!u.transfer(tr, src, in_bytes, dst, out_bytes, &done) && !done &&
+          u.stop_case() != nullptr && strstr(u.stop_case(), "RGBA4") != nullptr);
+  }
+
+  // A tiled to tiled RGBA8 to RGBA8 transfer with the 2x2 downscale whose source is a held
+  // colour buffer stops by name too: it is not implemented in GL and does not fall back to the
+  // CPU silently.
+  {
+    const uint32_t src = 0x18010000, src_depth = 0x18018000, dst = 0x18030000;
+    const pica::Transfer tr = {128, 32, 128, 32, 0x02000020};
+    uint32_t in_bytes = 0, out_bytes = 0;
+    CHECK(pica::transfer_sizes(tr, &in_bytes, &out_bytes));
+    pica::Gpu h;
+    targets::Targets u(vram, fcram);
+    h.set_renderer(&u);
+    setup_at(h, 128, 32, src, src_depth);
+    CHECK(u.bind(h) == pica::kNumRegs);
+    put(h, 0x111, 1);
+    bool done = true;
+    CHECK(!u.transfer(tr, src, in_bytes, dst, out_bytes, &done) && !done &&
+          u.stop_case() != nullptr && strstr(u.stop_case(), "2x2") != nullptr &&
+          strstr(u.stop_case(), "held in GL") != nullptr);
+  }
+
   // The output's life: a writer of part of it gets it in memory first, a writer of
   // all of it drops it; no transfer runs in GL from a colour buffer VRAM already holds, or into a
   // held buffer; screen_texture() gives the output's own texture, or loads memory.

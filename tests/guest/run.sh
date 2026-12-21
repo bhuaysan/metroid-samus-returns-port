@@ -12,6 +12,18 @@ else
   echo "FAIL: tests/guest/title_table.cpp:"; cat "$FIX/title_table.txt"; fail=1
 fi
 
+# tools/azahar-svctrace.py needs gdb and Azahar; tests/guest/svctrace-check.py drives it with a
+# stand-in for gdb's module: the leaf SendSyncRequest wrapper (docs/titles/msr.md section 14)
+# with the command buffer in a register and at [sp, #4], two threads at once, the ARM site + 8
+# path, and a [sp, #4] that is not a command buffer stopped by name.
+rm -rf "$FIX/svctrace"; mkdir -p "$FIX/svctrace"
+if python3 tests/guest/svctrace-check.py "$FIX/svctrace" >"$FIX/svctrace.txt" 2>&1 &&
+   [ "$(cat "$FIX/svctrace.txt")" = "SVCTRACE CHECK: PASS 2 cases" ]; then
+  echo "ok:   azahar-svctrace reads the leaf wrapper's requests and replies, per thread, and stops by name without a buffer"
+else
+  echo "FAIL: tests/guest/svctrace-check.py:"; cat "$FIX/svctrace.txt"; fail=1
+fi
+
 GUEST_NDK=${ANDROID_NDK:-$HOME/Tools/android-sdk/ndk/27.2.12479018}
 if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
    command -v qemu-arm >/dev/null 2>&1 && unshare -Urpf true 2>/dev/null; then
@@ -473,6 +485,21 @@ PY
           ls -l "$FIX/guest-save-$tname/savedata" 2>&1 || true; fail=1
         fi
       fi
+      if [ "$tname" = t_fs_save_write_new ]; then
+        if python3 - "$FIX/guest-save-$tname/savedata/new.bin" <<'PY'
+import os, sys
+p = sys.argv[1]
+if not os.path.isfile(p):
+    sys.exit(1)
+sys.exit(0 if open(p, "rb").read() == bytes((1, 2, 3, 0x44)) else 1)
+PY
+        then
+          echo "ok:   guest test fs_save_write_new leaves savedata/new.bin with the 4 written bytes"
+        else
+          echo "FAIL: t_fs_save_write_new left no matching savedata/new.bin"
+          ls -l "$FIX/guest-save-$tname/savedata" 2>&1 || true; fail=1
+        fi
+      fi
       if [ "$tname" = t_fs_save_delete ]; then
         savedata=$FIX/guest-save-$tname/savedata
         if [ -f "$savedata/kept.bin" ] && [ ! -e "$savedata/gone.bin" ]; then
@@ -480,6 +507,16 @@ PY
         else
           echo "FAIL: t_fs_save_delete did not remove gone.bin and keep kept.bin"
           ls -la "$savedata" 2>&1 || true; fail=1
+        fi
+      fi
+      if [ "$tname" = t_fs_save_dir ]; then
+        savedata=$FIX/guest-save-$tname/savedata
+        if [ -d "$savedata/sav" ] && [ -f "$savedata/sav/data.bin" ] &&
+           [ "$(ls "$savedata" | tr '\n' ' ')" = "sav " ]; then
+          echo "ok:   guest test fs_save_dir leaves savedata/sav/data.bin and no file beside it"
+        else
+          echo "FAIL: t_fs_save_dir left no savedata/sav/data.bin"
+          ls -la "$savedata" "$savedata/sav" 2>&1 || true; fail=1
         fi
       fi
     done
@@ -614,6 +651,77 @@ PY
     else
       echo "FAIL: guest --title option (exit $tb, $tt, $te)"; tail -n 2 "$FIX/guest-title-bad.txt" "$FIX/guest-title-two.txt" "$FIX/guest-title-eur.txt"; fail=1
     fi
+    # --language: a valid code reaches cfg:u's language block (offered codes from the EUR row,
+    # any other a-z code falls back to English); malformed codes and a duplicate are refused
+    # before the guest starts. --lever: decimal masks with known bits only, once, and the two
+    # levers are not implemented in this port, so they are refused by name before entering.
+    lang_ok=1
+    for bad in EN e "" fr-FR abcdefghi; do
+      set +e
+      sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --language "$bad" >"$FIX/guest-language-bad.txt" 2>&1; g21=$?
+      set -e
+      if [ "$g21" -ne 2 ] || grep -q '^guest: enter' "$FIX/guest-language-bad.txt" ||
+         [ "$(grep -a '^guest: FAIL' "$FIX/guest-language-bad.txt")" != "guest: FAIL language: $bad is not a language code (2 to 8 letters a-z)" ]; then
+        echo "FAIL: guest --language '$bad' (exit $g21)"; tail -n 1 "$FIX/guest-language-bad.txt"; lang_ok=0; fail=1
+      fi
+    done
+    mkdir -p "$FIX/guest-save-t_cfg_language"
+    for pair in en:1 de:3 nl:8 ja:1; do
+      code=${pair%%:*} want=${pair#*:}
+      set +e
+      sh tools/run-guest.sh "$FIX/guest/t_cfg_language.elf" 30 "$FIX/guest/guest" --title eur --language "$code" --save-dir "$FIX/guest-save-t_cfg_language" >"$FIX/guest-language-$code.txt" 2>&1; gl=$?
+      set -e
+      if [ "$gl" -ne 0 ] || ! grep -aqx "debug: cfg_language $want" "$FIX/guest-language-$code.txt" ||
+         ! grep -aqx 'debug: PASS cfg_language' "$FIX/guest-language-$code.txt"; then
+        echo "FAIL: guest --language $code (exit $gl, expected $want)"; tail -n 3 "$FIX/guest-language-$code.txt"; lang_ok=0; fail=1
+      fi
+    done
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --language abcdefgh >"$FIX/guest-language-8.txt" 2>&1; g22=$?
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --language en --language en >"$FIX/guest-language-two.txt" 2>&1; g23=$?
+    set -e
+    if [ "$g22" -ne 0 ] || [ "$g23" -ne 2 ] || ! grep -q '^usage: guest <code.elf>' "$FIX/guest-language-two.txt"; then
+      echo "FAIL: guest --language abcdefgh / twice (exit $g22, $g23)"; tail -n 1 "$FIX/guest-language-8.txt" "$FIX/guest-language-two.txt"; lang_ok=0; fail=1
+    fi
+    [ "$lang_ok" -eq 1 ] && echo "ok:   --language reaches cfg:u (en 1, de 3, nl 8, ja falls back to 1); malformed or second --language refused"
+    lv_ok=1
+    for bad in 12x "" 1000000000 -1 536870912 4294967296; do
+      set +e
+      sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --lever "$bad" >"$FIX/guest-badlever.txt" 2>&1; g8=$?
+      set -e
+      case "$bad" in 536870912) want='a bit no lever has' ;; *) want='not a whole number from 0 to 999999999' ;; esac
+      if [ "$g8" -ne 2 ] || [ "$(grep -a '^guest: FAIL' "$FIX/guest-badlever.txt")" != "guest: FAIL lever: $want" ] ||
+         grep -q '^guest: enter' "$FIX/guest-badlever.txt"; then
+        echo "FAIL: guest accepted --lever '$bad' (exit $g8)"; tail -n 2 "$FIX/guest-badlever.txt"; lv_ok=0; fail=1
+      fi
+    done
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --lever 0 --lever 0 >"$FIX/guest-twolever.txt" 2>&1; g9=$?
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --lever 0 >"$FIX/guest-lever-smoke.txt" 2>&1; g10=$?
+    set -e
+    if [ "$lv_ok" -eq 1 ] && [ "$g9" -eq 2 ] && grep -q '^usage: guest <code.elf> \[--romfs' "$FIX/guest-twolever.txt" &&
+       [ "$g10" -eq 0 ] && grep -aqx 'guest: EXIT ExitProcess' "$FIX/guest-lever-smoke.txt"; then
+      echo "ok:   guest refuses a malformed, unnamed-bit or second --lever, and accepts 0"
+    else
+      echo "FAIL: guest --lever option (exit $g9, $g10)"; tail -n 2 "$FIX/guest-twolever.txt" "$FIX/guest-lever-smoke.txt"; fail=1
+    fi
+    lv_ok=1
+    for lv in "4:divider 1" "8:panel"; do
+      bit=${lv%%:*} what=${lv#*:}
+      set +e
+      sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --lever "$bit" >"$FIX/guest-lever-unknown.txt" 2>&1; ga=$?
+      sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --lever "$bit" --title eur >"$FIX/guest-lever-words.txt" 2>&1; gb=$?
+      set -e
+      if [ "$ga" -ne 2 ] || grep -q '^guest: enter' "$FIX/guest-lever-unknown.txt" ||
+         ! grep -a '^guest: FAIL' "$FIX/guest-lever-unknown.txt" |
+           grep -Eqx "guest: FAIL lever: $what: image 0x[0-9a-f]{16} is not a known title \(runtime/guest/title.cpp\)" ||
+         [ "$gb" -ne 2 ] || grep -q '^guest: enter' "$FIX/guest-lever-words.txt" ||
+         [ "$(grep -a '^guest: FAIL' "$FIX/guest-lever-words.txt")" != "guest: FAIL lever: $what: not implemented for Samus Returns EUR (runtime/guest/title.cpp)" ]; then
+        echo "FAIL: guest --lever $bit on smoke.elf (exit $ga without a row, $gb as eur)"
+        tail -n 1 "$FIX/guest-lever-unknown.txt" "$FIX/guest-lever-words.txt"; lv_ok=0; fail=1
+      fi
+    done
+    [ "$lv_ok" -eq 1 ] && echo "ok:   --lever divider 1 and panel are refused by name: an image without a row by its hash, and this port's unimplemented levers for this title's row"
     # --capture records what f_hid_no_input sent into five framebuffer-info frames, the same bytes
     # in two runs, and adds only its own log line.
     rm -rf "$FIX/cap-a" "$FIX/cap-b" "$FIX/cap-e" "$FIX/cap-f"
@@ -650,6 +758,19 @@ PY
     else
       echo "FAIL: the capture of f_capture (exit $(cat "$FIX/guest-cap-e.code")):"; cat "$FIX/capture-check-e.txt"; fail=1
     fi
+    # GSP's load at a VBlank pair: FBLOAD before the frame's closing FBINFO, the flag cleared.
+    rm -rf "$FIX/cap-l"
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/f_capture_fbload.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 3 --capture "$FIX/cap-l" >"$FIX/guest-cap-l.txt" 2>&1
+    echo $? >"$FIX/guest-cap-l.code"
+    set -e
+    python3 tests/capture-check.py "$FIX/cap-l" --fbload >"$FIX/capture-check-l.txt" 2>&1
+    if [ "$(cat "$FIX/guest-cap-l.code")" -eq 4 ] &&
+       grep -qx 'CAPTURE CHECK: PASS 4 frames, 6 records' "$FIX/capture-check-l.txt"; then
+      echo "ok:   a VBlank pair records GSP's framebuffer info load (FBLOAD) and clears the flag"
+    else
+      echo "FAIL: the capture of f_capture_fbload (exit $(cat "$FIX/guest-cap-l.code")):"; cat "$FIX/capture-check-l.txt"; tail -3 "$FIX/guest-cap-l.txt"; fail=1
+    fi
     if grep -qx 'CAPTURE CHECK: PASS 5 frames, 5 records' "$FIX/capture-check-a.txt"; then
       echo "ok:   the capture of a program that draws nothing is five framebuffer-info frames"
     else
@@ -658,7 +779,9 @@ PY
     set +e
     "$BUILD/pica-replay" replay "$FIX/cap-e" >"$FIX/replay-cap-e.txt" 2>&1; rc=$?
     set -e
-    if [ "$rc" -eq 3 ] && [ "$(tail -n 1 "$FIX/replay-cap-e.txt")" = "pica: STOP FBINFO top header 0xFB000000 frame 0" ]; then
+    # Its DisplayTransfer's FBINFO has both flags clear, so no screen is loaded there
+    # (replay.cpp load_screens), and the replay goes on to frame 1's list.
+    if [ "$rc" -eq 3 ] && [ "$(tail -n 1 "$FIX/replay-cap-e.txt")" = "pica: STOP list without FINALIZE frame 1" ]; then
       echo "ok:   pica-replay replays f_capture's recording through its DisplayTransfer"
     else
       echo "FAIL: pica-replay on f_capture's recording (exit $rc):"; sed 's/^/      /' "$FIX/replay-cap-e.txt"; fail=1
@@ -670,6 +793,9 @@ PY
     python3 tests/capture-heap-check.py heap "$FIX/cap-h" >"$FIX/capture-heap-h.txt" 2>&1
     sh tools/run-guest.sh "$FIX/guest/f_capture_heap_edge.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 3 --capture "$FIX/cap-he" >"$FIX/guest-cap-he.txt" 2>&1; che=$?
     python3 tests/capture-heap-edge-check.py "$FIX/cap-he" >"$FIX/capture-heap-edge.txt" 2>&1
+    rm -rf "$FIX/cap-fl"
+    sh tools/run-guest.sh "$FIX/guest/f_capture_flush.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 2 --capture "$FIX/cap-fl" >"$FIX/guest-cap-fl.txt" 2>&1; cfl=$?
+    python3 tests/capture-flush-check.py "$FIX/cap-fl" >"$FIX/capture-flush.txt" 2>&1
     set -e
     if [ "$ch" -eq 4 ] && grep -qx 'CAPTURE HEAP: PASS 4 frames, the model equals the guest heap at 3 commands' "$FIX/capture-heap-h.txt"; then
       echo "ok:   the capture rebuilds the guest's linear heap at each command (edge pages, blocks, halves)"
@@ -680,6 +806,11 @@ PY
       echo "ok:   the capture records a change in the first or last byte of a page and of a block"
     else
       echo "FAIL: the capture of f_capture_heap_edge (exit $che):"; cat "$FIX/capture-heap-edge.txt"; fail=1
+    fi
+    if [ "$cfl" -eq 4 ] && grep -qx 'CAPTURE FLUSH: PASS 3 frames, 7 heap records, the model equals the guest heap at 2 commands' "$FIX/capture-flush.txt"; then
+      echo "ok:   a flush outside a GX command records only the changed blocks, cut to its range"
+    else
+      echo "FAIL: the capture of f_capture_flush (exit $cfl):"; cat "$FIX/capture-flush.txt"; fail=1
     fi
     # A killed run leaves whole frames: both files are flushed at every frame's end.
     rm -rf "$FIX/cap-k"

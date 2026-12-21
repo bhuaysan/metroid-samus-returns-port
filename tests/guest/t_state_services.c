@@ -102,6 +102,28 @@ void test_main(void) {
   sv_send(fs);
   CHECK(prio[0] == 0x08620040u && prio[1] == 0);
   archive = sv_save_archive(fs);
+  static uint8_t sav_dir[32], sav_file[32];
+  const uint32_t sav_dir_bytes = sv_utf16(sav_dir, 0, "/sav/");
+  const uint32_t sav_file_bytes = sv_utf16(sav_file, 0, "/sav/in.bin");
+  sv_create_dir(fs, archive, 0, 4, sav_dir, sav_dir_bytes);
+  CHECK(t_cmd()[0] == 0x08090040u && t_cmd()[1] == 0);
+  sv_open_file(fs, archive, 6, 4, sav_file, sav_file_bytes);
+  CHECK(t_cmd()[0] == 0x08020042u && t_cmd()[1] == 0 && t_cmd()[3] != 0);
+  const uint32_t inner = t_cmd()[3];
+  t_cmd()[0] = 0x08050080u; t_cmd()[1] = 4; t_cmd()[2] = 0;   // SetSize
+  sv_send(inner);
+  CHECK(t_cmd()[0] == 0x08050040u && t_cmd()[1] == 0);
+  static const uint32_t inner_word = 0x11223344;
+  t_cmd()[0] = 0x08030102u; t_cmd()[1] = 0; t_cmd()[2] = 0; t_cmd()[3] = 4;
+  t_cmd()[4] = 0x101; t_cmd()[5] = 0x4A; t_cmd()[6] = (uint32_t)&inner_word;
+  sv_send(inner);
+  CHECK(t_cmd()[0] == 0x08030080u && t_cmd()[1] == 0 && t_cmd()[2] == 4);
+  t_cmd()[0] = 0x08080000u;                           // Close
+  sv_send(inner);
+  CHECK(t_cmd()[0] == 0x08080040u && t_cmd()[1] == 0);
+  struct Regs ih = {{inner, 0, 0, 0, 0, 0}};
+  svc_call(0x23, &ih);                                // CloseHandle
+  CHECK(ih.r[0] == 0);
   file = open_save(6);                                // Write|Create: made, empty
   t_cmd()[0] = 0x08050080u; t_cmd()[1] = 0x40; t_cmd()[2] = 0;   // SetSize
   sv_send(file);
