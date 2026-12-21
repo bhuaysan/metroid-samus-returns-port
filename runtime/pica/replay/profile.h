@@ -106,6 +106,40 @@ void record_load(LoadCause cause, uint64_t bytes);
 // invalidate ...".
 void format_loads(char* buf, unsigned long size);
 
+// Render-target overlap drops (targets.cpp, Targets::bind) by the relation of the dropped held
+// pair to the new pair, beside the loads' causes: counted only while `on`, like the stages;
+// reset() clears them. Ordered: the first matching kind is counted.
+enum OverlapKind : int {
+  kOverlapResized,     // same colour and depth addresses, other width or height
+  kOverlapColourSame,  // same colour address, other depth address
+  kOverlapDepthSame,   // same depth address, other colour address
+  kOverlapCrossed,     // the colour range of one pair meets the depth range of the other
+  kOverlapPartial,     // none of these: the ranges meet at other start addresses
+  kOverlapKinds
+};
+extern uint64_t overlaps[kOverlapKinds];
+// One held pair and the new pair that dropped it: colour and depth addresses, width and height.
+struct OverlapPair {
+  uint32_t held_colour, held_depth, held_width, held_height;
+  uint32_t new_colour, new_depth, new_width, new_height;
+};
+// A pair of overlap drops and how many times it was seen.
+struct OverlapFrequent {
+  OverlapPair pair;
+  uint64_t count;
+};
+constexpr int kOverlapFrequent = 4;
+// The kOverlapFrequent most frequent overlap pairs, descending by count, ties in first-seen
+// order; overlaps_frequent_n of them (0 to kOverlapFrequent).
+extern OverlapFrequent overlaps_frequent[kOverlapFrequent];
+extern int overlaps_frequent_n;
+// Adds one overlap drop of `pair` by `kind` while `on` and updates the frequent list.
+void record_overlap(OverlapKind kind, const OverlapPair& pair);
+// One line: "overlaps: resized <n>, colour-same <n>, depth-same <n>, crossed <n>, partial <n>;
+// frequent: (held 0x<c> 0x<d> <w>x<h> -> new 0x<c> 0x<d> <w>x<h>) <n>, ..." (at most
+// kOverlapFrequent pairs; "frequent: none" when no overlap was seen).
+void format_overlaps(char* buf, unsigned long size);
+
 // What a slow texture miss (kTexUpload) spent its time on. While tex_slow_ns is non-zero, a
 // texture cache times each miss's decode (with the rows' reversal) and its GL calls apart and
 // reads the thread's rusage around it (getrusage(2) RUSAGE_THREAD returns the calling thread's
@@ -159,7 +193,7 @@ const MemStat& tex_mem_marked();
 // read" when a read failed).
 void format_tex_miss(char* buf, unsigned long size, const TexMiss& m);
 uint64_t now_ns();
-// Clears every stage's sum and count, the changes and the loads.
+// Clears every stage's sum and count, the changes, the loads and the overlaps.
 void reset();
 // With `finish`: glFinish(), its time in kGpuWait.
 void gpu_wait();

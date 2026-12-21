@@ -588,6 +588,23 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
       if (!write_back(s)) return 0x111;
       s.held = false;
       s.drop = profile::kLoadOverlap;
+      if (profile::on) {
+        profile::OverlapKind kind;
+        if (s.fb.colour_addr == fb.colour_addr && s.fb.depth_addr == fb.depth_addr)
+          kind = profile::kOverlapResized;
+        else if (s.fb.colour_addr == fb.colour_addr)
+          kind = profile::kOverlapColourSame;
+        else if (s.fb.depth_addr == fb.depth_addr)
+          kind = profile::kOverlapDepthSame;
+        else if (overlap(s.fb.colour_addr, held_bytes, fb.depth_addr, bytes) ||
+                 overlap(s.fb.depth_addr, held_bytes, fb.colour_addr, bytes))
+          kind = profile::kOverlapCrossed;
+        else
+          kind = profile::kOverlapPartial;
+        const profile::OverlapPair pair = {s.fb.colour_addr, s.fb.depth_addr, s.width, s.height,
+                                           fb.colour_addr, fb.depth_addr, fb.width, fb.height};
+        profile::record_overlap(kind, pair);
+      }
     }
     // A pair not held, else the one bound longest ago, written back first.
     i = 0;
