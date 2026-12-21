@@ -123,10 +123,13 @@ class Targets final : public pica::Renderer {
   // flush left in each pair held that has a buffer in the range; before a write there, the pair
   // is also no longer held, so that the next bind loads what was written. A transfer's output
   // held in GL in the range reaches memory first; a write that covers all of it drops it
-  // instead. Returns false, changing nothing, when `write` meets a held buffer while draws are
-  // not flushed; when a reader meets a pair whose buffer owes a flush's bytes and was drawn into
-  // since, with stop_case() set; or when GL fails.
-  bool sync(uint32_t addr, uint32_t size, bool write);
+  // instead. A write whose `bytes` (or nullptr: not known) repeat one 32-bit word and cover
+  // exactly a held colour buffer not drawn into since its last flush (a MemoryFill) clears that
+  // buffer in GL to the word's colour instead: it stays held, and what it owed VRAM is the
+  // write's to give. Returns false, changing nothing, when `write` meets a held buffer while
+  // draws are not flushed; when a reader meets a pair whose buffer owes a flush's bytes and was
+  // drawn into since, with stop_case() set; or when GL fails.
+  bool sync(uint32_t addr, uint32_t size, bool write, const uint8_t* bytes = nullptr);
 
   // A DisplayTransfer (pica::display_transfer's, transfer.h) of `in_bytes` from physical `src`
   // to `out_bytes` at `dst`, which do not overlap. A source held at a scale gives an output held
@@ -284,6 +287,8 @@ class Targets final : public pica::Renderer {
   void drop(int u, int cause);
   // Writes what a flush left in `u` to VRAM.
   bool write_back(Surface& u);
+  // Clears the colour surface `u` in GL to the GL word `rgba` (R in its low byte).
+  bool clear_colour(Surface& u, uint32_t rgba);
   // `u` owes VRAM a flush's bytes and was drawn into since.
   static bool after_flush(const Surface& u) { return u.unwritten && u.changed; }
   bool write_output(Output& o);

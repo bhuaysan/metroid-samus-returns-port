@@ -824,7 +824,7 @@ bool Targets::invalidate(const pica::Gpu&, uint32_t* stop) {
   return true;
 }
 
-bool Targets::sync(uint32_t addr, uint32_t size, bool write) {
+bool Targets::sync(uint32_t addr, uint32_t size, bool write, const uint8_t* bytes) {
   gl_failure_ = stop_case_ = nullptr;
   Entry entry(*this, "sync");
   const uint64_t end = uint64_t(addr) + size;
@@ -836,11 +836,31 @@ bool Targets::sync(uint32_t addr, uint32_t size, bool write) {
         (overlap(addr, size, s.fb.colour_addr, bytes) || overlap(addr, size, s.fb.depth_addr, bytes)))
       return false;
   }
+  // A fill of a whole held colour buffer: GL clears it to the same colour, and it stays held
+  // (memory gets the bytes from the writer). A buffer drawn into since its flush is the current
+  // pair's, which the writer may not meet (above).
+  int filled = -1;
+  if (write && bytes != nullptr && size >= 4 && size % 4 == 0 &&
+      memcmp(bytes, bytes + 4, size - 4) == 0)
+    for (int k = 0; k < kSurfaces; ++k) {
+      const Surface& u = surf_[k];
+      if (u.held && !u.depth && !u.changed && u.addr == addr &&
+          uint64_t(u.width) * u.height * 4 == size)
+        filled = k;
+    }
+  if (filled >= 0) {
+    uint32_t v;
+    memcpy(&v, bytes, 4);
+    held();  // the pipeline's held draw first (before_gl)
+    if (!clear_colour(surf_[filled], to_gl(v, true))) return false;
+    surf_[filled].unwritten = false;
+    if (profile::on) ++profile::gl_fills;
+  }
   // A pair goes to VRAM and is dropped as a whole, as each held pair once held its own two
   // buffers: the held pairs, and each held buffer in no held pair on its own.
   bool hit[kSurfaces];
   for (int k = 0; k < kSurfaces; ++k)
-    hit[k] = surf_[k].held &&
+    hit[k] = k != filled && surf_[k].held &&
              overlap(addr, size, surf_[k].addr, uint64_t(surf_[k].width) * surf_[k].height * 4);
   int group[kSets + kSurfaces][2], groups = 0;
   bool paired[kSurfaces] = {};
@@ -1136,6 +1156,25 @@ const char* Targets::save_refusal() const {
 // depth and stencil through read_depth_stencil(), the same on host and device). The buffers
 // themselves are read: every caller has made sure that no draw followed the flush in a buffer
 // that owes bytes (after_flush()), so they hold what the flush left.
+bool Targets::clear_colour(Surface& u, uint32_t rgba) {
+  if (read_fbo_ == 0) glGenFramebuffers(1, &read_fbo_);
+  Saved saved;
+  save(&saved);
+  glBindFramebuffer(GL_FRAMEBUFFER, read_fbo_);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, u.texture, 0);
+  glDisable(GL_SCISSOR_TEST);
+  glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+  // k / 255 is converted to the 8-bit value k exactly (round to nearest).
+  const GLfloat c[4] = {GLfloat(rgba & 0xFF) / 255.0f, GLfloat(rgba >> 8 & 0xFF) / 255.0f,
+                        GLfloat(rgba >> 16 & 0xFF) / 255.0f, GLfloat(rgba >> 24) / 255.0f};
+  glClearBufferfv(GL_COLOR, 0, c);
+  const bool ok = gl_ok();
+  restore(saved);
+  ++restores_;  // state_restores()
+  if (!ok) gl_failure_ = "clearing a colour buffer for a fill failed in GL";
+  return ok;
+}
+
 bool Targets::write_back(Surface& u) {
   if (!u.unwritten) return true;
   if (after_flush(u)) {  // a caller's mistake
