@@ -53,7 +53,7 @@ uint64_t count[kStages];
 uint64_t query_ns = 0, query_count = 0;
 DrawChanges changes;
 LoadStat loads[kLoadCauses];
-uint64_t gl_fills = 0, gl_resizes = 0;
+uint64_t gl_fills = 0, gl_resizes = 0, gl_asides = 0;
 uint64_t overlaps[kOverlapKinds];
 OverlapFrequent overlaps_frequent[kOverlapFrequent];
 int overlaps_frequent_n = 0;
@@ -221,7 +221,7 @@ void reset() {
   query_ns = query_count = 0;
   memset(&changes, 0, sizeof changes);
   memset(loads, 0, sizeof loads);
-  gl_fills = gl_resizes = 0;
+  gl_fills = gl_resizes = gl_asides = 0;
   memset(overlaps, 0, sizeof overlaps);
   memset(overlaps_frequent, 0, sizeof overlaps_frequent);
   overlaps_frequent_n = 0;
@@ -241,8 +241,9 @@ void format_loads(char* buf, unsigned long size) {
                    (unsigned long long)loads[i].colour_bytes,
                    (unsigned long long)loads[i].depth_bytes);
   if (at > 0 && size_t(at) < size)
-    snprintf(buf + at, size - size_t(at), "; fills in GL %llu, resized in GL %llu",
-             (unsigned long long)gl_fills, (unsigned long long)gl_resizes);
+    snprintf(buf + at, size - size_t(at), "; fills in GL %llu, resized in GL %llu, set aside in GL %llu",
+             (unsigned long long)gl_fills, (unsigned long long)gl_resizes,
+             (unsigned long long)gl_asides);
 }
 
 void format_overlaps(char* buf, unsigned long size) {

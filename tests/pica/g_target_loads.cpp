@@ -117,7 +117,7 @@ int main() {
   CHECK(strcmp(line, "loads: first 8 (3328 colour, 3328 depth bytes), evict 2 (2048 colour, "
                      "2048 depth bytes), overlap 2 (512 colour, 512 depth bytes), write 2 (256 "
                      "colour, 256 depth bytes), invalidate 2 (1024 colour, 1024 depth bytes); fills in "
-                     "GL 0, resized in GL 0") == 0);
+                     "GL 0, resized in GL 0, set aside in GL 0") == 0);
 
   // Nothing is counted while the profile is off, and reset() clears the counts.
   put(g, 0x111, 1);  // flush the current pair so the next bind can move to another one
