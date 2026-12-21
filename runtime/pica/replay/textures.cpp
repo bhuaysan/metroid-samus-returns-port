@@ -99,14 +99,28 @@ Cache::~Cache() {
   free(entries_);
 }
 
-uint32_t Cache::bind(uint32_t n, const pica::TexUnit& t, const uint8_t* src, calls::Log& gl) {
-  GLuint texture = 0;
-  for (uint32_t i = 0; i < n_ && texture == 0; ++i) {
+int Cache::find(const pica::TexUnit& t) const {
+  for (uint32_t i = 0; i < n_; ++i) {
     const Entry& e = entries_[i];
     if (e.addr == t.addr && e.format == t.format && e.width == t.width && e.height == t.height &&
         e.levels == t.levels)
-      texture = e.texture;
+      return int(i);
   }
+  return -1;
+}
+
+bool Cache::copy_due(const pica::TexUnit& t) const {
+  if (targets_ == nullptr) return false;
+  targets::Targets::HeldCopy c[targets::Targets::kCopies];
+  const int n = targets_->copies_in(t, c, targets::Targets::kCopies);
+  const int i = find(t);
+  return n > 0 && (i < 0 || c[n - 1].made > entries_[i].copied);
+}
+
+uint32_t Cache::bind(uint32_t n, const pica::TexUnit& t, const uint8_t* src, calls::Log& gl) {
+  GLuint texture = 0;
+  int at = find(t);
+  if (at >= 0) texture = entries_[at].texture;
   if (texture == 0) {
     bool bad;
     profile::Scope scope(profile::kTexUpload);  // a miss's decode and upload
@@ -150,7 +164,23 @@ uint32_t Cache::bind(uint32_t n, const pica::TexUnit& t, const uint8_t* src, cal
       entries_ = static_cast<Entry*>(realloc(entries_, cap_ * sizeof *entries_));
       if (entries_ == nullptr) abort();
     }
-    entries_[n_++] = {t.addr, t.bytes, t.format, t.width, t.height, t.levels, texture};
+    at = int(n_);
+    entries_[n_++] = {t.addr, t.bytes, t.format, t.width, t.height, t.levels, texture, 0};
+  }
+  // The copies held in GL in its image, oldest first, each made since the last one it took. What
+  // memory holds under them is older than they are; what it holds around them is what was loaded.
+  if (targets_ != nullptr) {
+    targets::Targets::HeldCopy c[targets::Targets::kCopies];
+    const int k = targets_->copies_in(t, c, targets::Targets::kCopies);
+    Entry& e = entries_[at];
+    for (int i = 0; i < k; ++i) {
+      if (c[i].made <= e.copied) continue;
+      glcompat::copy_image_sub_data(c[i].texture, GL_TEXTURE_2D, 0, 0, 0, 0, e.texture,
+                                    GL_TEXTURE_2D, 0, GLint(c[i].x), GLint(c[i].y), 0,
+                                    GLsizei(c[i].width), GLsizei(c[i].height), 1);
+      e.copied = c[i].made;
+      ++copies_;
+    }
   }
   if (samplers_[0] == 0) glGenSamplers(3, samplers_);
   const GLuint s = samplers_[n];

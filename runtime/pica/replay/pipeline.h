@@ -66,6 +66,7 @@ class Pipeline final : public pica::Renderer {
       : targets_(targets), vram_(vram), fcram_(fcram) {
     targets_.watch(&textures_);
     targets_.before_gl(&Pipeline::before_gl, this);
+    textures_.copies_from(&targets_);
     gl_.set_hole(&Pipeline::hole, this);
   }
   Pipeline(const Pipeline&) = delete;

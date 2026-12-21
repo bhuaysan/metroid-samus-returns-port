@@ -594,9 +594,16 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     if (unknown_alpha(t[n].addr, t[n].bytes))
       return refuse(pica::texunit_reg(n, 4), kReads, stop);
     *stop = 0x111;
-    if (!targets_.sync(t[n].addr, t[n].bytes, false)) return false;
+    // A TextureCopy held in GL that this texture takes (textures.h) stays there.
+    if (!targets_.sync(t[n].addr, t[n].bytes, false, nullptr, &t[n])) return false;
     bias[n] = t[n].bias;
   }
+  // A held copy goes into a texture at once: what the listed draws sampled goes to GL first.
+  for (uint32_t n = 0; n < 3; ++n)
+    if ((units >> n & 1) && textures_.copy_due(t[n])) {
+      run_calls();
+      break;
+    }
   for (uint32_t n = 0; n < 3; ++n) {
     if (!(units >> n & 1)) continue;
     *stop = textures_.bind(n, t[n], texels[n], gl_);
