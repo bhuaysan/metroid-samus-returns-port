@@ -117,7 +117,9 @@ const char* const kPackFragment[2] = {
 // The DisplayTransfer in GL: one fragment per output pixel, pica::display_transfer()'s arithmetic
 // (transfer.cpp) on the colour buffer itself, flushed and not drawn into since. Output pixel x of
 // row y (the second axis; out_h may be below in_h) reads input pixel x, or 2x and
-// 2x + 1 with the 2x1 downscale, of memory row y, which is GL row in_h - 1 - y (copy() above).
+// 2x + 1 with the 2x1 downscale, of memory row y, which is GL row gh - 1 - y of the held buffer
+// (copy() above): the input's rows lie at the top of the held texture in memory order, also when
+// the held buffer is taller than the input.
 // Each channel is the byte b the RGBA8 texel holds (texelFetch gives b / 255, round() of it
 // times 255 gives b back), the mean of the two rounded down as transfer.cpp takes it, written as
 // q / 255 into a UNORM8 channel, which stores q (the pack pass's premise above). GL's R, G, B are
@@ -1224,13 +1226,16 @@ bool Targets::transfer(const pica::Transfer& t, uint32_t src, uint32_t in_bytes,
   const bool half = (t.flags >> 24 & 3) == 1;
   const uint32_t out_w = half ? t.out_w / 2 : t.out_w;
   uint8_t* to = memory(dst, out_bytes);
-  // The source: exactly the colour buffer of a held pair, flushed, not yet in VRAM and not drawn
-  // into since (so the buffer holds what VRAM should; once written back, VRAM is read as before;
-  // drawn into since, the caller's sync() stops).
+  // The source: the colour buffer held at the source address, width and scale, flushed, not yet
+  // in VRAM and not drawn into since, whose held rows contain all of the transfer's input rows
+  // (memory row r is GL row gh - 1 - r: the input's rows lie at the top of the held texture in
+  // memory order). Once written back, VRAM is read as before; drawn into since, the caller's
+  // sync() stops. A set-aside copy, a held surface that lacks some input rows or any other shape
+  // runs on the CPU.
   int i = 0;
-  while (i < kSurfaces && !(surf_[i].held && !surf_[i].depth && surf_[i].unwritten &&
-                            !surf_[i].changed && surf_[i].addr == src && surf_[i].width == t.in_w &&
-                            surf_[i].height == t.in_h))
+  while (i < kSurfaces && !(surf_[i].held && !surf_[i].aside && !surf_[i].depth &&
+                            surf_[i].unwritten && !surf_[i].changed && surf_[i].addr == src &&
+                            surf_[i].width == t.in_w && surf_[i].height >= t.in_h))
     ++i;
   if (t.flags == 0x4400) {
     if (i < kSurfaces) {
