@@ -405,6 +405,21 @@ if [ "$flrc" -eq 0 ] &&
 else
   echo "FAIL: pica-replay frames load counts (exit $flrc):"; sed 's/^/      /' "$FIX/rec-triangle.loads"; fail=1
 fi
+# The overlap drops by kind: make-capture.py's recording draws into ten pairs in five regions,
+# each new pair sharing bytes with the one held before it, for one kind of overlap. The profile
+# line names all five kinds once and lists the four most frequent pairs (the partial pair is
+# fifth).
+rm -rf "$FIX/rec-overlaps"
+genfix "$FIX/rec-overlaps" python3 tests/pica/make-capture.py "$FIX/rec-overlaps" overlaps >"$FIX/rec-overlaps.want"
+set +e
+"$PR" frames "$FIX/rec-overlaps" 0 3 >"$FIX/rec-overlaps.got" 2>&1; olrc=$?
+set -e
+if [ "$olrc" -eq 0 ] &&
+   grep -qx 'pica-replay: frames 0-3: overlaps: resized 1, colour-same 1, depth-same 1, crossed 1, partial 1; frequent: (held 0x18010000 0x18011000 16x16 -> new 0x18010000 0x18011000 16x8) 1, (held 0x18020000 0x18022000 16x16 -> new 0x18020000 0x18023000 16x16) 1, (held 0x18030000 0x18032000 16x16 -> new 0x18033000 0x18032000 16x16) 1, (held 0x18040000 0x18041000 16x16 -> new 0x18042000 0x18040200 16x8) 1' "$FIX/rec-overlaps.got"; then
+  echo "ok:   pica-replay frames prints the overlap drops by kind and the most frequent pairs"
+else
+  echo "FAIL: pica-replay frames overlap kinds (exit $olrc):"; sed 's/^/      /' "$FIX/rec-overlaps.got"; fail=1
+fi
 # Front-face culling (FACECULLING_CONFIG 1, "Front Face (Counter Clockwise)", GPU_Internal
 # Registers - 3dbrew.html): the triangles above with the second one's winding reversed; the
 # counter-clockwise first is culled and the clockwise second drawn, so the bottom screen differs
