@@ -33,14 +33,24 @@ struct Redirect {
   uint32_t event, source;
 };
 
+// A mirror left stale past a frame's end: `to` holds `from`'s content, neither memory nor GL has
+// it there yet. Carried into the next frame's plan; restored before anything outside a plan could
+// see `to` or change `from`.
+struct Owed {
+  uint32_t from, to, width, height;
+  bool depth;
+};
+
 struct Plan {
   std::vector<uint8_t> skip;        // by event: a draw that is not made
   std::vector<Restore> restores;    // by event, ascending
   std::vector<Redirect> redirects;  // by event, ascending
+  std::vector<Owed> owed;           // left stale at the frame's end
   uint32_t draws = 0, skipped = 0;
-  bool empty() const { return skipped == 0; }
+  // Nothing of the frame differs from drawing everything.
+  bool empty() const { return skipped == 0 && restores.empty() && redirects.empty(); }
   void clear() {
-    skip.clear(), restores.clear(), redirects.clear();
+    skip.clear(), restores.clear(), redirects.clear(), owed.clear();
     draws = skipped = 0;
   }
 };
@@ -49,10 +59,11 @@ class Planner final : public pica::Renderer {
  public:
   // The frame record at `frame` (`size` bytes, checked by the caller), replayed by a processor in
   // the state of `gpu` over memory as `memory` has it now. `dirty`: GL holds draws of the frames
-  // before that no FLUSH has followed. `plan` is left empty (every draw drawn) when nothing is
+  // before that no FLUSH has followed. `owed`: the mirrors the plans before left stale; when this
+  // one gives up (refusal()), the caller restores them first. `plan` is left empty (every draw drawn) when nothing is
   // proven equal or the frame holds what is not handled.
   void plan(const uint8_t* frame, uint32_t size, const pica::Gpu& gpu,
-            const content::Memory& memory, bool dirty, Plan* plan);
+            const content::Memory& memory, bool dirty, const std::vector<Owed>& owed, Plan* plan);
   // Why the last plan() gave up on the whole frame, or nullptr.
   const char* refusal() const { return refusal_; }
 
@@ -75,6 +86,7 @@ class Planner final : public pica::Renderer {
     uint32_t addr, width, height;
     bool depth;
     int primary;  // -1: a primary itself
+    bool owed;    // stale at the frame's start
     uint64_t bytes() const { return uint64_t(width) * height * 4; }
     std::vector<std::pair<uint32_t, uint64_t>> history;  // (event, number after it)
     std::vector<Item> items;                             // a mirror's, by event

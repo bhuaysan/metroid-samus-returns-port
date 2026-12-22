@@ -301,11 +301,12 @@ int frames(char** argv, int argc) {
       return (unsigned long long)(k > to ? now.*f - was.*f : 0);
     };
     printf("pica-replay: frames %u-%u: once walked %llu planned %llu refused %llu draws %llu "
-           "left out %llu restores %llu swaps %llu in memory %llu redirects %llu numbering ms "
-           "%.1f\n",
+           "left out %llu restores %llu swaps %llu in memory %llu redirects %llu left owed %llu "
+           "numbering ms %.1f\n",
            from, to, n(&once::Counts::frames), n(&once::Counts::planned), n(&once::Counts::refused),
            n(&once::Counts::draws), n(&once::Counts::skipped), n(&once::Counts::restores),
            n(&once::Counts::swaps), n(&once::Counts::by_memory), n(&once::Counts::redirects),
+           n(&once::Counts::owed),
            double(n(&once::Counts::ns)) / 1e6);
     if (k <= to) printf("pica-replay: FAIL the recording has %u frames\n", k), code = 2;
     else printf("pica: END after %u frames\n", k);

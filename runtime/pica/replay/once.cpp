@@ -107,6 +107,7 @@ int Planner::buffer(uint32_t addr, uint32_t width, uint32_t height, bool depth) 
   }
   Buffer n;
   n.addr = addr, n.width = width, n.height = height, n.depth = depth, n.primary = -1;
+  n.owed = false;
   for (size_t i = 0; i < buffers_.size() && n.primary < 0; ++i) {
     const Buffer& b = buffers_[i];
     if (b.primary < 0 && b.width == width && b.height == height && b.depth == depth &&
@@ -438,7 +439,7 @@ void Planner::decide(Plan* plan) {
   for (const Buffer& b : buffers_) {
     if (b.primary < 0) continue;
     const Buffer& a = buffers_[size_t(b.primary)];
-    bool stale = false;
+    bool stale = b.owed;
     uint32_t lo = 0;
     for (size_t k = 0; k <= b.items.size(); ++k) {
       const Item& it = k < b.items.size() ? b.items[k] : end;
@@ -448,6 +449,12 @@ void Planner::decide(Plan* plan) {
       }
       if (!stale) continue;
       const uint64_t n = before(b, it.event);
+      // Still the primary's content at the frame's end: it stays owed, and the next frame's fill
+      // usually makes it nothing.
+      if (k == b.items.size() && before(a, it.event) == n) {
+        plan->owed.push_back({a.addr, b.addr, b.width, b.height, b.depth});
+        continue;
+      }
       if (it.redirectable && before(a, it.event) == n) {
         // The mirror stays stale: nothing of it changes, so a later restore may still take any
         // moment since its last draw, before this record included.
@@ -477,14 +484,15 @@ void Planner::decide(Plan* plan) {
 }
 
 void Planner::plan(const uint8_t* frame, uint32_t size, const pica::Gpu& gpu,
-                   const content::Memory& memory_view, bool dirty, Plan* plan) {
+                   const content::Memory& memory_view, bool dirty, const std::vector<Owed>& owed,
+                   Plan* plan) {
   plan->clear();
   refusal_ = nullptr;
   if (dirty) return refuse("draws not flushed from the frames before");
   // Without a command list there is no draw to leave out, and nothing to walk.
   bool lists = false;
   for (uint32_t p = 16; p < size && !lists; p += u32(frame + p + 4)) lists = u32(frame + p) == kList;
-  if (!lists) return;
+  if (!lists && owed.empty()) return;
   gpu_ = gpu;
   gpu_.set_renderer(this);
   store_.reset(memory_view);
@@ -495,6 +503,16 @@ void Planner::plan(const uint8_t* frame, uint32_t size, const pica::Gpu& gpu,
   bytes_.clear();
   pair_ = {};
   dirty_ = false;
+  for (const Owed& o : owed) {
+    const uint32_t bytes = o.width * o.height * 4;
+    const uint64_t n = store_.number(o.from, bytes);
+    store_.write(o.from, bytes, n);
+    store_.write(o.to, bytes, n);
+    const int a = buffer(o.from, o.width, o.height, o.depth);
+    Buffer& b = buffers_[size_t(buffer(o.to, o.width, o.height, o.depth))];
+    b.primary = a;
+    b.owed = true;
+  }
   for (uint32_t p = 16; p < size && refusal_ == nullptr; p += u32(frame + p + 4)) {
     const uint8_t* r = frame + p;
     const uint32_t type = u32(r);

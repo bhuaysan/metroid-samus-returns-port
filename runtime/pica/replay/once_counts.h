@@ -15,6 +15,7 @@ struct Counts {
   uint64_t swaps = 0;     //   GL buffers handed over without a copy,
   uint64_t by_memory = 0; //   and copies in memory (GL held no source)
   uint64_t redirects = 0; // copies and transfers taken from the first buffer
+  uint64_t owed = 0;      // second buffers left stale at a frame's end
   uint64_t ns = 0;        // numbering and planning
 };
 

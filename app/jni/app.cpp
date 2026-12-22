@@ -3848,13 +3848,13 @@ void* run(void*) {
       // What draw-once did (runtime/pica/replay/once.h, lever bit 7 turns it off).
       const once::Counts& c = session_once_counts(r.session);
       LOG("ONCE: frames walked %llu, with draws left out %llu, given up %llu; draws %llu, left "
-          "out %llu; restores %llu, handed over %llu, in memory %llu; redirects %llu; numbering "
+          "out %llu; restores %llu, handed over %llu, in memory %llu; redirects %llu, left owed %llu; numbering "
           "%.1f ms",
           (unsigned long long)c.frames, (unsigned long long)c.planned,
           (unsigned long long)c.refused, (unsigned long long)c.draws,
           (unsigned long long)c.skipped, (unsigned long long)c.restores,
           (unsigned long long)c.swaps, (unsigned long long)c.by_memory,
-          (unsigned long long)c.redirects, double(c.ns) / 1e6);
+          (unsigned long long)c.redirects, (unsigned long long)c.owed, double(c.ns) / 1e6);
       session_close(r.session); // its GL objects: the context is current
     }
     const bool taken = r.load_next[0] != '\0' && r.ok && r.code == 7 && !g_quit;

@@ -80,10 +80,11 @@ once::Counts same(const Frames& frames, const char* name) {
   }
   targets::native_screens = targets::twice_screens = false;
   printf("%s: %llu of %llu draws left out, %llu restores, %llu swaps, %llu in memory, %llu "
-         "redirects\n",
+         "redirects, %llu left owed\n",
          name, (unsigned long long)counts.skipped, (unsigned long long)counts.draws,
          (unsigned long long)counts.restores, (unsigned long long)counts.swaps,
-         (unsigned long long)counts.by_memory, (unsigned long long)counts.redirects);
+         (unsigned long long)counts.by_memory, (unsigned long long)counts.redirects,
+         (unsigned long long)counts.owed);
   return counts;
 }
 
@@ -230,7 +231,8 @@ int main() {
     e.height = 0;
     CHECK(same({e.record(0)}, "another height").skipped == 4);
   }
-  {  // the second buffer kept into the next frame, which draws on it without a fill
+  {  // the second buffer kept into the next frame, which draws on it without a fill: it is owed,
+     // known equal there, and only given its bytes when the session's state is saved
     Eyes e;
     e.vertices();
     e.clear();
@@ -240,10 +242,35 @@ int main() {
     n.vertices();
     n.both(0, 100, 100);
     n.copy(kColour[1], kTex[1]);
-    n.draw(0, 120, 20, kTex[1]);
     shown(n);
     const once::Counts c = same({first, n.record(1)}, "kept");
-    CHECK(c.skipped == 3);
+    CHECK(c.skipped == 4 && c.owed == 4);
+  }
+  {  // kept, then read after the first buffer was filled: restored before the fill
+    Eyes e;
+    e.vertices();
+    e.clear();
+    plain(e);
+    const std::vector<uint8_t> first = e.record(0);
+    Eyes n;
+    n.fill(kColour[0], 0x11223344);
+    n.fill(kDepth[0], 0x00FFFFFF);
+    shown(n);
+    const once::Counts c = same({first, n.record(1)}, "kept, the first filled");
+    CHECK(c.restores + c.swaps == 2);
+  }
+  {  // kept and filled in the next frame: nothing is ever copied
+    Eyes e;
+    e.vertices();
+    e.clear();
+    plain(e);
+    shown(e);
+    const std::vector<uint8_t> first = e.record(0);
+    Eyes n;
+    n.clear();
+    const std::vector<uint8_t> second = n.record(1);
+    const once::Counts c = same({first, second, picture(2)}, "kept, filled");
+    CHECK(c.restores == 0);
   }
   return pass("once");
 }

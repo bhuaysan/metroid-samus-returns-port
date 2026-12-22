@@ -752,6 +752,7 @@ int replay(const char* dir, const Shot* shot) {
   if (data != nullptr) fclose(data);
   if (index != nullptr) fclose(index);
   // The end of the replay is the last reader of VRAM: what a flush left is written now.
+  if ((ok || stop) && !s.once.settle() && ok) ok = bad("GL: draw-once: %s", s.once.failure());
   const bool written = !(ok || stop) || targets.finish();
   if (!written && targets.stop_case() != nullptr) {
     // A buffer drawn into after a FLUSH is not written; the rest is. A replay that ran to its end
@@ -854,6 +855,7 @@ const uint8_t* session_screen(Session* session, int screen, uint32_t* rows) {
   State& s = session->s;
   *rows = kRows[screen];
   if (s.screen[screen] == nullptr) return nullptr;
+  if (!s.once.settle(physical(s.screen_addr[screen]), kRowPixels * 3 * kRows[screen])) return nullptr;
   if (!sync(s, s.screen_addr[screen], kRowPixels * 3 * kRows[screen], false, nullptr,
             "screen read from memory (digest)")) {
     if (s.targets->stop_case() != nullptr)
@@ -937,6 +939,7 @@ bool session_save(Session* session, const char* path) {
   if (const char* why = session->targets.save_refusal())
     return bad("renderer state: %s is not stored", why);
   // What GL holds of memory goes there: memory is then the whole picture.
+  if (!s.once.settle()) return bad("renderer state: GL: draw-once: %s", s.once.failure());
   if (!session->targets.finish()) {
     if (session->targets.stop_case() != nullptr) return bad("renderer state: %s", session->targets.stop_case());
     return bad("renderer state: GL: %s",
