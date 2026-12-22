@@ -66,7 +66,8 @@ constexpr UniformInfo kUniformInfo[] = {
     {"pica_tag_map", kInt, 1},               {"pica_buffer", kVec4, 1},
     {"pica_lit", kVec4, 1},                  {"pica_light", kVec4, 2 * pica::kMaxLights},
     {"pica_spec", kVec4, 2 * pica::kMaxLights}, {"pica_lut_d0", kVec4, 64},
-    {"pica_lut_fr", kVec4, 64}};
+    {"pica_lut_fr", kVec4, 64},              {"pica_atten", kVec4, 2 * pica::kMaxLights},
+    {"pica_lut_da", kVec4, 64}};
 constexpr int kUniformCount = int(sizeof kUniformInfo / sizeof *kUniformInfo);
 constexpr uint32_t bytes_of(const UniformInfo& u) {
   return u.kind == kVec4 ? 16 * u.count : u.kind == kVec2 ? 8 : 4 * u.count;
@@ -692,6 +693,8 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
       set(s, kUSpec, &c.lit_spec[0][0]);
       set(s, kULutD0, c.lit_lut);
       set(s, kULutFr, c.lit_fr_lut);
+      set(s, kUAtten, &c.lit_atten[0][0]);
+      set(s, kULutDa, c.lit_da_lut);
     }
     for (uint32_t n = 0; n < 3; ++n) {
       const GLint unit = GLint(n);

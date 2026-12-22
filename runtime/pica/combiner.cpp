@@ -274,7 +274,8 @@ uint32_t combiner_config(const Gpu& g, Combiner* c) {
               return r;
             c->lit = true;
             c->lit_shape = lighting_setup(g, reads[0], reads[1], c->lit_primary, c->lit_light,
-                                          c->lit_spec, c->lit_lut, c->lit_fr_lut);
+                                          c->lit_spec, c->lit_lut, c->lit_fr_lut, c->lit_atten,
+                                          c->lit_da_lut);
             // A normal map is read like a stage's texture source: its unit is sampled.
             if (c->lit_shape & kLitBump)
               c->sources |= 1u << (kSrcTexture0 + lit_bump_unit(c->lit_shape));
@@ -407,6 +408,13 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
   // The D0 and FR tables (lighting_lut_at(), written the same way).
   if (d0) put_lut(t, "pica_lut_d0", "pica_d0", (shape & kLitAbs) != 0);
   if (fresnel) put_lut(t, "pica_lut_fr", "pica_fr", (shape & kLitFrAbs) != 0);
+  // Distance attenuation (lighting_colours()), only where a positional light adds a term, so that
+  // every other draw's text stays as it was.
+  const bool point = lights && (shape & kLitPoint) != 0;
+  if (point) {
+    put(t, "uniform vec4 pica_atten[%u];\n", 2 * kMaxLights);
+    put_lut(t, "pica_lut_da", "pica_da", true);
+  }
   put(t, "void main() {\n  vec4 prev = vec4(0.0);\n");
   uint32_t zero_stage = 6, zero_arg = 0;
   if (count == kCountFactorNonZero && zero_factor(c, &zero_stage, &zero_arg))
@@ -466,7 +474,18 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
             "      if (pica_light[2 * i + 1].w == 0.0) break;\n"
             "      vec3 l = pica_light[2 * i].xyz;\n",
             kMaxLights);
-        if (shape & kLitPositional)
+        if (point) put(t, "      float att = 1.0;\n");
+        if (point)
+          put(t,
+              "      if (pica_light[2 * i].w != 0.0) {\n"
+              "        l += pv_raw;\n"
+              "        float ll = dot(l, l);\n"
+              "        if (pica_atten[2 * i].z != 0.0)\n"
+              "          att = pica_da(clamp(pica_atten[2 * i].x + pica_atten[2 * i].y * sqrt(ll),\n"
+              "                              0.0, 1.0));\n"
+              "        l = ll > 0.0 ? l * inversesqrt(ll) : vec3(0.0);\n"
+              "      }\n");
+        else if (shape & kLitPositional)
           put(t,
               "      if (pica_light[2 * i].w != 0.0) {\n"
               "        l += pv_raw;\n"
@@ -475,8 +494,10 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
               "      }\n");
         put(t,
             "      float ln = dot(l, n);\n"
-            "      float d = max(ln, 0.0);\n"
-            "      pica_src1.rgb += pica_light[2 * i + 1].rgb * d;\n");
+            "      float d = max(ln, 0.0);\n");
+        put(t, point ? "      pica_src1.rgb += (pica_light[2 * i + 1].rgb * d + "
+                       "pica_atten[2 * i + 1].rgb) * att;\n"
+                     : "      pica_src1.rgb += pica_light[2 * i + 1].rgb * d;\n");
         const bool geo = second && (shape & kLitGeometric) != 0;
         const uint32_t sel = lit_selector(shape);
         const uint32_t fr_sel = lit_fr_selector(shape);
@@ -503,7 +524,7 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
           else
             put(t, "      vec3 s = d0 * pica_spec[2 * i].rgb + pica_spec[2 * i + 1].rgb;\n");
           if (shape & kLitClamp) put(t, "      if (d == 0.0) s = vec3(0.0);\n");
-          put(t, "      pica_src2.rgb += s;\n");
+          put(t, point ? "      pica_src2.rgb += s * att;\n" : "      pica_src2.rgb += s;\n");
         }
         if (fresnel && fr_sel != 2) {
           const char* const x = fr_sel == 0 ? "dot(n, hn)" : fr_sel == 1 ? "dot(pv, hn)" : "ln";

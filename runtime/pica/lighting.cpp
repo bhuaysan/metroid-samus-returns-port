@@ -28,6 +28,24 @@ float f16(uint32_t v) {
 }
 bool f16_finite(uint32_t v) { return (v >> 10 & 0x1F) != 0x1F; }
 
+// A float1.7.12 value in bits 0-19 (GPUREG_LIGHTi_ATTENUATION_BIAS, _SCALE: "float1.7.12,
+// Distance attenuation bias", 3dbrew): sign bit 19, exponent bits 12-18, mantissa bits 0-11.
+// gbatek: "(float24)/10h ;convert float1.7.16 to float1.7.12", so it is read as the float24
+// with four more mantissa bits, with f24()'s bias and zero. Exponent 127 is not read:
+// lighting_check() stops at it.
+float f20(uint32_t v) { return f24(v << 4); }
+bool f20_finite(uint32_t v) { return (v >> 12 & 0x7F) != 0x7F; }
+
+// Light `id`'s distance attenuation is on: CONFIG1 bit 24 + id, "0 = enabled" (3dbrew).
+bool attenuated(const Gpu& g, uint32_t id) { return (g.reg(0x1C4) >> (24 + id) & 1) == 0; }
+// Whether one of light `id`'s four colours is not 0.
+bool coloured(const Gpu& g, uint32_t id) {
+  const uint32_t b = light_reg(id);
+  return (g.reg(b) | g.reg(b + 1) | g.reg(b + 2) | g.reg(b + 3)) != 0;
+}
+// Lighting lookup table 16 + id, DAid ("10h-17h = DA0-7", GPUREG_LIGHTING_LUT_INDEX, gbatek).
+constexpr uint32_t kDaTable = 16;
+
 // Light `id`'s vector into `v`: LIGHTi_XY bits 0-15 X, 16-31 Y; LIGHTi_Z bits 0-15 Z.
 void light_vector(const Gpu& g, uint32_t id, float v[3]) {
   const uint32_t b = light_reg(id);
@@ -43,6 +61,17 @@ float colour(uint32_t reg, uint32_t k) { return float(reg >> (20 - 10 * k) & 0xF
 // SPECULAR0 or SPECULAR1 colour other than 0 (each multiplies its whole term, lighting_colours()).
 bool adds_specular(const Gpu& g, uint32_t id, bool secondary) {
   return secondary && (g.reg(light_reg(id)) != 0 || g.reg(light_reg(id) + 1) != 0);
+}
+
+// Whether light `id` adds a term that needs the light itself per fragment: diffuse or specular,
+// or the ambient colour of a positional light whose distance attenuation is on.
+bool adds_colour_term(const Gpu& g, uint32_t id, bool primary, bool secondary) {
+  const uint32_t b = light_reg(id);
+  if (primary && g.reg(b + 2) != 0) return true;
+  if (primary && g.reg(b + 3) != 0 && (g.reg(b + 9) & 1u) == 0 &&
+      (g.reg(0x1C4) >> (24 + id) & 1) == 0)
+    return true;
+  return adds_specular(g, id, secondary);
 }
 
 // Whether the secondary colour uses the D0 table: "its enable bit in CONFIG1 (0x1C4) is 0: D0 bit
@@ -82,10 +111,12 @@ bool lighting_on(const Gpu& g) { return g.reg(0x08F) == 1 && g.reg(0x1C6) == 0; 
 //         ("Not used") bits 22-23 "Bump map texture unit" and 30 "Recalculate bump vectors" are
 //         let through. ASSUMPTION: they configure nothing then; flips if a 3DS frame of a draw
 //         without a bump map changes with them.
-//   0x1C4 CONFIG1: for an enabled light, its shadow (bit id), spot light (8 + id) or distance
-//         attenuation (24 + id) enabled ("0 = enabled, 1 = disabled"), unless it adds nothing
-//         (its four colours specular0, specular1, diffuse, ambient are all 0 and no Fresnel
-//         input reads its vector while source 1 is read; below); a lookup table other than
+//   0x1C4 CONFIG1: for an enabled light, its shadow (bit id) or spot light (8 + id) enabled
+//         ("0 = enabled, 1 = disabled"), unless it adds nothing (its four colours specular0,
+//         specular1, diffuse, ambient are all 0 and no Fresnel input reads its vector while
+//         source 1 is read; below); its distance attenuation (24 + id) enabled on a directional
+//         light with a colour other than 0 (it has no position to measure a distance from; on no
+//         page), or on lights whose attenuation tables (DA0-7) differ (below); a lookup table other than
 //         D0 enabled (17 D1, 19 FR, 20 RB, 21 RG, 22 RR; D0, bit 16, below): D1 and the
 //         reflection tables RB, RG, RR only where source 2 is read and an enabled light's
 //         specular1 colour is not 0 (below); FR (bit 19 "Fresnel FR LUT disabled") stops when
@@ -102,19 +133,30 @@ bool lighting_on(const Gpu& g) { return g.reg(0x08F) == 1 && g.reg(0x1C6) == 0; 
 //         source 2 read also LIGHTi_SPECULAR0 and _SPECULAR1: a bit outside kColourBits.
 //   LIGHTi_CONFIG (of an enabled light): bit 1 "Two side diffuse", any bit above 3 (unlisted).
 //   Of an enabled light that adds a term to a colour the combiner reads (a diffuse colour not 0
-//   with source 1 read, a specular colour not 0 with source 2 read, or a light vector a Fresnel
-//   input reads with source 1 read; lighting_setup()): LIGHTi_CONFIG bit 0 "0 = positional
-//   light" stops for a light that adds a diffuse or specular term (its light vector depends on
-//   the fragment's position: not implemented for those terms); a positional light whose vector
-//   only a Fresnel input reads with source 1 read is implemented per fragment from the view
-//   vector (lighting_colours(), with the ASSUMPTION there). LIGHTi_XY or _Z with a component of
-//   exponent 31 (an infinity or NaN), all three components zero (no direction), or LIGHTi_Z bits
-//   16-31 (unlisted: 3dbrew lists 0-15); register 0x1D4 other than 1 (below).
+//   with source 1 read, the ambient colour of an attenuated light likewise, a specular colour
+//   not 0 with source 2 read, or a light vector a Fresnel input reads with source 1 read;
+//   lighting_setup()): LIGHTi_XY or _Z with a component of exponent 31 (an infinity or NaN), or
+//   LIGHTi_Z bits 16-31 (unlisted: 3dbrew lists 0-15); register 0x1D4 other than 1 (below). A
+//   positional light (LIGHTi_CONFIG bit 0 = 0) is computed per fragment from the view vector
+//   (lighting_colours(), with the ASSUMPTION there). Of an attenuated light that adds a colour
+//   term: LIGHTi_ATTENUATION_BIAS or _SCALE with a bit above 19 (unlisted) or of exponent 127.
 // The light type of a light that adds nothing (its four colours are all 0 and no Fresnel input
 // reads its vector with source 1 read) is let through: it decides only where the light vector
 // points, which no part of that light's colour then reads. For the same reason its shadow, spot
 // light and distance attenuation are let through (no term of that light is then scaled, and none
-// is evaluated). ASSUMPTION: shadow, spot light and distance attenuation only scale the light's
+// is evaluated). Distance attenuation is let through for every light whose four colours are 0,
+// one a Fresnel input reads included: the FR value is not a term of the light. ASSUMPTION:
+// distance attenuation scales a light's diffuse, ambient and specular terms and not the Fresnel
+// alpha; flips if a 3DS frame shows the alpha of an attenuated light changing with its distance.
+//
+// Distance attenuation: "The attenuation factor is DA(clip(bias + scale*distance, 0.0, 1.0))"
+// (GPUREG_LIGHTi_ATTENUATION_BIAS, _SCALE, 3dbrew), DA the light's table, its input "[0.0, 1.0]
+// ... unsigned 8bit number [0, 255]" (gbatek GPUREG_LIGHTING_LUT_DATA), with no abs or scale
+// selector. The page gives no distance: ASSUMPTION: it is |P - X|, the length of the light
+// vector before it is normalized (lighting_colours()); flips if a 3DS frame shows another
+// falloff. ASSUMPTION: every light environment configuration has the DA tables (the pages'
+// configuration table does not list them); flips if a 3DS frame shows an attenuated light
+// unscaled in one. The program holds one table: lights whose tables differ stop. ASSUMPTION: shadow, spot light and distance attenuation only scale the light's
 // own terms; flips if a 3DS frame shows a light with four colours 0 whose vector no Fresnel
 // input reads with source 1 read changing a pixel.
 //
@@ -181,14 +223,13 @@ uint32_t lighting_check(const Gpu& g, bool primary, bool secondary, const char**
                              fr_available(env) && (fr_sel == 0 || fr_sel == 1 || fr_sel == 3);
   // Bit id: enabled light id adds a term (any of its four colours nonzero) or its vector is read
   // by a Fresnel input of the read primary colour (fresnel_light); a light with neither lets its
-  // shadow, spot light and distance attenuation through, scaling only 0.
+  // shadow and spot light through, scaling only 0.
   uint32_t affected = 0;
   bool any_specular1 = false;  // an enabled light's specular1 colour is not 0
   for (uint32_t id = 0; id < 8; ++id) {
     if ((ids >> id & 1) == 0) continue;
     const uint32_t b = light_reg(id);
-    if ((g.reg(b) | g.reg(b + 1) | g.reg(b + 2) | g.reg(b + 3)) != 0 || fresnel_light)
-      affected |= 1u << id;
+    if (coloured(g, id) || fresnel_light) affected |= 1u << id;
     if (g.reg(b + 1) != 0) any_specular1 = true;
   }
   if ((c1 & affected) != affected) {
@@ -199,10 +240,12 @@ uint32_t lighting_check(const Gpu& g, bool primary, bool secondary, const char**
     *why = "enables a spot light: not implemented";
     return 0x1C4;
   }
-  if ((c1 >> 24 & affected) != affected) {
-    *why = "enables distance attenuation: not implemented";
-    return 0x1C4;
-  }
+  for (uint32_t id = 0; id < 8; ++id)
+    if ((ids >> id & 1) != 0 && attenuated(g, id) && coloured(g, id) &&
+        (g.reg(light_reg(id) + 9) & 1u) != 0) {
+      *why = "enables distance attenuation: not implemented";  // of a directional light
+      return 0x1C4;
+    }
   if (fresnel == 1) {
     if ((c1 & 0x00080000u) != 0) {
       *why = "selects fresnel with the FR table disabled: not implemented";
@@ -236,6 +279,7 @@ uint32_t lighting_check(const Gpu& g, bool primary, bool secondary, const char**
     if (scale == 4 || scale == 5) return 0x1D2;
   }
   if ((g.reg(0x1C0) & ~kColourBits) != 0) return 0x1C0;
+  const uint32_t* da = nullptr;  // the attenuated lights' table
   for (uint32_t id = 0; id < 8; ++id) {
     if ((ids >> id & 1) == 0) continue;
     const uint32_t b = light_reg(id);
@@ -250,13 +294,23 @@ uint32_t lighting_check(const Gpu& g, bool primary, bool secondary, const char**
       return b + 9;
     }
     if ((cfg & ~0xFu) != 0) return b + 9;
-    const bool adds_diffuse = primary && diffuse != 0;
-    const bool adds_specular_term = adds_specular(g, id, secondary);
-    if (!adds_diffuse && !adds_specular_term && !fresnel_light) continue;
-    if ((cfg & 1u) == 0 && (adds_diffuse || adds_specular_term)) {
-      *why = adds_diffuse ? "is a positional light with a diffuse colour: not implemented"
-                          : "is a positional light with a specular colour: not implemented";
-      return b + 9;
+    const bool adds_colour = adds_colour_term(g, id, primary, secondary);
+    if (!adds_colour && !fresnel_light) continue;
+    if (adds_colour && attenuated(g, id)) {  // positional (above)
+      for (uint32_t r = b + 10; r <= b + 11; ++r) {
+        if ((g.reg(r) & ~0xFFFFFu) != 0) return r;
+        if (!f20_finite(g.reg(r))) {
+          *why = "is infinite or NaN";
+          return r;
+        }
+      }
+      const uint32_t* t = g.lighting_table(kDaTable + id);
+      if (da != nullptr && memcmp(da, t, sizeof(uint32_t) * kLightEntries) != 0) {
+        *why = "enables distance attenuation with tables that differ between lights: not "
+               "implemented";
+        return 0x1C4;
+      }
+      da = t;
     }
     const uint32_t xy = g.reg(b + 4), z = g.reg(b + 5);
     if ((z & ~0xFFFFu) != 0) return b + 5;
@@ -312,18 +366,21 @@ float lit_fr_scale(uint32_t shape) {
 // ("3 FR", GPUREG_LIGHTING_LUT_INDEX, gbatek). The FR table's output is the primary alpha with
 // selector 1 and FR on when the environment configuration has FR (fr_available()); where it has
 // none, the table "will always read a constant 1.0" (gbatek GPUREG_LIGHTING_CONFIG0), so alpha
-// stays 1.0 unscaled. When source 1 is read, a positional light whose vector only a Fresnel input
-// reads is stored as its f16 position (light[2k] x, y, z; w = 1.0, else w = 0.0 for a normalized
-// direction).
+// stays 1.0 unscaled. A positional light whose vector only a Fresnel input
+// reads, and any positional light that adds a term, is stored as its f16 position (light[2k] x,
+// y, z; w = 1.0, else w = 0.0 for a normalized direction).
 uint32_t lighting_setup(const Gpu& g, bool primary, bool secondary, float ambient[4],
                         float light[2 * kMaxLights][4], float spec[2 * kMaxLights][4],
-                        float lut[256], float fr_lut[256]) {
+                        float lut[256], float fr_lut[256], float atten[2 * kMaxLights][4],
+                        float da_lut[256]) {
   uint32_t sum[3];
   const uint32_t global = g.reg(0x1C0);
   for (uint32_t k = 0; k < 3; ++k) sum[k] = global >> (20 - 10 * k) & 0xFF;  // R, G, B
   const uint32_t count = (g.reg(0x1C2) & 7) + 1, perm = g.reg(0x1D9);
   memset(light, 0, sizeof(float) * 8 * kMaxLights);
   memset(spec, 0, sizeof(float) * 8 * kMaxLights);
+  memset(atten, 0, sizeof(float) * 8 * kMaxLights);
+  memset(da_lut, 0, 256 * sizeof(float));
   uint32_t used = 0, shape = (primary ? kLitPrimary : 0u) | (secondary ? kLitSecondary : 0u);
   const uint32_t c0 = g.reg(0x1C3), c1 = g.reg(0x1C4);
   const uint32_t env = c0 >> 4 & 0xF;
@@ -339,17 +396,29 @@ uint32_t lighting_setup(const Gpu& g, bool primary, bool secondary, float ambien
   for (uint32_t n = 0; n < count; ++n) {
     const uint32_t id = perm >> (4 * n) & 7, b = light_reg(id);
     const uint32_t amb = g.reg(b + 3), diffuse = g.reg(b + 2), cfg = g.reg(b + 9);
-    for (uint32_t k = 0; k < 3; ++k) sum[k] += amb >> (20 - 10 * k) & 0xFF;
-    if (!(primary && diffuse != 0) && !adds_specular(g, id, secondary) && !fr_needs_light)
-      continue;
+    const bool adds_colour = adds_colour_term(g, id, primary, secondary);
+    const bool positional = (cfg & 1u) == 0;
+    const bool att = adds_colour && positional && attenuated(g, id);
+    // An attenuated light's ambient colour is scaled per fragment.
+    if (!(att && primary))
+      for (uint32_t k = 0; k < 3; ++k) sum[k] += amb >> (20 - 10 * k) & 0xFF;
+    if (!adds_colour && !fr_needs_light) continue;
     float v[3];
     light_vector(g, id, v);
     float* l = light[2 * used];
     float* d = light[2 * used + 1];
-    if (fr_needs_light && (cfg & 1u) == 0) {
+    if (positional) {
       for (uint32_t k = 0; k < 3; ++k) l[k] = v[k];
       l[3] = 1.0f;
-      shape |= kLitPositional;
+      shape |= kLitPositional | (adds_colour ? uint32_t(kLitPoint) : 0u);
+      if (att) {
+        float* a = atten[2 * used];
+        a[0] = f20(g.reg(b + 10)), a[1] = f20(g.reg(b + 11)), a[2] = 1.0f;
+        if (primary)
+          for (uint32_t k = 0; k < 3; ++k) atten[2 * used + 1][k] = colour(amb, k);
+        const uint32_t* t = g.lighting_table(kDaTable + id);
+        for (uint32_t i = 0; i < 256; ++i) da_lut[i] = float(t[i] & 0xFFFFFF);
+      }
     } else {
       const float len = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
       for (uint32_t k = 0; k < 3; ++k) l[k] = len > 0 ? v[k] / len : 0.0f;
@@ -479,8 +548,7 @@ float lighting_lut_at(const float lut[256], bool abs, float x) {
 // LUTINPUT_SCALE bits 12-14, gbatek), clamped to 0..1; where the environment configuration has
 // no FR table it reads 1.0 (lighting_setup()). With one light (lighting_check()), the FR input
 // uses that light's L for N . H and L . N (and H for N . H / V . H), and the normal N as D0.
-// When source 1 is read, a positional light whose vector only Fresnel reads (lighting_check()):
-// 3dbrew GPU/Fragment Lighting gives V pointing from X into the camera and L from X to the light
+// A positional light (lighting_check()): 3dbrew GPU/Fragment Lighting gives V pointing from X into the camera and L from X to the light
 // source, and 3dbrew GPU/Internal Registers gives LIGHTi_XY/_Z as the light position P for a
 // positional light.
 // ASSUMPTION: the view output is the unnormalized eye-space vector from X to the camera at the
@@ -497,7 +565,8 @@ void lighting_colours(uint32_t shape, const float ambient[4],
                       const float light[2 * kMaxLights][4], const float spec[2 * kMaxLights][4],
                       const float lut[256], const float fr_lut[256], const float quat[4],
                       const float view[3], const float bump[3], float primary[4],
-                      float secondary[4]) {
+                      float secondary[4], const float atten[2 * kMaxLights][4],
+                      const float da_lut[256]) {
   float n[3];
   if ((shape & kLitBump) != 0) {
     float p[3] = {2 * bump[0] - 1, 2 * bump[1] - 1, 2 * bump[2] - 1};
@@ -533,16 +602,24 @@ void lighting_colours(uint32_t shape, const float ambient[4],
   for (uint32_t i = 0; i < kMaxLights && light[2 * i + 1][3] != 0; ++i) {
     const float* lp = light[2 * i];
     float l[3];
+    float att = 1;
     if (lp[3] != 0) {  // positional: L = P + view = P - X (ASSUMPTION above)
       const float p[3] = {lp[0] + view[0], lp[1] + view[1], lp[2] + view[2]};
       const float pl = sqrtf(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
+      if ((shape & kLitPoint) != 0 && atten[2 * i][2] != 0) {  // DA(clip(bias + scale x d))
+        const float x = atten[2 * i][0] + atten[2 * i][1] * pl;
+        att = lighting_lut_at(da_lut, true, x < 0 ? 0 : x > 1 ? 1 : x);
+      }
       for (uint32_t k = 0; k < 3; ++k) l[k] = pl > 0 ? p[k] / pl : 0.0f;
     } else {
       for (uint32_t k = 0; k < 3; ++k) l[k] = lp[k];
     }
     const float ln = dot(l, n);
     const float d = ln > 0 ? ln : 0;
-    for (uint32_t k = 0; k < 3; ++k) c[k] += light[2 * i + 1][k] * d;
+    for (uint32_t k = 0; k < 3; ++k) {
+      const float amb = (shape & kLitPoint) != 0 ? atten[2 * i + 1][k] : 0;
+      c[k] += (light[2 * i + 1][k] * d + amb) * att;
+    }
     float h[3] = {}, hh = 0;
     if (second || fr_h) {
       for (uint32_t k = 0; k < 3; ++k) h[k] = v[k] + l[k];
@@ -567,7 +644,7 @@ void lighting_colours(uint32_t shape, const float ambient[4],
       const float g0 = spec[2 * i][3] != 0 ? g : 1, g1 = spec[2 * i + 1][3] != 0 ? g : 1;
       const float ch = (shape & kLitClamp) != 0 && d == 0 ? 0.0f : 1.0f;
       for (uint32_t k = 0; k < 3; ++k)
-        s[k] += (d0_value * spec[2 * i][k] * g0 + spec[2 * i + 1][k] * g1) * ch;
+        s[k] += (d0_value * spec[2 * i][k] * g0 + spec[2 * i + 1][k] * g1) * ch * att;
     }
     if (fresnel && fr_sel != 2 && !fr_done) {
       const float x = fr_sel == 0 ? dot(n, hn) : fr_sel == 1 ? dot(v, hn) : ln;
