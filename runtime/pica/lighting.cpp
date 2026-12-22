@@ -342,8 +342,9 @@ float lit_fr_scale(uint32_t shape) {
 // partial colors that correspond to each enabled light are added". A light's partial colour is
 // its ambient colour plus its diffuse term (lighting_colours()); a light whose four colours are
 // all 0 adds nothing to the RGB colours, though with source 1 read its vector can feed the FR
-// term. Of a light that adds a term, the other terms each carry a factor lighting_check() has
-// made 1 (shadow, spot light, distance attenuation off). The sum
+// term. Of a light that adds a term, shadow and spot light are factors
+// lighting_check() has made 1 (off), and distance attenuation is the one of its terms
+// lighting_colours() scales. The sum
 // saturates per channel at 1.0 once, after every light; the ambients' sum is clamped here and
 // lighting_colours() clamps again after adding the diffuse terms, none negative: the result is
 // the clamp of the whole sum. Both colours' alpha is 1.0 with the fresnel selector 0. Each
