@@ -114,13 +114,14 @@ extern uint64_t gl_fills;
 // (targets.cpp, Targets::set_aside)
 extern uint64_t gl_asides;
 // Buffers bound at another height in the place of a held or set-aside one whose shared rows were
-// copied in GL (targets.cpp, Targets::bind), counted only while `on`; reset() clears it.
+// taken in GL, copied or cleared to the value both have (targets.cpp, Targets::bind), counted only
+// while `on`; reset() clears it.
 extern uint64_t gl_resizes;
 // Tiles of 8x8 pixels converted from memory and uploaded to a source texture of the 2x2
 // downscale (targets.cpp, Targets::transfer_downscale2), counted only while `on`; reset() clears
 // it.
 extern uint64_t gl_source_tiles;
-// What a picture waits for or does on the CPU instead of GL, each counted by a key that names it
+// What a picture waits for, does on the CPU instead of GL or copies in GL, each counted by a key that names it
 // and why (targets.cpp, replay.cpp), while `on`; reset() clears them.
 enum Tally : int {
   kReadBacks,     // a render target, transfer output or copy read back from GL: "<which> <size>:
@@ -129,6 +130,8 @@ enum Tally : int {
                   // from GL>"
   kScreenLoads,   // a screen's texture loaded from memory (Targets::screen_texture)
   kClearedLoads,  // of the loads below, those cleared in GL because memory repeats one word
+  kGlCopies,      // a whole image or rows of one copied from one GL texture to another:
+                  // "<why> <GL size>"
   kTallies
 };
 // Counts one of `t` under the key `format` gives (printf), while `on`.

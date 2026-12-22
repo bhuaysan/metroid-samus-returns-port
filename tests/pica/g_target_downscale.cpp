@@ -11,7 +11,8 @@
 // uncovered tiles, a copy written out and made again, a write-back of the targets' own into
 // uncovered tiles, and two sources and three sizes in turn. Each output equals the CPU path's,
 // and only the tiles no copy covers and memory changed under are uploaded again
-// (profile::gl_source_tiles).
+// (profile::gl_source_tiles). The passes take each held copy from its own texture: nothing is
+// copied into a source (profile::kGlCopies), also with two copies in one input (two_copies()).
 #include <GLES3/gl32.h>
 
 #include "egl.h"
@@ -122,6 +123,7 @@ void run(bool scaled, bool gl_path, uint8_t* out, uint8_t* out2) {
     done = false;
     CHECK(t.transfer(kTransfer, kTex, transfer_in, kOut, transfer_out, &done) && done);
     CHECK(reads() == before);  // the held copy is not read back
+    CHECK(profile::tally(profile::kGlCopies) == 1);  // the TextureCopy's pass alone
     CHECK(memcmp(mem(kTex), sentinel, kTexBytes) == 0);  // nor written out
     pica::TexUnit tu = {};
     tu.addr = kOut, tu.bytes = kOutBytes, tu.format = 0, tu.width = kOutW, tu.height = kOutH,
@@ -306,6 +308,44 @@ size_t sequence(bool gl, uint8_t* out) {
   return r.at;
 }
 
+// Two held copies of a 240x64 colour buffer, each in a part of one 256x512 input, the rest from
+// memory. The bytes a reader of memory gets go to `out`.
+void two_copies(bool gl, uint8_t* out) {
+  constexpr uint32_t kRows = 64, kBytes = kW * kRows * 4;
+  fill_colour();
+  fill_tex();
+  profile::reset();
+  profile::on = true;
+  Run r(gl, out);
+  put(r.g, 0x11E, 1u << 24 | (kRows - 1) << 12 | kW);
+  put(r.g, 0x06E, 1u << 24 | (kRows - 1) << 12 | kW);
+  const pica::TextureCopy shape = {kBytes, 0x000001E0, 0x002001E0, 0xC};
+  uint32_t in_bytes = 0, out_bytes = 0;
+  CHECK(pica::texture_copy_sizes(shape, &in_bytes, &out_bytes));
+  // Memory rows 0-63, x 0-239; and rows 256-319, x 16-255.
+  const uint32_t at[2] = {kTex, kTex + 32 * 8192 + 2 * 256};
+  for (int i = 0; i < 2; ++i) {
+    CHECK(r.t.bind(r.g) == pica::kNumRegs);
+    glClearColor(float(i + 1) / 4.0f, 0.5f, 0.25f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    put(r.g, 0x111, 1);
+    if (!gl) {
+      CHECK(r.t.sync(kColour, in_bytes, false));
+      CHECK(r.t.sync(at[i], out_bytes, true));
+      pica::texture_copy(shape, mem(kColour), mem(at[i]));
+    } else {
+      bool done = false;
+      CHECK(r.t.texture_copy(shape, kColour, in_bytes, at[i], out_bytes, &done) && done);
+    }
+  }
+  const uint64_t tiles = r.transfer(kTransfer, kTex, kOut);
+  CHECK(!gl || tiles == kTexW * kTexH / 64 - 2 * (kBytes / 256));
+  CHECK(!gl || profile::tally(profile::kGlCopies) == 2);
+  r.keep(kOut, kOutBytes);
+  CHECK(r.t.finish());
+  profile::on = false;
+}
+
 }  // namespace
 
 int main() {
@@ -351,6 +391,12 @@ int main() {
     const size_t n = sequence(false, a), m = sequence(true, b);
     CHECK(n == m);
     CHECK(memcmp(a, b, n) == 0);
+  }
+  {
+    static uint8_t a[kOutBytes], b[kOutBytes];
+    two_copies(false, a);
+    two_copies(true, b);
+    CHECK(memcmp(a, b, sizeof a) == 0);
   }
   glFinish();
   return pass("target_downscale");

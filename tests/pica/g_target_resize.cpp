@@ -154,6 +154,56 @@ int main() {
     CHECK(t.finish());
   }
 
+  // Buffers of one value since a fill: a bind at another height clears them to it, no copy. A
+  // buffer drawn into after the fill is copied again.
+  {
+    pica::Gpu g;
+    targets::Targets t(vram);
+    g.set_renderer(&t);
+    fill(16, 16);
+    setup(g, 16, 16);
+    CHECK(t.bind(g) == pica::kNumRegs);
+    put(g, 0x111, 1);
+    static uint8_t red[1024], far[1024];
+    for (uint32_t i = 0; i < sizeof red; i += 4) {
+      const uint32_t c = 0x11223344u, d = 0x00FFFFFFu;
+      memcpy(red + i, &c, 4);
+      memcpy(far + i, &d, 4);
+    }
+    CHECK(t.sync(kColour, sizeof red, true, red));
+    memcpy(vram + (kColour - pica::kVramPhysical), red, sizeof red);
+    CHECK(t.sync(kDepth, sizeof far, true, far));
+    memcpy(vram + (kDepth - pica::kVramPhysical), far, sizeof far);
+
+    const uint64_t copies = profile::tally(profile::kGlCopies), before = loads();
+    setup(g, 16, 8);
+    CHECK(t.bind(g) == pica::kNumRegs);
+    CHECK(profile::tally(profile::kGlCopies) == copies && loads() == before);
+    glReadPixels(0, 0, 16, 8, GL_RGBA, GL_UNSIGNED_BYTE, got);
+    for (uint32_t i = 0; i < 128; ++i) CHECK(got[i] == 0x44332211u);
+    glReadPixels(0, 0, 16, 8, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, got);
+    for (uint32_t i = 0; i < 128; ++i) CHECK(got[i] == 0xFFFFFF00u);
+
+    glClearColor(0x01 / 255.0f, 0x02 / 255.0f, 0x03 / 255.0f, 0x04 / 255.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    put(g, 0x111, 1);
+    // Depth is filled again, colour is not. The depth rows from VRAM repeat the fill's word:
+    // cleared, with the 16x8's value.
+    CHECK(t.sync(kDepth, 512, true, far));
+    memcpy(vram + (kDepth - pica::kVramPhysical), far, 512);
+    setup(g, 16, 16);
+    CHECK(t.bind(g) == pica::kNumRegs);
+    CHECK(profile::tally(profile::kGlCopies) == copies + 1);
+    glReadPixels(0, 0, 16, 16, GL_RGBA, GL_UNSIGNED_BYTE, got);
+    for (uint32_t y = 0; y < 16; ++y)
+      for (uint32_t x = 0; x < 16; ++x)
+        CHECK(got[y * 16 + x] == (y >= 8 ? 0x04030201u : 0x44332211u));
+    glReadPixels(0, 0, 16, 16, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, got);
+    for (uint32_t i = 0; i < 256; ++i) CHECK(got[i] == 0xFFFFFF00u);
+    put(g, 0x111, 1);
+    CHECK(t.finish());
+  }
+
   // At a scale: 240x400 then 240x320, both at 2/1 (480x800, 480x640 in GL). A draw over memory
   // rows 0-9 (GL rows 780-799 of the 480x800) reaches GL rows 620-639 of the 480x640.
   {

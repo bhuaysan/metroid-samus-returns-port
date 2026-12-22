@@ -327,6 +327,10 @@ class Targets final : public pica::Renderer {
     // profile::LoadCause that dropped the last buffer held here, -1 before its first load: the
     // cause of the next load into this surface (targets.cpp, profile.h).
     int drop = -1;
+    // Every pixel is `value` (as clear_colour() or clear_depth() took it) since a clear, with no
+    // draw or other write since: a copy of its rows is then a clear.
+    bool one_value = false;
+    uint32_t value = 0;
   };
   // A pair of held buffers (colour surf[0], depth and stencil surf[1]) joined by a framebuffer
   // object. Held while both surfaces are and hold the buffers `fb` names.
@@ -371,11 +375,13 @@ class Targets final : public pica::Renderer {
   // Copies `surf_[u]`, which owes VRAM a flush's bytes, in GL into a surface of its own that owes
   // them in its place (Surface::aside), not one of `keep[2]` nor of `keep_surf` when not nullptr;
   // `surf_[u]` then owes nothing.
-  bool set_aside(int u, const int keep[2], const bool* keep_surf = nullptr);
+  bool set_aside(int u, const int keep[2], const bool* keep_surf, const char* why);
   // Gives up the set-aside surface `u`: what it owed is superseded.
   void release(int u);
   // (Re)allocates surface `x`'s texture as a buffer of its kind at gw x gh.
   void allocate(Surface& x, bool depth, uint32_t gw, uint32_t gh);
+  // Marks what a draw with `fb`'s write masks does to the pair's buffers.
+  void drawn(Set& s, const pica::Framebuffer& fb);
   // Writes what a flush left in `u` to VRAM.
   bool write_back(Surface& u);
   // Clears the colour surface `u` in GL to the GL word `rgba` (R in its low byte). With

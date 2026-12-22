@@ -53,7 +53,7 @@ bool Targets::passed_over(const pica::Gpu& gpu) {
       gl_failure_ = stop_case_ = nullptr;
       Entry entry(*this, "passed over");
       const int keep[2] = {u, u};
-      if (!set_aside(u, keep)) return false;
+      if (!set_aside(u, keep, nullptr, "draw left out")) return false;
       x.pair = 0;
     }
   return true;
@@ -134,6 +134,8 @@ bool Targets::mirror(bool depth, uint32_t from, uint32_t to, uint32_t width, uin
   Surface& d = surf_[b];
   if (swap) {
     std::swap(s.texture, d.texture);
+    std::swap(s.one_value, d.one_value);
+    std::swap(s.value, d.value);
     // The framebuffer objects attach them again at their next bind.
     for (Set& p : set_)
       if (p.surf[0] == a || p.surf[1] == a || p.surf[0] == b || p.surf[1] == b) {
@@ -144,6 +146,9 @@ bool Targets::mirror(bool depth, uint32_t from, uint32_t to, uint32_t width, uin
   } else {
     glcompat::copy_image_sub_data(s.texture, GL_TEXTURE_2D, 0, 0, 0, 0, d.texture, GL_TEXTURE_2D,
                                   0, 0, 0, 0, int32_t(s.gw), int32_t(s.gh), 1);
+    d.one_value = s.one_value, d.value = s.value;
+    profile::record(profile::kGlCopies, "%s draw-once mirror %ux%u", depth ? "depth" : "colour",
+                    s.gw, s.gh);
   }
   d.held = d.unwritten = true;
   d.changed = d.aside = false;
