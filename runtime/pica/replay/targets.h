@@ -141,6 +141,9 @@ class Targets final : public pica::Renderer {
   // GL. Returns false, changing nothing, when `write` meets a held buffer while
   // draws are not flushed; when a reader meets a pair whose buffer owes a flush's bytes and was
   // drawn into since, with stop_case() set; or when GL fails.
+  // Every writer of memory outside this class calls it with `write` set before it writes: that
+  // is also how the 2x2 downscale's source textures learn which tiles to upload again
+  // (forget_source()).
   bool sync(uint32_t addr, uint32_t size, bool write, const uint8_t* bytes = nullptr,
             const pica::TexUnit* texture = nullptr);
 
@@ -326,6 +329,11 @@ class Targets final : public pica::Renderer {
     uint64_t made = 0;
   };
   uint8_t* memory(uint32_t addr, uint32_t size) const;
+  // sync() without forget_source(): for this class's own passes, which sync a destination they
+  // then hold in GL; memory changes only when write_back(), write_output() or write_copy()
+  // writes there.
+  bool sync_held(uint32_t addr, uint32_t size, bool write, const uint8_t* bytes,
+                 const pica::TexUnit* texture);
   // The scale of a colour/depth pair of w x h pixels in memory.
   static Scale scale_of(uint32_t w, uint32_t h);
   uint32_t moved(const Set& s, const pica::Framebuffer& fb) const;
@@ -366,6 +374,24 @@ class Targets final : public pica::Renderer {
   // failure.
   bool transfer_downscale2(const pica::Transfer& t, uint32_t src, uint32_t in_bytes, uint32_t dst,
                            uint32_t out_bytes, bool* done);
+  // A source texture of the 2x2 downscale: the input image of `width` x `height` pixels at
+  // physical `addr` as GL pixels (RGBA8, immutable storage), GL row y the memory row
+  // height - 1 - y. `from_memory` holds one byte for each 8x8 tile of the input, in memory's
+  // order: 1 while the texture's tile holds what was uploaded from memory and memory there has
+  // not been written since; 0 for a tile never uploaded, written since, or drawn over by a copy.
+  struct Source {
+    uint32_t addr = 0, width = 0, height = 0, texture = 0;
+    uint8_t* from_memory = nullptr;
+    uint64_t used = 0;
+  };
+  // The source texture for that input, the one it had when there is one, else a free one, else
+  // the one used longest ago. Under save(); nullptr when out of memory.
+  Source* source(uint32_t addr, uint32_t width, uint32_t height);
+  // Memory in [addr, addr + size) is written: the tiles of the source textures there are stale.
+  void forget_source(uint32_t addr, uint32_t size);
+  // Converts and uploads into `s`, bound on the active unit, the tiles that are 0 in
+  // `from_memory` and marks them 1. False when out of memory.
+  bool upload_source(Source& s);
   // `c` lies in the first level of `t`'s image as copies_in() says.
   static bool fits(const Copy& c, const pica::TexUnit& t);
   // `texture` holds w x h memory pixels at `scale`; `linear` gets w x h words, each the texel
@@ -410,10 +436,13 @@ class Targets final : public pica::Renderer {
   uint32_t pack_program_[2] = {}, pack_vao_ = 0, pack_texture_[kPacks] = {}, pack_fbo_[kPacks] = {};
   uint32_t down_program_ = 0;  // the reduction of a scaled colour buffer to 1x (read_colour)
   uint32_t pack_width_[kPacks] = {}, pack_height_[kPacks] = {}, pack_next_ = 0;
-  // The transfer's programs, the source texture of its 2x2 downscale from copies, and the
-  // screens' own textures (screen_texture()).
+  // The transfer's programs, the source textures of its 2x2 downscale from copies (one for each
+  // input address and size), and the screens' own textures (screen_texture()).
   uint32_t transfer_program_ = 0, transfer_copy_program_ = 0, transfer_down2_program_ = 0;
-  uint32_t transfer_source_ = 0, screen_[2] = {};
+  uint32_t screen_[2] = {};
+  static constexpr int kSources = 4;
+  Source source_[kSources];
+  uint64_t sources_ = 0;  // uses of source_
   uint8_t* vram_;
   uint8_t* fcram_;
   Set set_[kSets];

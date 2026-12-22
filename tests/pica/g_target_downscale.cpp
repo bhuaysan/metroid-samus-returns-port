@@ -7,6 +7,11 @@
 // path's (write the colour buffer out, copy, downscale), at 1x and at 2/1 (native_screens,
 // twice_screens), the held copy is not written out, and the outputs are visible to copies_in().
 // A copy whose tile-row stride does not match the transfer's input width runs on the CPU.
+// Then a sequence of downscales over the same source (sequence()): unchanged memory, a write to
+// uncovered tiles, a copy written out and made again, a write-back of the targets' own into
+// uncovered tiles, and two sources and three sizes in turn. Each output equals the CPU path's,
+// and only the tiles no copy covers and memory changed under are uploaded again
+// (profile::gl_source_tiles).
 #include <GLES3/gl32.h>
 
 #include "egl.h"
@@ -158,6 +163,149 @@ void run(bool scaled, bool gl_path, uint8_t* out, uint8_t* out2) {
   targets::native_screens = targets::twice_screens = false;
 }
 
+// The sequence's own addresses and shapes: a second source and its chain's third level.
+constexpr uint32_t kTexB = 0x18380000, kOut3 = 0x185B0000;
+constexpr uint32_t kOut3W = 32, kOut3H = 64, kOut3Bytes = kOut3W * kOut3H * 4;
+const pica::Transfer kTransfer3 = {kOut2W, kOut2H, kOut2W, kOut2H, 0x02000020};
+// The tiles of the 256x512 source that the copy (240x400) does not cover.
+constexpr uint64_t kUncovered = kTexW / 8 * (kTexH / 8) - kW / 8 * (kH / 8);
+// Tiled RGBA8 to linear RGB8, 240x64: from the top rows of the held colour buffer, into rows of
+// the source that no copy covers.
+const pica::Transfer kLinear = {kW, 64, kW, 64, 0x00001000};
+constexpr uint32_t kLinearAt = kTex + 0x64000;
+constexpr uint32_t kLinearIn = kW * 64 * 4, kLinearOut = kW * 64 * 3;
+
+struct Run {
+  pica::Gpu g;
+  targets::Targets t{vram};
+  bool gl;
+  uint8_t* out;  // the outputs of every step, one after the other
+  size_t at = 0;
+  explicit Run(bool gl_path, uint8_t* to) : gl(gl_path), out(to) {
+    g.set_renderer(&t);
+    setup(g);
+  }
+  // A new draw over the colour buffer (the band's colour `v`), flushed; on the CPU path also
+  // written out to memory.
+  void draw(int v) {
+    CHECK(t.bind(g) == pica::kNumRegs);
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(0, GLint(kH - 16), 24 + 8 * v, 16);
+    glClearColor(float(v) / 16.0f, 0.5f, float(15 - v) / 16.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glDisable(GL_SCISSOR_TEST);
+    put(g, 0x111, 1);
+    CHECK(g.status().stop == pica::Stop::kNone);
+    if (!gl) CHECK(t.sync(kColour, kColourBytes, false));
+  }
+  // The game's TextureCopy of the colour buffer to `to`.
+  void copy(uint32_t to) {
+    uint32_t in_bytes = 0, out_bytes = 0;
+    CHECK(pica::texture_copy_sizes(kCopy, &in_bytes, &out_bytes));
+    if (gl) {
+      bool done = false;
+      CHECK(t.texture_copy(kCopy, kColour, in_bytes, to, out_bytes, &done) && done);
+    } else {
+      CHECK(t.sync(to, out_bytes, true));
+      pica::texture_copy(kCopy, mem(kColour), mem(to));
+    }
+  }
+  // One transfer, in GL or on the CPU; returns the tiles uploaded for it.
+  uint64_t transfer(const pica::Transfer& tr, uint32_t src, uint32_t dst) {
+    uint32_t in_bytes = 0, out_bytes = 0;
+    CHECK(pica::transfer_sizes(tr, &in_bytes, &out_bytes));
+    const uint64_t before = profile::gl_source_tiles;
+    if (gl) {
+      bool done = false;
+      CHECK(t.transfer(tr, src, in_bytes, dst, out_bytes, &done) && done);
+    } else {
+      CHECK(t.sync(src, in_bytes, false));
+      CHECK(t.sync(dst, out_bytes, true));
+      pica::display_transfer(tr, mem(src), mem(dst));
+    }
+    return profile::gl_source_tiles - before;
+  }
+  // The bytes a reader of memory gets at `addr`, appended to `out`.
+  void keep(uint32_t addr, uint32_t bytes) {
+    CHECK(t.sync(addr, bytes, false));
+    memcpy(out + at, mem(addr), bytes);
+    at += bytes;
+  }
+  // The guest writes `bytes` of `value` at `addr`.
+  void write(uint32_t addr, uint32_t bytes, int value) {
+    CHECK(t.sync(addr, bytes, true));
+    memset(mem(addr), value, bytes);
+  }
+};
+
+constexpr size_t kSequenceBytes = 24 * size_t(kOutBytes);
+
+size_t sequence(bool gl, uint8_t* out) {
+  fill_colour();
+  fill_tex();
+  for (uint32_t i = 0; i < kTexBytes; ++i) mem(kTexB)[i] = uint8_t(i * 11 + 0x13);
+  profile::reset();
+  profile::on = true;
+  Run r(gl, out);
+  const auto uploads = [&](uint64_t n, uint64_t want) {
+    if (gl && n != want) printf("uploaded %llu tiles, want %llu\n", (unsigned long long)n,
+                                (unsigned long long)want);
+    CHECK(!gl || n == want);
+  };
+  const auto downscale = [&](uint32_t src, uint64_t want) {
+    uploads(r.transfer(kTransfer, src, kOut), want);
+    r.keep(kOut, kOutBytes);
+  };
+  // The first: every uncovered tile.
+  r.draw(1);
+  r.copy(kTex);
+  downscale(kTex, kUncovered);
+  // Unchanged memory, a new copy: nothing.
+  r.draw(2);
+  r.copy(kTex);
+  downscale(kTex, 0);
+  // The guest writes two uncovered tiles, past the copy's span (which stays held).
+  r.write(kTex + (55 * 32 + 7) * 256, 256, 0xA5);
+  r.write(kTex + (63 * 32 + 31) * 256 + 16, 4, 0x3C);
+  downscale(kTex, 2);
+  downscale(kTex, 0);
+  // A write to an uncovered tile inside the copy's span: the copy is written out first. The next
+  // copy covers what that write-out changed, so only the written tile is uploaded.
+  r.write(kTex + 31 * 256, 256, 0x66);
+  r.draw(3);
+  r.copy(kTex);
+  downscale(kTex, 1);
+  // The targets' own write into uncovered tiles: a transfer's output, held in GL, written by
+  // finish(). 240 x 64 RGB8 is 180 tiles.
+  r.draw(4);
+  r.transfer(kLinear, kColour, kLinearAt);
+  CHECK(r.t.finish());
+  r.draw(5);
+  r.copy(kTex);
+  downscale(kTex, kLinearOut / 256);
+  // A second source of the same size, then the smaller levels, then both sources again: each
+  // source keeps what it uploaded.
+  r.draw(6);
+  r.copy(kTexB);
+  // The whole chain before its outputs are read: each level takes the held one before it.
+  uploads(r.transfer(kTransfer, kTexB, kOut), kUncovered);
+  uploads(r.transfer(kTransfer2, kOut, kOut2), 0);
+  uploads(r.transfer(kTransfer3, kOut2, kOut3), 0);
+  r.keep(kOut, kOutBytes);
+  r.keep(kOut2, kOut2Bytes);
+  r.keep(kOut3, kOut3Bytes);
+  r.draw(7);
+  r.copy(kTex);
+  downscale(kTex, 0);
+  r.draw(8);
+  r.copy(kTexB);
+  downscale(kTexB, 0);
+  CHECK(r.t.finish());
+  CHECK(r.at <= kSequenceBytes);
+  profile::on = false;
+  return r.at;
+}
+
 }  // namespace
 
 int main() {
@@ -196,6 +344,13 @@ int main() {
     CHECK(t.transfer(narrow, kTex, in_bytes, kOut, out_bytes, &done));
     CHECK(!done);
     CHECK(t.finish());
+  }
+  {
+    static uint8_t a[kSequenceBytes], b[kSequenceBytes];
+    targets::native_screens = targets::twice_screens = false;
+    const size_t n = sequence(false, a), m = sequence(true, b);
+    CHECK(n == m);
+    CHECK(memcmp(a, b, n) == 0);
   }
   glFinish();
   return pass("target_downscale");
