@@ -413,9 +413,9 @@ int main() {
     CHECK(rgba_is(out, 1 - (0.45f + k), 1 - (0.175f + k), 1 - (0.5f + k), k));
   }
 
-  // the combiner buffer (source 13) in stages 1-5. B(0) is TEXENV_BUFFER_COLOR
-  // (0x0FD); TEXENV_UPDATE_BUFFER (0x0E0) bit 8 + k (RGB) or 12 + k (alpha) makes B(k + 1) stage
-  // k's result, else B(k + 1) = B(k); B(5) = B(4). Stage i's constant is i + 1 sixteenths per
+  // the combiner buffer (source 13) in stages 1-5. B(0) = B(1) is TEXENV_BUFFER_COLOR
+  // (0x0FD); for i = 1-4, TEXENV_UPDATE_BUFFER (0x0E0) bit 7 + i (RGB) or 11 + i (alpha) makes
+  // B(i+1) stage i-1's result, else B(i+1) = B(i). Stage i's constant is i + 1 sixteenths per
   // channel (0x11 * (i + 1) / 255 = (i + 1) / 15), each stage Replace of its constant, so a
   // stage's result names the stage; the stage under test reads the buffer.
   {
@@ -444,31 +444,29 @@ int main() {
                         1u << pica::kSrcPrevious));
     buffered(5, 0, out);
     CHECK(rgba_is(out, b0[0], b0[1], b0[2], b0[3]));
-    // TexEnv 1's RGB input (bit 8): stage 1 reads stage 0's result (1/15) as RGB, B(0)'s alpha.
-    c = buffered(1, 0x100, out);
-    CHECK(c.buffer_input[0] == 1 && c.buffer_input[1] == 0);
-    CHECK(rgba_is(out, 1 / 15.0f, 1 / 15.0f, 1 / 15.0f, b0[3]));
-    // Alpha alone (bit 12).
-    c = buffered(1, 0x1000, out);
-    CHECK(c.buffer_input[0] == 0 && c.buffer_input[1] == 1);
-    CHECK(rgba_is(out, b0[0], b0[1], b0[2], 1 / 15.0f));
-    // The buffer lags by one stage: TexEnv 2's input (bits 9, 13) is stage 1's result (2/15),
-    // which stage 3 still reads with TexEnv 3's bit clear; with it set, stage 2's (3/15).
-    buffered(2, 0x2200, out);
-    CHECK(rgba_is(out, 2 / 15.0f, 2 / 15.0f, 2 / 15.0f, 2 / 15.0f));
-    buffered(3, 0x2200, out);
-    CHECK(rgba_is(out, 2 / 15.0f, 2 / 15.0f, 2 / 15.0f, 2 / 15.0f));
-    buffered(3, 0x6600, out);
-    CHECK(rgba_is(out, 3 / 15.0f, 3 / 15.0f, 3 / 15.0f, 3 / 15.0f));
-    // TexEnv 4's input (bits 11, 15): stage 3's result (4/15), read by stage 4 and by stage 5,
-    // which has no bit of its own.
-    buffered(4, 0x8800, out);
-    CHECK(rgba_is(out, 4 / 15.0f, 4 / 15.0f, 4 / 15.0f, 4 / 15.0f));
-    buffered(5, 0x8800, out);
-    CHECK(rgba_is(out, 4 / 15.0f, 4 / 15.0f, 4 / 15.0f, 4 / 15.0f));
-    // A later bit does not reach back: TexEnv 3's (bit 10) leaves stage 2 reading B(0).
-    buffered(2, 0x0400, out);
+    // Each TexEnv's bit, each half alone, read by each stage: TexEnv k's (1-4) holds stage
+    // k-1's result (k/15) from stage k+1 on; stages up to k read the buffer colour.
+    for (uint32_t k = 1; k <= 4; ++k)
+      for (uint32_t h = 0; h < 2; ++h)
+        for (uint32_t reader = 1; reader <= 5; ++reader) {
+          c = buffered(reader, 1u << (7 + 4 * h + k), out);
+          CHECK(c.buffer_input[h] == 1u << (k - 1) && c.buffer_input[1 - h] == 0);
+          const float v = k / 15.0f;
+          const bool got = reader > k;
+          CHECK(rgba_is(out, got && h == 0 ? v : b0[0], got && h == 0 ? v : b0[1],
+                        got && h == 0 ? v : b0[2], got && h == 1 ? v : b0[3]));
+        }
+    // Every bit set: stage i from 2 on reads stage i-2's result ((i-1)/15), stage 1 B(1).
+    buffered(1, 0xFF00, out);
     CHECK(rgba_is(out, b0[0], b0[1], b0[2], b0[3]));
+    for (uint32_t reader = 2; reader <= 5; ++reader) {
+      buffered(reader, 0xFF00, out);
+      const float v = (reader - 1) / 15.0f;
+      CHECK(rgba_is(out, v, v, v, v));
+    }
+    // The halves by their own bits: TexEnv 1's RGB, TexEnv 2's alpha.
+    buffered(3, 0x2100, out);
+    CHECK(rgba_is(out, 1 / 15.0f, 1 / 15.0f, 1 / 15.0f, 2 / 15.0f));
     // A recorded draw: stage 0 primary x texture 0, 2x RGB;
     // stage 1 RGB texture 0's alpha x texture 1, alpha previous; stage 2 RGB previous + the
     // buffer, alpha previous; TexEnv 1's RGB input set: previous + stage 0's result.
@@ -534,15 +532,15 @@ int main() {
     // no buffer where no stage reads it, so that the GLSL stays as before.
     CHECK(strstr(src, "buf") == nullptr);
     free(src);
-    // A stage reading it: the uniform, B(0), and TexEnv 2's inputs before stage 2.
+    // A stage reading it: the uniform, B(0), and TexEnv 2's inputs after stage 2's arguments.
     stage(g, 2, 0x0EED0EED, 0, 0, 0, 0);
     set(g, 0x0E0, 0x2200);
     CHECK(pica::combiner_config(g, &c) == pica::kNumRegs);
     CHECK(pica::combiner_glsl(c, v, nullptr, &src) == pica::kNumRegs);
     CHECK(strstr(src, "uniform vec4 pica_buffer;\n") != nullptr &&
           strstr(src, "  vec4 buf = pica_buffer;\n") != nullptr &&
-          strstr(src, "    buf.rgb = prev.rgb;\n    buf.a = prev.a;\n    vec3 x0 = buf.rgb;") !=
-              nullptr);
+          strstr(src, "    vec3 x0 = buf.rgb;\n    float y0 = buf.a;\n    buf.rgb = prev.rgb;\n"
+                      "    buf.a = prev.a;\n") != nullptr);
     free(src);
   }
 
