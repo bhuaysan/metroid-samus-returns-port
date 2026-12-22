@@ -237,10 +237,14 @@ class Gpu {
   // Lighting lookup table `n` (< kLightTables): its kLightEntries 24-bit words as written through
   // LIGHTING_LUT_DATAi (0 before any write).
   const uint32_t* lighting_table(uint32_t n) const { return light_lut_[n]; }
+  // Changes whenever a lighting table entry does (and at load_state()): while it is the same,
+  // so are the tables of this processor and of every copy taken from it since.
+  uint32_t lighting_changes() const { return light_changes_; }
 
   // The processor's part of a savestate: everything above - the register file, the shader memory,
   // the transfer cursors, the fixed attributes, the fog table, the lighting tables, the stop - as
-  // this build lays the object out, state_bytes() of them, with the renderer pointer zeroed. The
+  // this build lays the object out, state_bytes() of them, with the renderer pointer and the count
+  // of lighting changes zeroed. The
   // object's own bytes are the state, so a member added later is in the state without a second
   // list to keep; a state is read by the build that wrote it (the size is checked).
   static size_t state_bytes();
@@ -294,6 +298,7 @@ class Gpu {
   // kLightTables * kLightEntries before any LIGHTING_LUT_INDEX write.
   uint32_t light_lut_[kLightTables][kLightEntries] = {};
   uint32_t light_at_ = kLightTables * kLightEntries;
+  uint32_t light_changes_ = 0;
 };
 
 }  // namespace pica

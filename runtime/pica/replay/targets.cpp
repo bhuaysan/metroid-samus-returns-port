@@ -1070,10 +1070,10 @@ bool Targets::invalidate(const pica::Gpu&, uint32_t* stop) {
 }
 
 bool Targets::sync(uint32_t addr, uint32_t size, bool write, const uint8_t* bytes,
-                   const pica::TexUnit* texture) {
+                   const pica::TexUnit* texture, int one_word) {
   // Before anything else: the caller writes there after this, whatever this returns.
   if (write) forget_source(addr, size);
-  return sync_held(addr, size, write, bytes, texture);
+  return sync_held(addr, size, write, bytes, texture, one_word);
 }
 
 void Targets::forget_source(uint32_t addr, uint32_t size) {
@@ -1149,7 +1149,7 @@ bool Targets::upload_source(Source& s) {
 }
 
 bool Targets::sync_held(uint32_t addr, uint32_t size, bool write, const uint8_t* bytes,
-                        const pica::TexUnit* texture) {
+                        const pica::TexUnit* texture, int one_word) {
   gl_failure_ = stop_case_ = nullptr;
   Entry entry(*this, "sync");
   const uint64_t end = uint64_t(addr) + size;
@@ -1178,7 +1178,7 @@ bool Targets::sync_held(uint32_t addr, uint32_t size, bool write, const uint8_t*
   }
   bool filled[kSurfaces] = {};
   if (write && bytes != nullptr && size >= 4 && size % 4 == 0 &&
-      memcmp(bytes, bytes + 4, size - 4) == 0)
+      (one_word < 0 ? memcmp(bytes, bytes + 4, size - 4) == 0 : one_word != 0))
     for (int k = 0; k < kSurfaces; ++k) {
       Surface& u = surf_[k];
       if (!u.held || u.changed || u.addr < addr ||

@@ -61,6 +61,28 @@ int main() {
     free(bytes);
   }
 
+  // The counter of changes: an entry written with what it holds is none, another value is one, a
+  // loaded state is one.
+  {
+    pica::Gpu g;
+    table(g, 4, 0x400000);
+    const uint32_t after = g.lighting_changes();
+    CHECK(after == pica::kLightEntries);
+    table(g, 4, 0x400000);
+    set(g, 0x1C5, 0x0500);
+    set(g, 0x1C8, 0);  // table 5 holds 0
+    CHECK(g.lighting_changes() == after);
+    set(g, 0x1C8, 7);
+    CHECK(g.lighting_changes() == after + 1);
+    const size_t n = pica::Gpu::state_bytes();
+    uint8_t* bytes = static_cast<uint8_t*>(malloc(n));
+    CHECK(bytes != nullptr);
+    pica::Gpu().save_state(bytes);
+    CHECK(g.load_state(bytes, n));
+    CHECK(g.lighting_changes() != after + 1);
+    free(bytes);
+  }
+
   // The stops: a mask other than 0xF on either, an INDEX bit past 12, a table past 23, DATA
   // before any INDEX, a DATA value with bits 24-31 set.
   {

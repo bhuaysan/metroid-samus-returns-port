@@ -69,6 +69,14 @@ int main() {
     CHECK(p.skipped == 2 && p.redirects.size() == 1 && p.redirects[0].source == kColour[0]);
     CHECK(p.restores.size() == 1 && swaps(p) == 1 && p.owed.size() == 1 && p.owed[0].depth);
   }
+  {  // each MEMORY record: whether it is one word repeated
+    Eyes e;
+    e.vertices();
+    e.fill(kColour[0], 0x11223344);
+    e.draw(0, 10, 10);
+    const once::Plan p = plan_of(e);
+    CHECK(p.one_word == std::vector<uint8_t>({0, 0, 1}));
+  }
   {  // what a frame left owed: overwritten, taken from the first, or restored before it changes
     const std::vector<once::Owed> owed = {{kColour[0], kColour[1], kDrawW, kDrawH, false}};
     Eyes filled;

@@ -835,6 +835,37 @@ inline Next next(Map& m, uint32_t k, const uint8_t** record, uint32_t* size, boo
   }
 }
 
+// Frame `frame`, the `d`-th (1 and up) after the one next() returned last and before done() or
+// after it, read where it lies: true when it is published whole in one slot. It takes nothing:
+// next() returns it in its turn, at the same place when nothing between is in parts. The bytes
+// stay until done() of that frame; next() checks them again, so a slot that does not hold what
+// it should is left to it.
+inline bool peek(const Map& m, uint32_t d, uint32_t frame, const uint8_t** record, uint32_t* size) {
+  const Control& c = *m.control;
+  if (d == 0 || m.joined_parts != 0) return false;
+  // The slot of the frame next() returned, while it is held there, is part_done's.
+  const uint32_t first = __atomic_load_n(&c.part_done, __ATOMIC_RELAXED);
+  const uint32_t ahead = load(c.part_seq) - first;
+  const uint32_t at = m.in_slot ? d : d - 1;
+  if (ahead > kFrameSlots || at >= ahead) return false;
+  // Every frame before it in the ring is whole in its slot: a frame in parts moves the rest.
+  for (uint32_t i = m.in_slot ? 1 : 0; i <= at; ++i) {
+    const uint8_t* s = slot(m, first + i);
+    uint32_t seq, used, part, parts, total;
+    memcpy(&seq, s, 4);
+    memcpy(&used, s + 4, 4);
+    memcpy(&part, s + 0x10, 4);
+    memcpy(&parts, s + 0x14, 4);
+    memcpy(&total, s + 0x18, 4);
+    if (seq != frame - (at - i) || parts != 1 || part != 0 || total < 16 || total > kPartBytes ||
+        used != total)
+      return false;
+    *record = s + kSlotHeaderBytes;
+    *size = used;
+  }
+  return true;
+}
+
 // When the guest published frame `k` (CLOCK_MONOTONIC ns, SlotHeader::publish_ns of its last
 // part), read between next()'s kFrame for k and done(m, k).
 inline uint64_t published_ns(const Map& m, uint32_t k) {

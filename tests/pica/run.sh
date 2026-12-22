@@ -1015,7 +1015,7 @@ if [ -n "$SAN_CXX" ]; then
   # runtime/pica/replay/shaderlist.cpp is GL-free and reads RomFS bytes: t_shaderlist runs it
   # under the sanitizers too; content.cpp the same for t_content and t_once.
   SANFLAGS="-std=c++20 -O1 -g -fPIC -fsanitize=address,undefined -fno-sanitize-recover=all -fno-exceptions -fno-rtti -I runtime/pica -I runtime/pica/replay -I tests/pica"
-  SANSRC="runtime/pica/*.cpp runtime/pica/replay/shaderlist.cpp runtime/pica/replay/content.cpp runtime/pica/replay/once.cpp"
+  SANSRC="runtime/pica/*.cpp runtime/pica/replay/shaderlist.cpp runtime/pica/replay/content.cpp runtime/pica/replay/once.cpp runtime/pica/replay/once_feed.cpp runtime/pica/replay/once_ahead.cpp"
   export SANFLAGS FIX SAN_CXX SAN_LD
   set +e
   ls $SANSRC | xargs -P "$(nproc)" -I{} sh -c \
@@ -1046,6 +1046,40 @@ if [ -n "$SAN_CXX" ]; then
 else
   echo "FAIL: no C++ compiler with a working -fsanitize=address,undefined runtime (tried c++ and NDK clang)"
   fail=1
+fi
+# Draw-once's planner thread (once_ahead.h) under ThreadSanitizer: compiled by c++ and linked by
+# c++, else by the NDK's clang for the host, whose runtime then serves (probed as above; without
+# either it fails by name).
+TSAN_LD=""
+for ld in "c++" "$NDK_CXX"; do
+  rm -f "$FIX/tsan-probe" "$FIX/tsan-probe.o"
+  if echo 'int main() { return 0; }' | c++ -x c++ -fPIC -fsanitize=thread -c - -o "$FIX/tsan-probe.o" >/dev/null 2>&1 &&
+     $ld -fsanitize=thread "$FIX/tsan-probe.o" -o "$FIX/tsan-probe" >/dev/null 2>&1 &&
+     "$FIX/tsan-probe" >/dev/null 2>&1; then
+    TSAN_LD="$ld"; break
+  fi
+done
+if [ -z "$TSAN_LD" ]; then
+  echo "FAIL: no working -fsanitize=thread runtime (tried c++ and NDK clang)"
+  fail=1
+else
+  rm -rf "$FIX/tsan"; mkdir -p "$FIX/tsan"
+  TSANFLAGS="-std=c++20 -O1 -g -fPIC -fsanitize=thread -fno-exceptions -fno-rtti -I runtime/pica -I runtime/pica/replay -I tests/pica"
+  export TSANFLAGS FIX
+  set +e
+  ls runtime/pica/*.cpp runtime/pica/replay/content.cpp runtime/pica/replay/once.cpp runtime/pica/replay/once_feed.cpp \
+     runtime/pica/replay/once_ahead.cpp tests/pica/t_once_ahead.cpp |
+    xargs -P "$(nproc)" -I{} sh -c 'c++ $TSANFLAGS -c {} -o "$FIX/tsan/$(basename {} .cpp).o" >"$FIX/tsan/$(basename {} .cpp).txt" 2>&1'
+  $TSAN_LD -fsanitize=thread "$FIX"/tsan/*.o -o "$FIX/tsan/t_once_ahead" -pthread >"$FIX/tsan/run.log" 2>&1 &&
+    TSAN_OPTIONS=halt_on_error=1 "$FIX/tsan/t_once_ahead" >>"$FIX/tsan/run.log" 2>&1
+  tc=$?
+  set -e
+  if [ "$tc" -eq 0 ] && [ "$(tail -n 1 "$FIX/tsan/run.log")" = "PASS once_ahead" ] &&
+     ! grep -q 'ThreadSanitizer' "$FIX/tsan/run.log"; then
+    echo "ok:   t_once_ahead passes built with ThreadSanitizer, without a report"
+  else
+    echo "FAIL: t_once_ahead under ThreadSanitizer (exit $tc):"; tail -n 20 "$FIX/tsan/run.log" | sed 's/^/      /'; fail=1
+  fi
 fi
 exit "$fail" ) >"$J/asan.out" 2>&1 && echo 0 >"$J/asan.rc.tmp" || echo $? >"$J/asan.rc.tmp"; mv "$J/asan.rc.tmp" "$J/asan.rc"; } &
 { ( fail=0  # job guards

@@ -71,10 +71,12 @@
 
 #include "egl.h"
 #include "fshader.h"
+#include "once_run.h"
 #include "pairlink.h"
 #include "pipeline.h"
 #include "png.h"
 #include "profile.h"
+#include "record_ahead.h"
 #include "replay.h"
 #include "targets.h"
 
@@ -175,6 +177,13 @@ int compare(char** argv) {
   return code;
 }
 
+void plan_ahead(Session* session, RecordAhead* ahead, FILE* data, FILE* index,
+                const uint8_t* frame, uint32_t size, uint32_t k) {
+  ahead->before(data, index, frame, size, k, [&](const uint8_t* r, uint32_t n, uint32_t j) {
+    session_plan_ahead(session, r, n, j);
+  });
+}
+
 // pica-replay frames: the recording through a Session, frames from..to timed.
 int frames(char** argv, int argc) {
   uint32_t from, to;
@@ -196,6 +205,8 @@ int frames(char** argv, int argc) {
   if (!headless::open(&why)) return fail("EGL", why);
   Session* session = session_open();
   if (session == nullptr) return fail("session", "out of memory");
+  if (once::plan_thread) session_plan_thread(session);
+  RecordAhead ahead;
   uint8_t entry[16];
   uint8_t* frame = nullptr;
   static uint8_t shown[400 * 240 * 4];  // a screen as its PNG holds it (screen_shown)
@@ -219,6 +230,7 @@ int frames(char** argv, int argc) {
     }
     frame = grown;
     if (k == from) profile::reset(), t0 = profile::now_ns(), was = session_once_counts(session);
+    if (once::plan_thread) plan_ahead(session, &ahead, data, index, frame, size, k);
     profile::on = k >= from && k <= to;
     const int r = session_frame(session, frame, size, k, nullptr);
     if (r != 0) {
@@ -305,12 +317,13 @@ int frames(char** argv, int argc) {
     };
     printf("pica-replay: frames %u-%u: once walked %llu planned %llu refused %llu draws %llu "
            "left out %llu restores %llu swaps %llu in memory %llu redirects %llu left owed %llu "
-           "numbering ms %.1f\n",
+           "numbering ms %.1f waited ms %.1f differ %llu\n",
            from, to, n(&once::Counts::frames), n(&once::Counts::planned), n(&once::Counts::refused),
            n(&once::Counts::draws), n(&once::Counts::skipped), n(&once::Counts::restores),
            n(&once::Counts::swaps), n(&once::Counts::by_memory), n(&once::Counts::redirects),
            n(&once::Counts::owed),
-           double(n(&once::Counts::ns)) / 1e6);
+           double(n(&once::Counts::ns)) / 1e6, double(n(&once::Counts::wait_ns)) / 1e6,
+           n(&once::Counts::differ));
     if (k <= to) printf("pica-replay: FAIL the recording has %u frames\n", k), code = 2;
     else printf("pica: END after %u frames\n", k);
   }
@@ -353,6 +366,8 @@ int digest(int argc, char** argv) {
   Session* session = load != nullptr ? session_open_state(load, &first) : session_open();
   if (session == nullptr) return fail("session", load != nullptr ? session_line(nullptr) : "out of memory");
   if (load != nullptr) printf("pica-replay: state loaded from %s: frame %u\n", load, first);
+  if (once::plan_thread) session_plan_thread(session);
+  RecordAhead ahead;
   uint8_t entry[16];
   uint8_t* frame = nullptr;
   static uint8_t shown[400 * 240 * 4];
@@ -387,6 +402,7 @@ int digest(int argc, char** argv) {
       break;
     }
     frame = grown;
+    if (once::plan_thread) plan_ahead(session, &ahead, data, index, frame, size, k);
     const int r = session_frame(session, frame, size, k, nullptr);
     if (r != 0) {
       printf("%s\n", session_line(session));
@@ -476,6 +492,10 @@ int main(int argc, char** argv) {
     });
   }
   // Every draw made (pipeline.h kLeverBothEyes); the default draws buffers of equal content once.
+  if (const char* l = getenv("PICA_REPLAY_PLAN_CHECK"); l != nullptr && strcmp(l, "1") == 0)
+    once::plan_check = true;
+  if (const char* l = getenv("PICA_REPLAY_AHEAD"); l != nullptr && strcmp(l, "1") == 0)
+    once::plan_thread = true;
   if (const char* l = getenv("PICA_REPLAY_BOTH"); l != nullptr && strcmp(l, "1") == 0)
     pipeline::levers |= pipeline::kLeverBothEyes;
   // One held draw at a time (pipeline.h kLeverSingle); the default holds several.

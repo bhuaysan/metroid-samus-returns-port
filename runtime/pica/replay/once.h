@@ -46,17 +46,34 @@ struct Plan {
   std::vector<Restore> restores;    // by event, ascending
   std::vector<Redirect> redirects;  // by event, ascending
   std::vector<Owed> owed;           // left stale at the frame's end
+  // By MEMORY record, in order, as far as the planner walked: its bytes are one 32-bit word
+  // repeated. The replay then need not look again (Targets::sync).
+  std::vector<uint8_t> one_word;
   uint32_t draws = 0, skipped = 0;
   // Nothing of the frame differs from drawing everything.
   bool empty() const { return skipped == 0 && restores.empty() && redirects.empty(); }
   void clear() {
-    skip.clear(), restores.clear(), redirects.clear(), owed.clear();
+    skip.clear(), restores.clear(), redirects.clear(), owed.clear(), one_word.clear();
     draws = skipped = 0;
   }
 };
 
 class Planner final : public pica::Renderer {
  public:
+  // What a followed walk wrote, in order: a MEMORY record's bytes, or (nullptr) the GPU's.
+  // Physical addresses.
+  struct Write {
+    uint32_t addr, size;
+    const uint8_t* bytes;
+  };
+  // From now on the planner keeps the processor and the draws not flushed across plan() calls,
+  // starting at `gpu`: each call gets the next record and walks all of it, also a frame it
+  // gives up on, and writes() says what the walk wrote.
+  void follow(const pica::Gpu& gpu);
+  const std::vector<Write>& writes() const { return written_; }
+  // As plan() below, for a planner that follows.
+  void plan(const uint8_t* frame, uint32_t size, const content::Memory& memory,
+            const std::vector<Owed>& owed, Plan* plan);
   // The frame record at `frame` (`size` bytes, checked by the caller), replayed by a processor in
   // the state of `gpu` over memory as `memory` has it now. `dirty`: GL holds draws of the frames
   // before that no FLUSH has followed. `owed`: the mirrors the plans before left stale; when this
@@ -123,6 +140,14 @@ class Planner final : public pica::Renderer {
               bool* swap) const;
   void decide(Plan* plan);
 
+  void walk(const uint8_t* frame, uint32_t size, const content::Memory& memory,
+            const std::vector<Owed>& owed, Plan* plan);
+  void wrote(uint32_t addr, uint32_t size, const uint8_t* bytes = nullptr) {
+    if (follow_) written_.push_back({addr, size, bytes});
+  }
+
+  bool follow_ = false;
+  std::vector<Write> written_;
   pica::Gpu gpu_;
   content::Store store_;
   std::vector<Buffer> buffers_;
@@ -139,10 +164,12 @@ class Planner final : public pica::Renderer {
     uint32_t lo, hi;
   };
   Indices indices_[64] = {};
-  // The lighting tables' hash, made again only when they change.
-  std::vector<uint32_t> light_;
+  // The lighting tables' hash, made again only when they change (Gpu::lighting_changes()).
   uint64_t light_hash_ = 0;
+  uint32_t light_changes_ = 0;
+  bool light_hashed_ = false;
   uint32_t events_ = 0;
+  std::vector<uint8_t>* one_word_ = nullptr;  // the plan's
   // The pair of the last draw, and whether a draw into it has not been flushed yet: the replay
   // stops at a switch away from it, and at reads of it.
   pica::Framebuffer pair_ = {};

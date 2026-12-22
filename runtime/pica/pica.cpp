@@ -301,7 +301,10 @@ bool lighting_lut(Gpu& g, uint32_t id, uint32_t param, uint32_t mask) {
   }
   if (g.light_at_ >= kLightTables * kLightEntries || (param >> 24) != 0) return false;
   const uint32_t table = g.light_at_ / kLightEntries, entry = g.light_at_ % kLightEntries;
-  g.light_lut_[table][entry] = param;
+  if (g.light_lut_[table][entry] != param) {
+    g.light_lut_[table][entry] = param;
+    ++g.light_changes_;
+  }
   g.light_at_ = table * kLightEntries + (entry + 1) % kLightEntries;
   return true;
 }
@@ -351,6 +354,7 @@ size_t Gpu::state_bytes() { return sizeof(Gpu); }
 void Gpu::save_state(uint8_t* out) const {
   Gpu copy = *this;
   copy.renderer_ = nullptr;
+  copy.light_changes_ = 0;  // not state: it names this processor's tables to its readers
   memcpy(out, &copy, sizeof copy);
 }
 
@@ -369,8 +373,10 @@ bool Gpu::load_state(const uint8_t* in, size_t size) {
   for (uint32_t i = 0; ok && i < kNumRegs; ++i) ok = g.written_[i] <= 0xF;
   if (!ok) return false;
   Renderer* r = renderer_;
+  const uint32_t changes = light_changes_;
   *this = g;
   renderer_ = r;
+  light_changes_ = changes + 1;
   return true;
 }
 
