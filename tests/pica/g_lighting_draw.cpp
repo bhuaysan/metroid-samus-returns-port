@@ -132,7 +132,8 @@ int main() {
     return ok && all(0x40, 0x50, 0x60, 0x70);
   };
 
-  // A positional light with a diffuse colour: the light's register, by name and reason.
+  // A positional light with a diffuse colour: its vector needs the view vector, which this
+  // vertex shader does not output.
   plain();
   {
     pica::Gpu g;
@@ -140,9 +141,9 @@ int main() {
     put(g, pica::light_reg(1) + 2, 0x00100000);
     put(g, pica::light_reg(1) + 9, 0);
     go(g);
-    CHECK(stopped(g, "pica: STOP LIGHT1_CONFIG (0x159) frame 0",
-                  "LIGHT1_CONFIG (0x159) is a positional light with a diffuse colour: not "
-                  "implemented"));
+    CHECK(line_is(g.status(), "pica: STOP SH_OUTMAP_O0 (0x050) frame 0") &&
+          all(0x40, 0x50, 0x60, 0x70));
+    p.forget_gl_state();
   }
   // A lookup table other than D0 enabled (D1), while source 2 is read and an enabled light's
   // specular1 is not 0 (what D1 would scale).

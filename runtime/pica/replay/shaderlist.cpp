@@ -859,6 +859,13 @@ constexpr uint32_t kLights[][2] = {{0x1C0, 0},          {0x1C2, 0},          {0x
 // and the depth mode per draw; all are listed). When the colour channels depend on the lighting's
 // output with lighting off and the draw gets past fragment_ops() and lighting_off_shown(), the draw
 // counts its fragments; under zero_factor() with the kCountFactorNonZero program, listed too.
+//
+// A lit material's program also depends on whether a scene light that adds a term is positional
+// (kLitPoint: its position and distance attenuation, on or off, are uniforms), so it is listed
+// a second time with light 0 positional and coloured (kPointLight), where the vertex program
+// maps what that program reads.
+constexpr uint32_t kPointLight[][2] = {{0x140, 0x0FF3FCFF}, {0x142, 0x0FF3FCFF}, {0x149, 0},
+                                       {0x1D4, 1}};
 void List::add(const Word* words, uint32_t n) {
   ++variants_;
   add_variant(words, n, skips_);
@@ -897,14 +904,27 @@ bool List::add_variant(const Word* words, uint32_t n, uint32_t* skips) {
   const bool counted = c.unknown_rgb && pica::fragment_ops(g) == pica::kNumRegs &&
                        pica::lighting_off_shown(c, f) == pica::kNumRegs &&
                        pica::zero_factor(c, nullptr, nullptr);
-  for (int fog = 0; fog < 2; ++fog) {
-    c.fog = fog != 0;
-    for (int wb = 0; wb < 2; ++wb) {
-      if (!add_program(c, text, f.alpha_func, pica::kCountNone, wb != 0))
-        return ++skips[kSkipGlsl], false;
-      if (counted && !add_program(c, text, f.alpha_func, pica::kCountFactorNonZero, wb != 0))
-        return ++skips[kSkipGlsl], false;
+  auto add_all = [&](pica::Combiner& of) {
+    for (int fog = 0; fog < 2; ++fog) {
+      of.fog = fog != 0;
+      for (int wb = 0; wb < 2; ++wb) {
+        if (!add_program(of, text, f.alpha_func, pica::kCountNone, wb != 0)) return false;
+        if (counted && !add_program(of, text, f.alpha_func, pica::kCountFactorNonZero, wb != 0))
+          return false;
+      }
     }
+    return true;
+  };
+  if (!add_all(c)) return ++skips[kSkipGlsl], false;
+  if (c.lit) {
+    for (const auto& r : kPointLight) {
+      const uint32_t w[2] = {r[1], r[0] | 0xFu << 16};
+      g.submit(w, 2);
+    }
+    pica::Combiner point;
+    if (pica::combiner_config(g, &point) == pica::kNumRegs &&
+        pica::combiner_lit_mapped(point, vertex_.config) && !add_all(point))
+      return ++skips[kSkipGlsl], false;
   }
   return true;
 }

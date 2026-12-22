@@ -72,7 +72,7 @@ struct DrawChanges {
   // Uniform values sent, by slot (kUniformSlots of them), while `on`; for the float uniforms c
   // (vertex shader): the vec4s that differed from those last sent to that program, and the span
   // from the first such vec4 to the last, summed over the sends.
-  static constexpr int kUniformSlots = 21;
+  static constexpr int kUniformSlots = 23;
   uint64_t sends[kUniformSlots], c_vec4, c_span;
   // Repeats: draws drawn as further instances of a held draw, and the instanced draw calls that
   // drew them.

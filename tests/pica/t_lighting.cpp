@@ -1,11 +1,12 @@
 // The fragment lighting's registers (runtime/pica/lighting.h) on values we wrote: with lighting
 // on, a combiner that reads source 1 (the fragment primary colour) is let
-// through only when lighting_check() finds each enabled light ambient, or directional with a
+// through only when lighting_check() finds each enabled light ambient, or with a
 // diffuse colour, and nothing enabled that changes the colours read: the D0 table, D1/RB/RG/RR
 // where source 2 is not read or every enabled light's specular1 is 0, and shadow, spot light or
-// distance attenuation on a light whose four colours are 0; each other setting stops at its
+// distance attenuation on a light whose four colours are 0 or on
+// positional lights (scaling their terms; the last block); each other setting stops at its
 // register with its reason. Let through, source 1's ambient part is the sum of the global and
-// the enabled lights' ambient colours, clamped, alpha 1, and its lights the directional ones
+// the enabled lights' ambient colours, clamped, alpha 1, and its lights the ones
 // with a diffuse colour (lighting_setup()), in combiner_config()'s Combiner; per fragment, the
 // normal from the quaternion (lighting_normal()) and the diffuse terms over the ambient part,
 // clamped (lighting_fragment()), each term pinned by hand, and through combiner_run(). A read of
@@ -80,7 +81,6 @@ int main() {
   static const char kSpot[] = "enables a spot light: not implemented";
   static const char kAtten[] = "enables distance attenuation: not implemented";
   static const char kLut[] = "enables a lookup table: not implemented";
-  static const char kPositional[] = "is a positional light with a diffuse colour: not implemented";
   static const char kInf[] = "has an infinite or NaN component";
   static const char kTwoSided[] = "selects two-sided diffuse: not implemented";
   static const char kTwice[] = "names a light twice";
@@ -175,7 +175,6 @@ int main() {
   {
     static const char kD0Input[] =
         "selects a D0 input of the spot direction or the tangent: not implemented";
-    static const char kPosSpec[] = "is a positional light with a specular colour: not implemented";
     const struct {
       uint32_t reg, value, want, want1;  // want: with source 2; want1: with source 1 alone
       const char* why;
@@ -195,7 +194,7 @@ int main() {
         {kL5, 0x0FF3FCFF | 1u << 8, kL5, pica::kNumRegs, kUnlisted},  // SPECULAR0 bit 8
         {kL2 + 1, 1u << 28, kL2 + 1, pica::kNumRegs, kUnlisted},      // SPECULAR1 bit 28
         {kL3, 1u << 8, pica::kNumRegs, pica::kNumRegs, kPrimary},     // light 3: not enabled
-        {kL5 + 9, 0, kL5 + 9, pica::kNumRegs, kPosSpec},             // positional
+        {kL5 + 9, 0, pica::kNumRegs, pica::kNumRegs, kPrimary},     // positional
         {kL5 + 5, 0, pica::kNumRegs, pica::kNumRegs, kPrimary},      // no direction: L^ = 0
         {kL5 + 9, 3, kL5 + 9, kL5 + 9, kTwoSided},
         {0x1D4, 0, 0x1D4, pica::kNumRegs, kUnlisted},
@@ -447,7 +446,7 @@ int main() {
       const char* why;
     } lit[] = {
         {0, 0, pica::kNumRegs, kPrimary},
-        {kL5 + 9, 0, kL5 + 9, kPositional},                    // positional
+        {kL5 + 9, 0, pica::kNumRegs, kPrimary},                // positional
         {kL2 + 9, 0, pica::kNumRegs, kPrimary},                // light 2 positional, diffuse 0
         {kL5 + 5, 0, pica::kNumRegs, kPrimary},                // (0, 0, 0): L^ = 0
         {kL5 + 5, 0x8000, pica::kNumRegs, kPrimary},           // (0, 0, -0): the same
@@ -912,8 +911,8 @@ int main() {
       CHECK(c.lit_light[1][3] == 1);
     }
     // A zero-colour light whose vector a Fresnel input reads still contributes the FR term:
-    // its per-light shadow, spot light and distance attenuation enabled stop at CONFIG1, as on
-    // a coloured light. With FR unavailable or input N . V (no light vector read), they pass.
+    // its per-light shadow and spot light enabled stop at CONFIG1, as on a coloured light; its
+    // distance attenuation scales only the light's colours and changes nothing (below). With FR unavailable or input N . V (no light vector read), they pass.
     {
       const struct {
         uint32_t bit;
@@ -921,7 +920,6 @@ int main() {
       } flags[] = {
           {2, kLightShadow},  // light 2's shadow
           {10, kSpot},        // light 2's spot light
-          {26, kAtten},       // light 2's distance attenuation
       };
       for (uint32_t sel : {0u, 1u, 3u}) {
         for (const auto& f : flags) {
@@ -998,8 +996,7 @@ int main() {
         CHECK(got == pica::kNumRegs && c.stop_why == nullptr && c.lit);
       }
     }
-    // A positional light with a diffuse colour still stops (unchanged): checked in the lit[]
-    // table above. Both tables at once: environment configuration 3, D0 and FR on, source 2 and
+    // Both tables at once: environment configuration 3, D0 and FR on, source 2 and
     // source 1 read; D0 table 0 and FR table 3 are separate.
     {
       pica::Gpu g;
@@ -1174,6 +1171,114 @@ int main() {
                            : c.stop_why != nullptr && strcmp(c.stop_why, high[n].why) == 0);
       if (!ok) printf("light 6/7 case %u: 0x%03X %s\n", n, got, c.stop_why ? c.stop_why : "-");
       CHECK(ok);
+    }
+  }
+  // Distance attenuation and positional lights (lighting_setup()): light 2 alone, diffuse and
+  // ambient set. Bias and scale are float1.7.12: 1.5 is 0x3F800 (exponent 63, mantissa 0x800),
+  // -0.25 is 0xBD000.
+  {
+    auto point = [](pica::Gpu& g, uint32_t config1) {
+      base(g);
+      set(g, 0x1C2, 0);
+      set(g, 0x1D9, 2);
+      const uint32_t b = pica::light_reg(2);
+      set(g, b, 0);
+      set(g, b + 2, 0x0FF3FCFF);
+      set(g, b + 9, 0);
+      set(g, b + 4, 0x42000000);  // Y 3.0
+      set(g, b + 10, 0x3F800);
+      set(g, b + 11, 0xBD000);
+      set(g, 0x1C4, config1);
+      set(g, 0x1C5, 18u << 8);  // DA2, entry 0
+      set(g, 0x1C8, 0x123456);
+    };
+    const uint32_t on = kConfig1 & ~(1u << 26);
+    const float amb[3] = {0x5A / 255.0f, 0x88 / 255.0f, 0x8D / 255.0f};
+    for (const bool att : {true, false}) {
+      pica::Gpu g;
+      point(g, att ? on : kConfig1);
+      pica::Combiner c;
+      const uint32_t got = pica::combiner_config(g, &c);
+      if (got != pica::kNumRegs) printf("point %d: 0x%03X %s\n", att, got, c.stop_why ? c.stop_why : "-");
+      CHECK(got == pica::kNumRegs && c.lit);
+      CHECK((c.lit_shape & pica::kLitPoint) != 0 && pica::lit_needs_view(c.lit_shape));
+      CHECK(c.lit_light[0][1] == 3 && c.lit_light[0][3] == 1 && c.lit_light[1][3] == 1);
+      CHECK(c.lit_atten[0][2] == (att ? 1.0f : 0.0f));
+      if (att) {
+        CHECK(c.lit_atten[0][0] == 1.5f && c.lit_atten[0][1] == -0.25f);
+        CHECK(c.lit_da_lut[0] == float(0x123456));
+        // The attenuated light's ambient is added per fragment, not to the constant part.
+        CHECK(c.lit_atten[1][0] == amb[0] && c.lit_atten[1][1] == amb[1] &&
+              c.lit_atten[1][2] == amb[2]);
+        CHECK(c.lit_primary[0] == 0x10 / 255.0f);
+      } else {
+        CHECK(c.lit_atten[1][0] == 0 && c.lit_primary[0] > 0x60 / 255.0f);
+      }
+    }
+    // Attenuation whose light has only an ambient colour: the light is still evaluated.
+    {
+      pica::Gpu g;
+      point(g, on);
+      set(g, pica::light_reg(2) + 2, 0);
+      pica::Combiner c;
+      CHECK(pica::combiner_config(g, &c) == pica::kNumRegs && (c.lit_shape & pica::kLitPoint) &&
+            c.lit_light[1][3] == 1);
+    }
+    // What stops: bits above 19, an exponent of 127.
+    const struct {
+      uint32_t reg, value;
+      const char* why;
+    } bad[] = {
+        {pica::light_reg(2) + 10, 1u << 20, kUnlisted},
+        {pica::light_reg(2) + 11, 0x8003F000, kUnlisted},
+        {pica::light_reg(2) + 10, 0x7F000, "is infinite or NaN"},
+        {pica::light_reg(2) + 11, 0xFF001, "is infinite or NaN"},
+    };
+    for (const auto& t : bad) {
+      pica::Gpu g;
+      point(g, on);
+      set(g, t.reg, t.value);
+      pica::Combiner c;
+      CHECK(pica::combiner_config(g, &c) == t.reg && c.stop_why != nullptr &&
+            strcmp(c.stop_why, t.why) == 0);
+    }
+    // Two attenuated lights: one table serves both only while DA2 and DA5 hold the same words.
+    {
+      pica::Gpu g;
+      point(g, on & ~(1u << 29));
+      set(g, 0x1C2, 1);
+      set(g, 0x1D9, 0x52);
+      set(g, pica::light_reg(5) + 9, 0);
+      set(g, 0x1C5, 21u << 8);
+      set(g, 0x1C8, 0x123456);
+      pica::Combiner c;
+      CHECK(pica::combiner_config(g, &c) == pica::kNumRegs && c.lit);
+      set(g, 0x1C5, 21u << 8 | 200);
+      set(g, 0x1C8, 1);
+      CHECK(pica::combiner_config(g, &c) == 0x1C4 && c.stop_why != nullptr &&
+            strcmp(c.stop_why,
+                   "enables distance attenuation with tables that differ between lights: not "
+                   "implemented") == 0);
+    }
+    // A light whose vector only Fresnel reads, its colours 0: attenuation on changes neither
+    // the shape nor what the program is given.
+    {
+      uint32_t shape[2];
+      for (int att = 0; att < 2; ++att) {
+        pica::Gpu g;
+        point(g, att ? on & ~(1u << 19) : kConfig1 & ~(1u << 19));
+        for (uint32_t k = 0; k < 4; ++k) set(g, pica::light_reg(2) + k, 0);
+        set(g, 0x1C3, kConfig0 | 1u << 2 | 1u << 4);
+        set(g, 0x1D1, 0);
+        pica::Combiner c;
+        const uint32_t got = pica::combiner_config(g, &c);
+        if (got != pica::kNumRegs)
+          printf("FR point %d: 0x%03X %s\n", att, got, c.stop_why ? c.stop_why : "-");
+        CHECK(got == pica::kNumRegs && c.lit && c.lit_atten[0][2] == 0);
+        shape[att] = c.lit_shape;
+      }
+      CHECK(shape[0] == shape[1] && (shape[0] & pica::kLitPositional) != 0 &&
+            (shape[0] & pica::kLitPoint) == 0);
     }
   }
   // The two enable registers neither on nor off: the stage, with no reason (as before); values
