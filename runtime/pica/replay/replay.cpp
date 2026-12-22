@@ -260,7 +260,9 @@ uint32_t physical(uint32_t addr) {
 // a transfer's output in either; a writer's `bytes`, when known (a MEMORY record), let a fill of a
 // held colour buffer clear it in GL. False when the targets cannot (a write over draws not
 // flushed).
-bool sync(State& s, uint32_t addr, uint32_t size, bool write, const uint8_t* bytes = nullptr) {
+bool sync(State& s, uint32_t addr, uint32_t size, bool write, const uint8_t* bytes = nullptr,
+          const char* who = nullptr) {
+  if (who != nullptr) s.targets->asked_by(who);
   return s.targets->sync(physical(addr), size, write, bytes);
 }
 
@@ -381,7 +383,8 @@ bool act(State& s, const uint8_t* r, uint32_t k, uint32_t index, bool* stop) {
       // downscale: nothing is read back.
       bool in_gl = false;
       if (!s.targets->transfer(t, physical(w[1]), in_bytes, physical(w[2]), out_bytes, &in_gl) ||
-          (!in_gl && (!sync(s, w[1], in_bytes, false) || !sync(s, w[2], out_bytes, true)))) {
+          (!in_gl && (!sync(s, w[1], in_bytes, false, nullptr, "CPU DisplayTransfer source") ||
+                      !sync(s, w[2], out_bytes, true, nullptr, "CPU DisplayTransfer destination")))) {
         if (s.targets->gl_failure() != nullptr) {  // ours, not the game's: a FAIL
           *stop = false;
           return bad("GL: frame %u GX DisplayTransfer: %s", k, s.targets->gl_failure());
@@ -391,6 +394,8 @@ bool act(State& s, const uint8_t* r, uint32_t k, uint32_t index, bool* stop) {
         return bad("pica: STOP GX DisplayTransfer into render targets not flushed frame %u", k);
       }
       if (!in_gl) {
+        profile::record(profile::kCpuTransfers, "DisplayTransfer %ux%u to %ux%u flags 0x%08X: %s",
+                        t.in_w, t.in_h, t.out_w, t.out_h, t.flags, s.targets->declined());
         profile::Scope transfer(profile::kTransfer);
         pica::display_transfer(t, from, to);
       }
@@ -421,7 +426,8 @@ bool act(State& s, const uint8_t* r, uint32_t k, uint32_t index, bool* stop) {
       bool in_gl = false;
       if (!s.targets->texture_copy(c, physical(w[1]), in_bytes, physical(w[2]), out_bytes,
                                    &in_gl) ||
-          (!in_gl && (!sync(s, w[1], in_bytes, false) || !sync(s, w[2], out_bytes, true)))) {
+          (!in_gl && (!sync(s, w[1], in_bytes, false, nullptr, "CPU TextureCopy source") ||
+                      !sync(s, w[2], out_bytes, true, nullptr, "CPU TextureCopy destination")))) {
         if (s.targets->gl_failure() != nullptr) {  // ours, not the game's: a FAIL
           *stop = false;
           return bad("GL: frame %u GX TextureCopy: %s", k, s.targets->gl_failure());
@@ -431,6 +437,8 @@ bool act(State& s, const uint8_t* r, uint32_t k, uint32_t index, bool* stop) {
         return bad("pica: STOP GX TextureCopy into render targets not flushed frame %u", k);
       }
       if (!in_gl) {
+        profile::record(profile::kCpuTransfers, "TextureCopy 0x%X in 0x%08X out 0x%08X: %s", c.size,
+                        c.in_dim, c.out_dim, s.targets->declined());
         {
           profile::Scope transfer(profile::kTransfer);
           pica::texture_copy(c, from, to);
@@ -493,7 +501,7 @@ bool act(State& s, const uint8_t* r, uint32_t k, uint32_t index, bool* stop) {
     return bad("pica: STOP MEMORY 0x%08X+0x%X outside VRAM and the linear heap frame %u", addr,
                size, k);
   }
-  if (!sync(s, addr, size, true, r + 16)) {
+  if (!sync(s, addr, size, true, r + 16, "memory record")) {
     *stop = s.targets->gl_failure() == nullptr;
     if (!*stop)
       return bad("GL: frame %u MEMORY 0x%08X+0x%X: %s", k, addr, size, s.targets->gl_failure());
@@ -586,7 +594,8 @@ bool write_screens(State& s, const Shot& shot, uint32_t k) {
       printf("pica-replay: wrote %s %ux%u\n", shot.path[i], w, h);
       continue;
     }
-    const bool synced = sync(s, s.screen_addr[i], kRowPixels * 3 * kRows[i], false);
+    const bool synced =
+        sync(s, s.screen_addr[i], kRowPixels * 3 * kRows[i], false, nullptr, "screenshot");
     if (!synced && s.targets->stop_case() != nullptr)
       return bad("pica: STOP %s screen %s frame %u", kScreen[i], s.targets->stop_case(), k);
     if (!synced)
@@ -818,7 +827,8 @@ const uint8_t* session_screen(Session* session, int screen, uint32_t* rows) {
   State& s = session->s;
   *rows = kRows[screen];
   if (s.screen[screen] == nullptr) return nullptr;
-  if (!sync(s, s.screen_addr[screen], kRowPixels * 3 * kRows[screen], false)) {
+  if (!sync(s, s.screen_addr[screen], kRowPixels * 3 * kRows[screen], false, nullptr,
+            "screen read from memory (digest)")) {
     if (s.targets->stop_case() != nullptr)
       bad("pica: STOP %s screen %s", kScreen[screen], s.targets->stop_case());
     else

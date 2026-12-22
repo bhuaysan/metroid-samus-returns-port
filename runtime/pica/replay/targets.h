@@ -176,16 +176,17 @@ class Targets final : public pica::Renderer {
   // to `out_bytes` at `dst`, which do not overlap. A source held at a scale gives an output held
   // at that scale (targets.cpp, kTransferFragment; a halved source twice a screen's width: at the
   // panel's size, transfer()). When its source is a colour buffer held at `src`, width t.in_w and
-  // its scale, flushed, not drawn into since and not yet in VRAM, whose held rows contain all of
-  // the transfer's input rows (memory row r is GL row gh - 1 - r: the input's rows lie at the top
-  // of the held texture in memory order), and nothing else held in GL shares a byte with the
+  // its scale, flushed, not drawn into since and not yet in VRAM, whose held rows contain all
+  // the input rows the transfer reads - its first out_h - (memory row r is GL row gh - 1 - r: the
+  // input's rows lie at the top of the held texture in memory order), and nothing else held in GL
+  // shares a byte with those rows of the
   // source or a held buffer with the destination, a tiled RGBA8 to linear RGB8 transfer runs in
   // GL: from the top rows of that buffer into a texture that holds the output until sync() or
   // finish() writes it to memory; *done is set. A tiled to tiled RGBA8 to RGBA8 transfer with the
   // 2x2 downscale whose input tiles lie in owed held copies (whole tile rows of an RGBA8 copy, its
   // tile-row stride the transfer's) runs in GL as well: bytes the copies cover come from their
   // textures, the rest from memory, into a Copy held like a TextureCopy's destination until sync()
-  // or finish(); *done is set. A held source that lacks some input rows, a set-aside copy, a held
+  // or finish(); *done is set. A held source that lacks some of those rows, a set-aside copy, a held
   // copy of any other shape, or any other transfer shape runs on the CPU. A tiled RGBA4 to linear
   // RGBA4 transfer, and a tiled to tiled RGBA8 to RGBA8 transfer with the 2x2 downscale, from such
   // a held colour-buffer source stop by name (stop_case()) instead of running on the CPU.
@@ -193,6 +194,12 @@ class Targets final : public pica::Renderer {
   // False when GL fails (gl_failure()) or it stops by name (stop_case()).
   bool transfer(const pica::Transfer& t, uint32_t src, uint32_t in_bytes, uint32_t dst,
                 uint32_t out_bytes, bool* done);
+
+  // For the counts (profile.h, Tally): who makes the next sync(), a string that outlives it; a
+  // read-back it causes is counted under it. Without one, sync() names it by its arguments.
+  void asked_by(const char* who) { asker_ = who; }
+  // After transfer() or texture_copy() returned with *done false: what kept it from GL.
+  const char* declined() const { return declined_; }
 
   // The screen whose framebuffer is `rows` rows of 240 pixels B, G, R at physical `addr`
   // (replay.h, session_screen) as a GL texture 240 x `rows`: texel (p, r) pixel p of row r,
@@ -326,6 +333,9 @@ class Targets final : public pica::Renderer {
     uint32_t addr = 0, bytes = 0, width = 0, rows = 0, texture = 0, fbo = 0, gw = 0, gh = 0;
     Scale scale;
     bool owed = false;
+    // Written out with the texel the source's own reduction would take on a border (targets.cpp,
+    // kDownFragment).
+    bool mirrored = false;
     uint64_t made = 0;
   };
   uint8_t* memory(uint32_t addr, uint32_t size) const;
@@ -352,10 +362,11 @@ class Targets final : public pica::Renderer {
   void allocate(Surface& x, bool depth, uint32_t gw, uint32_t gh);
   // Writes what a flush left in `u` to VRAM.
   bool write_back(Surface& u);
-  // Clears the colour surface `u` in GL to the GL word `rgba` (R in its low byte).
-  bool clear_colour(Surface& u, uint32_t rgba);
+  // Clears the colour surface `u` in GL to the GL word `rgba` (R in its low byte). With
+  // `loading` (bind()'s load) no error is checked here and only the draw framebuffer is bound.
+  bool clear_colour(Surface& u, uint32_t rgba, bool loading = false);
   // Clears the depth surface `u` in GL to the VRAM word `word` (depth 0 or 0xFFFFFF only).
-  bool clear_depth(Surface& u, uint32_t word);
+  bool clear_depth(Surface& u, uint32_t word, bool loading = false);
   // `u` owes VRAM a flush's bytes and was drawn into since.
   static bool after_flush(const Surface& u) { return u.unwritten && u.changed; }
   bool write_output(Output& o);
@@ -402,7 +413,7 @@ class Targets final : public pica::Renderer {
   // With `into` not 0 the reduction goes into that framebuffer object (RGBA8, w x h) instead and
   // nothing is read; `linear` may then be nullptr.
   bool read_colour(uint32_t texture, uint32_t w, uint32_t h, Scale scale, uint32_t* linear,
-                   uint32_t into = 0);
+                   uint32_t into = 0, bool mirrored = false);
   // One of the kPacks RGBA8 targets at w x h, (re)allocated when none is; under save().
   int pack_target(uint32_t w, uint32_t h);
   // gl_ok(): glGetError() == GL_NO_ERROR, keeping the first error's value for gl_line().
@@ -421,6 +432,15 @@ class Targets final : public pica::Renderer {
   uint32_t gl_error_ = 0;
   const char* gl_failure_ = nullptr;
   const char* stop_case_ = nullptr;
+  const char* asker_ = nullptr;     // asked_by()
+  const char* who_ = "?";           // who asked for the write-backs running
+  const char* declined_ = "";       // declined()
+  // Why no held colour buffer at `src` serves as a source `width` pixels wide with `rows` rows.
+  const char* source_refusal(uint32_t src, uint32_t width, uint32_t rows) const;
+  bool decline(const char* why) {
+    declined_ = why;
+    return true;
+  }
   char stop_line_[96] = {};
   bool depth_model();
   bool check(uint32_t first, uint32_t count, uint32_t step);

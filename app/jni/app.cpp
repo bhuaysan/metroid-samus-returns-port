@@ -3062,6 +3062,12 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       char overlaps_line[1024];
       profile::format_overlaps(overlaps_line, sizeof overlaps_line);
       LOG("MEASURE %s", overlaps_line);
+      for (int i = 0; i < profile::kTallies; ++i) {
+        // A log line is cut at about 4 kB (logcat); the keys are few.
+        char line[4000];
+        profile::format_tally(line, sizeof line, static_cast<profile::Tally>(i));
+        LOG("MEASURE %s over %zu frames", line, nwork);
+      }
     }
     if (g_opt.profile != 0) {
       char changed[1024]; // per draw what changed since the draw before (profile.h)
