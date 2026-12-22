@@ -90,6 +90,18 @@ int main() {
       CHECK(p.skipped == (shade == 0 ? 1u : 0u));
     }
   }
+  {  // each eye's vertices in a place of its own: the same bytes are the same, others are not
+    for (int shade = 0; shade < 2; ++shade) {
+      Eyes e;
+      e.vertices();
+      e.vertices(uint8_t(shade), 0x400);
+      e.clear();
+      e.draw(0, 10, 10);
+      e.vertex_offset = 0x400;
+      e.draw(1, 10, 10);
+      CHECK(plan_of(e).skipped == (shade == 0 ? 1u : 0u));
+    }
+  }
   {  // copies of equal buffers are equal textures; the eyes sample each other's
     Eyes e;
     e.vertices();

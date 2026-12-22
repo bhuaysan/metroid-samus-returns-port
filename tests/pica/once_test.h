@@ -31,9 +31,11 @@ struct Eyes {
   st::List l;
   uint32_t lists = 0;
   bool begun = false;
+  // Where the next draws' vertices lie (the game writes some quads once for each eye).
+  uint32_t vertex_offset = 0;
   int depth_from = -1;  // the eye whose depth buffer the next draws use, -1 their own
 
-  void vertices(uint8_t shade = 0) {
+  void vertices(uint8_t shade = 0, uint32_t at = 0) {
     static const uint16_t index[6] = {0, 1, 2, 0, 2, 3};
     float v[4][8];
     const float xs[4] = {-1.0f, -0.5f, -0.5f, -1.0f}, ys[4] = {-1.0f, -1.0f, -0.5f, -0.5f};
@@ -44,7 +46,7 @@ struct Eyes {
     }
     f.memory_bytes(virt(kIndices), index, sizeof index);
     // A record's bytes live in the frame: each call is a record of its own.
-    f.memory_bytes(virt(kVertices), v, sizeof v);
+    f.memory_bytes(virt(kVertices + at), v, sizeof v);
   }
   void fill(uint32_t phys, uint32_t word, uint32_t bytes = kBytes) {
     std::vector<uint32_t> w(bytes / 4, word);
@@ -91,6 +93,7 @@ struct Eyes {
       l.put(0x08E, 0);
     }
     // Depth falls with y, so that Less lets a draw over another through or not by its place.
+    l.put(0x203, kVertices + vertex_offset - 0x18010000);
     l.uniform(20, float(x) / (kDrawW / 2), float(y) / (kDrawH / 2));
     l.draw();
     l.put(0x111, 1);

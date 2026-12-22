@@ -137,6 +137,18 @@ int main() {
                                                : what == 1 ? "a vertex byte" : "a texture");
     CHECK(c.skipped == 0);
   }
+  for (int shade = 0; shade < 2; ++shade) {  // each eye's vertices in a place of its own
+    Eyes e;
+    e.vertices();
+    e.vertices(uint8_t(shade * 200), 0x400);
+    e.clear();
+    e.draw(0, 10, 10);
+    e.vertex_offset = 0x400;
+    e.draw(1, 10, 10);
+    shown(e);
+    const once::Counts c = same({e.record(0)}, shade == 0 ? "two places" : "two places, two shades");
+    CHECK(c.skipped == (shade == 0 ? 1u : 0u));
+  }
   {  // the start content differs
     Eyes e;
     e.vertices();

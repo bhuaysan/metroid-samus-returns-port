@@ -54,6 +54,22 @@ constexpr Excluded kExcluded[] = {
     {0x11C, 0x11D, "the targets' addresses: their contents' numbers stand in their place"},
     {0x1C5, 0x1C5, "the lighting tables' port: the tables themselves are hashed"},
     {0x1C8, 0x1CF, "the lighting tables' port: the tables themselves are hashed"},
+    // Where the vertices and indices lie: what they hold stands for it (bytes_number()). The
+    // arrays' layout stays.
+    {0x200, 0x200, "the vertex arrays' base"},
+    {0x203, 0x203, "a vertex array's offset"},
+    {0x206, 0x206, "a vertex array's offset"},
+    {0x209, 0x209, "a vertex array's offset"},
+    {0x20C, 0x20C, "a vertex array's offset"},
+    {0x20F, 0x20F, "a vertex array's offset"},
+    {0x212, 0x212, "a vertex array's offset"},
+    {0x215, 0x215, "a vertex array's offset"},
+    {0x218, 0x218, "a vertex array's offset"},
+    {0x21B, 0x21B, "a vertex array's offset"},
+    {0x21E, 0x21E, "a vertex array's offset"},
+    {0x221, 0x221, "a vertex array's offset"},
+    {0x224, 0x224, "a vertex array's offset"},
+    {0x227, 0x227, "the index buffer's offset (its bit 31, 16-bit indices, is required)"},
     {0x22E, 0x22F, "DRAWARRAYS and DRAWELEMENTS: the triggers"},
     {0x231, 0x231, "VTX_FUNC: clears the post-vertex cache, which the port does not keep"},
     {0x232, 0x235, "the fixed attributes' port: the values the draw decodes are hashed"},
@@ -71,6 +87,18 @@ struct Unit {
 constexpr Unit kUnits[3] = {{0x081, 0x08E, 0x085}, {0x091, 0x096, 0x095}, {0x099, 0x09E, 0x09D}};
 
 }  // namespace
+
+uint64_t Planner::bytes_number(uint32_t addr, uint32_t size) {
+  const uint64_t n = store_.number(addr, size);
+  if (size > kByContent) return n;
+  auto found = bytes_.find({addr, size});
+  if (found != bytes_.end() && found->second.first == n) return found->second.second;
+  scratch_.resize(size);
+  const uint64_t h =
+      store_.read(addr, size, scratch_.data()) ? content::hash(4, scratch_.data(), size) : n;
+  bytes_[{addr, size}] = {n, h};
+  return h;
+}
 
 int Planner::buffer(uint32_t addr, uint32_t width, uint32_t height, bool depth) {
   for (size_t i = 0; i < buffers_.size(); ++i) {
@@ -238,7 +266,7 @@ bool Planner::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t*) {
   if (indexed) {
     const uint32_t lo = seen.lo, hi = seen.hi;
     reads_.push_back({d.index_addr, d.count * 2});
-    key = content::mix(key, index_n);
+    key = content::mix(key, bytes_number(d.index_addr, index_bytes));
     for (uint32_t b = 0; b < 12; ++b) {
       if (!d.buffer[b].used) continue;
       const uint64_t first = uint64_t(d.buffer[b].addr) + uint64_t(lo) * d.buffer[b].stride;
@@ -248,7 +276,7 @@ bool Planner::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t*) {
         continue;
       }
       reads_.push_back({uint32_t(first), uint32_t(size)});
-      key = content::mix(key ^ b, store_.number(uint32_t(first), uint32_t(size)));
+      key = content::mix(key ^ b, bytes_number(uint32_t(first), uint32_t(size)));
     }
   } else {
     refuse("indices the GPU made");
@@ -460,6 +488,7 @@ void Planner::plan(const uint8_t* frame, uint32_t size, const pica::Gpu& gpu,
   calls_.clear();
   events_ = 0;
   memset(indices_, 0, sizeof indices_);
+  bytes_.clear();
   pair_ = {};
   dirty_ = false;
   for (uint32_t p = 16; p < size && refusal_ == nullptr; p += u32(frame + p + 4)) {

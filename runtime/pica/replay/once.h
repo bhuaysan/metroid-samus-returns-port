@@ -12,6 +12,8 @@
 
 #include <stdint.h>
 
+#include <map>
+#include <utility>
 #include <vector>
 
 #include "content.h"
@@ -89,6 +91,11 @@ class Planner final : public pica::Renderer {
   void refuse(const char* why) {
     if (refusal_ == nullptr) refusal_ = why;
   }
+  // The number of vertex or index data for a draw's number. Up to kByContent bytes it is the
+  // bytes' hash, so that the same data in two places is the same: the game writes some quads once
+  // for each eye. Larger ranges keep the store's number.
+  static constexpr uint32_t kByContent = 16u << 10;
+  uint64_t bytes_number(uint32_t addr, uint32_t size);
   int buffer(uint32_t addr, uint32_t width, uint32_t height, bool depth);
   // The event that reads `reads` and writes `writes`: the mirrors' items, and every buffer's
   // number after it where it changed. `source`: the one range a TextureCopy or DisplayTransfer
@@ -110,6 +117,8 @@ class Planner final : public pica::Renderer {
   std::vector<Call> calls_;
   std::vector<Range> reads_, writes_;
   std::vector<uint8_t> scratch_;
+  // bytes_number() of the frame by range: (store number, result).
+  std::map<std::pair<uint32_t, uint32_t>, std::pair<uint64_t, uint64_t>> bytes_;
   // The least and greatest index of index ranges read before, by place, count and content: both
   // eyes, and many draws, use the same ones.
   struct Indices {
