@@ -139,9 +139,10 @@ class Planner final : public pica::Renderer {
     uint32_t lo, hi;
   };
   Indices indices_[64] = {};
-  // The lighting tables' hash, made again only when they change.
-  std::vector<uint32_t> light_;
+  // The lighting tables' hash, made again only when they change (Gpu::lighting_changes()).
   uint64_t light_hash_ = 0;
+  uint32_t light_changes_ = 0;
+  bool light_hashed_ = false;
   uint32_t events_ = 0;
   // The pair of the last draw, and whether a draw into it has not been flushed yet: the replay
   // stops at a switch away from it, and at reads of it.

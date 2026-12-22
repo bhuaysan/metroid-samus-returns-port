@@ -226,11 +226,12 @@ bool Planner::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t*) {
     if (d.attr[i].fixed) key = content::hash(key ^ i, d.attr[i].value, sizeof d.attr[i].value);
   key = content::hash(key, gpu.fog_table(), pica::kFogEntries * 4);
   if (pica::lighting_on(gpu)) {
-    // Comparing 24 KiB is far quicker than hashing them, and they seldom change.
-    constexpr size_t kBytes = size_t(pica::kLightTables) * pica::kLightEntries * 4;
-    if (light_.empty() || memcmp(light_.data(), gpu.lighting_table(0), kBytes) != 0) {
-      light_.assign(gpu.lighting_table(0), gpu.lighting_table(0) + kBytes / 4);
-      light_hash_ = content::hash(2, light_.data(), kBytes);
+    // 24 KiB that seldom change.
+    if (!light_hashed_ || light_changes_ != gpu.lighting_changes()) {
+      light_hash_ = content::hash(2, gpu.lighting_table(0),
+                                  size_t(pica::kLightTables) * pica::kLightEntries * 4);
+      light_changes_ = gpu.lighting_changes();
+      light_hashed_ = true;
     }
     key = content::mix(key, light_hash_);
   }
