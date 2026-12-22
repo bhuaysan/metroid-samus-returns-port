@@ -33,6 +33,8 @@ struct Eyes {
   bool begun = false;
   // Where the next draws' vertices lie (the game writes some quads once for each eye).
   uint32_t vertex_offset = 0;
+  // The next draws' buffer height when not kDrawH: the same place bound at another height.
+  uint32_t height = 0;
   int depth_from = -1;  // the eye whose depth buffer the next draws use, -1 their own
 
   void vertices(uint8_t shade = 0, uint32_t at = 0) {
@@ -82,6 +84,7 @@ struct Eyes {
     l.put(0x11C, kDepth[depth_from >= 0 ? depth_from : eye] >> 3);
     // A draw against the other eye's depth buffer only reads it: no test, no write.
     l.put(0x107, depth_from >= 0 ? 0x0F00 : 0x1F41);
+    l.put(0x115, depth_from >= 0 ? 0 : 0x2);  // DEPTHBUFFER_WRITE
     l.put(0x080, texture != 0 ? 0x1001 : 0x1000);
     l.put(0x0C0, texture != 0 ? 0x00030003 : 0);
     for (uint32_t s = 1; s < 6; ++s) l.put(s < 4 ? 0x0C0 + 8 * s : 0x0F0 + 8 * (s - 4), 0x000F000F);
@@ -92,6 +95,11 @@ struct Eyes {
       l.put(0x085, texture >> 3);
       l.put(0x08E, 0);
     }
+    const uint32_t h = height != 0 ? height : kDrawH;
+    const uint32_t dim = 1u << 24 | (h - 1) << 12 | kDrawW;
+    l.put(0x11E, dim);
+    l.put(0x06E, dim);
+    l.put(0x043, st::f24(float(h) / 2));
     // Depth falls with y, so that Less lets a draw over another through or not by its place.
     l.put(0x203, kVertices + vertex_offset - 0x18010000);
     l.uniform(20, float(x) / (kDrawW / 2), float(y) / (kDrawH / 2));

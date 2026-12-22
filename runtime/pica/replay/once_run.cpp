@@ -70,6 +70,9 @@ bool Run::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   const uint32_t event = next_++;
   if (event < plan_.skip.size() && plan_.skip[event] != 0) {
     ++counts_.skipped;
+    if (!targets_->passed_over(gpu) && failure_ == nullptr)
+      failure_ = targets_->gl_failure() != nullptr ? targets_->gl_failure()
+                                                   : "a buffer could not be set aside";
     return true;
   }
   return to_->draw(gpu, d, stop);

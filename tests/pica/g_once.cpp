@@ -10,6 +10,7 @@
 #include "egl.h"
 #include "once_test.h"
 #include "pipeline.h"
+#include "profile.h"
 #include "replay.h"
 #include "targets.h"
 
@@ -19,15 +20,23 @@ using namespace ot;
 
 using Frames = std::vector<std::vector<uint8_t>>;
 
+uint64_t read_backs;  // in the last run()'s frames
+char read_back_line[1024];
+
 std::vector<uint8_t> run(const Frames& frames, bool on, once::Counts* counts) {
   pipeline::levers = on ? 0 : pipeline::kLeverBothEyes;
   Session* s = session_open();
   CHECK(s != nullptr);
+  profile::reset();
+  profile::on = true;
   for (uint32_t k = 0; k < frames.size(); ++k) {
     const int rc = session_frame(s, frames[k].data(), uint32_t(frames[k].size()), k, nullptr);
     if (rc != 0) printf("frame %u: %s\n", k, session_line(s));
     CHECK(rc == 0);
   }
+  profile::on = false;
+  read_backs = profile::tally(profile::kReadBacks);
+  profile::format_tally(read_back_line, sizeof read_back_line, profile::kReadBacks);
   *counts = session_once_counts(s);
   char path[] = "g_once.state";
   if (!session_save(s, path)) printf("%s\n", session_line(s));
@@ -55,7 +64,14 @@ once::Counts same(const Frames& frames, const char* name) {
     targets::native_screens = targets::twice_screens = twice == 1;
     once::Counts on;
     const std::vector<uint8_t> a = run(frames, true, &on);
+    const uint64_t with = read_backs;
+    char on_line[sizeof read_back_line];
+    memcpy(on_line, read_back_line, sizeof on_line);
     const std::vector<uint8_t> b = run(frames, false, &none);
+    // Leaving draws out takes no read-back that drawing them would not.
+    if (with > read_backs)
+      printf("%s (%dx): %s; drawn: %s\n", name, twice + 1, on_line, read_back_line);
+    CHECK(with <= read_backs);
     if (a != b) printf("%s (%dx): the states differ\n", name, twice + 1);
     CHECK(a == b);
     CHECK(none.skipped == 0 && none.frames == 0);
@@ -195,6 +211,24 @@ int main() {
     shown(e);
     const once::Counts c = same({e.record(0)}, "part and meet");
     CHECK(c.skipped == 6);
+  }
+  {  // the first eye's depth buffer bound beside the second eye's colour, then at another height
+    Eyes e;
+    e.vertices();
+    e.clear();
+    plain(e);
+    e.depth_from = 0;
+    e.draw(1, 80, 80);
+    e.draw(0, 80, 80);
+    e.depth_from = -1;
+    shown(e);  // copies of the colour stay, the colour is filled, and only the depth is owed
+    e.fill(kColour[0], 0);
+    e.height = 240;  // as the game's bottom screen: no depth test, no depth write
+    e.depth_from = 0;
+    e.draw(0, 20, 20);
+    e.depth_from = -1;
+    e.height = 0;
+    CHECK(same({e.record(0)}, "another height").skipped == 4);
   }
   {  // the second buffer kept into the next frame, which draws on it without a fill
     Eyes e;

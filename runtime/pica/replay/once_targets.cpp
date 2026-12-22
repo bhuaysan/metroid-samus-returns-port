@@ -35,6 +35,30 @@ bool Targets::pending(uint32_t addr, uint32_t size) const {
   return false;
 }
 
+bool Targets::passed_over(const pica::Gpu& gpu) {
+  pica::Framebuffer fb;
+  if (pica::framebuffer(gpu, &fb) != pica::kNumRegs) return true;
+  const uint32_t at[2] = {fb.colour_addr, fb.depth_addr};
+  for (int b = 0; b < 2; ++b)
+    for (int u = 0; u < kSurfaces; ++u) {
+      Surface& x = surf_[u];
+      if (!x.held || x.aside || !x.unwritten || x.depth != (b == 1) || x.addr != at[b] ||
+          x.width != fb.width || x.height != fb.height)
+        continue;
+      bool same_partner = false;
+      for (const Set& s : set_)
+        same_partner |= s.held && s.made == x.pair && surf(s, 1 - b).addr == at[1 - b];
+      if (same_partner) continue;
+      held();  // the pipeline's held draws first (before_gl)
+      gl_failure_ = stop_case_ = nullptr;
+      Entry entry(*this, "passed over");
+      const int keep[2] = {u, u};
+      if (!set_aside(u, keep)) return false;
+      x.pair = 0;
+    }
+  return true;
+}
+
 bool Targets::mirror(bool depth, uint32_t from, uint32_t to, uint32_t width, uint32_t height,
                      bool swap, bool* by_memory) {
   held();  // the pipeline's held draws first (before_gl)
@@ -56,7 +80,10 @@ bool Targets::mirror(bool depth, uint32_t from, uint32_t to, uint32_t width, uin
     uint8_t* src = memory(from, bytes);
     uint8_t* dst = memory(to, bytes);
     if (src == nullptr || dst == nullptr) return false;
-    if (!sync(from, bytes, false) || !sync(to, bytes, true)) return false;
+    asked_by("draw-once source (GL holds none)");
+    if (!sync(from, bytes, false)) return false;
+    asked_by("draw-once destination (GL holds no source)");
+    if (!sync(to, bytes, true)) return false;
     memcpy(dst, src, bytes);
     if (watcher_ != nullptr) watcher_->written(to, bytes);
     *by_memory = true;
@@ -77,6 +104,7 @@ bool Targets::mirror(bool depth, uint32_t from, uint32_t to, uint32_t width, uin
   for (const Output& o : output_) other |= o.owed && overlap(to, bytes, o.addr, o.bytes);
   for (const Copy& c : copy_) other |= c.owed && overlap(to, bytes, c.addr, c.bytes);
   if (other) {
+    asked_by("draw-once over other bytes in GL");
     if (!sync(to, bytes, true)) return false;
     b = find(to);
   }

@@ -234,6 +234,11 @@ class Targets final : public pica::Renderer {
   // instead of copying. False when GL fails (gl_failure()) or a sync() refuses.
   bool mirror(bool depth, uint32_t from, uint32_t to, uint32_t width, uint32_t height, bool swap,
               bool* by_memory);
+  // A draw into the buffers the registers name is left out. What bind() would have done for
+  // them that a later reader depends on is done: a buffer that owes VRAM a flush's bytes from a
+  // pair with another partner has them set aside in GL (set_aside()), so that a bind at another
+  // height takes its rows in GL instead of reading them back. False when GL fails.
+  bool passed_over(const pica::Gpu& gpu);
 
   // After sync(), bind(), invalidate(), transfer(), screen_texture() or finish() failed: what GL
   // could not do (a name, e.g. "the depth/stencil read-back's shader does not compile"), or
