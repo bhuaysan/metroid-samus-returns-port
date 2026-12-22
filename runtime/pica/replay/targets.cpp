@@ -186,17 +186,22 @@ const char* const kTransferDown2Fragment =
 // A colour buffer held at a scale, reduced to 1x before it reaches memory: what leaves GL for
 // guest memory is first reduced on the GPU, taking the scaled pixel nearest to the 1x pixel's
 // centre - the one that holds it, as kPackFragment fetches. The texel's bytes are written back
-// unchanged (b / 255 into a UNORM8 channel stores b, the premise above).
+// unchanged (b / 255 into a UNORM8 channel stores b, the premise above). With down_mirror 1,
+// along y, a 1x pixel centre on the border of two texels takes the lower one: a transfer's output
+// reads its source's rows in reverse (kTransferFragment), so that is the texel the source's own
+// reduction takes (Targets::Output::mirrored).
 const char* const kDownFragment =
     "#version 310 es\n"
     "precision highp float;\n"
     "precision highp int;\n"
     "uniform highp sampler2D down_in;\n"
     "uniform ivec4 down_scale;\n"
+    "uniform int down_mirror;\n"
     "out vec4 down_out;\n"
     "void main() {\n"
     "  ivec2 c = 2 * ivec2(gl_FragCoord.xy) + 1;\n"
-    "  ivec2 at = ivec2(c.x * down_scale.x / (2 * down_scale.y), c.y * down_scale.z / (2 * down_scale.w));\n"
+    "  ivec2 at = ivec2(c.x * down_scale.x / (2 * down_scale.y),\n"
+    "                   (c.y * down_scale.z - down_mirror) / (2 * down_scale.w));\n"
     "  down_out = texelFetch(down_in, at, 0);\n"
     "}\n";
 
@@ -368,7 +373,7 @@ int Targets::pack_target(uint32_t w, uint32_t h) {
 }
 
 bool Targets::read_colour(uint32_t texture, uint32_t w, uint32_t h, Scale scale, uint32_t* linear,
-                          uint32_t into) {
+                          uint32_t into, bool mirrored) {
   if (!passes()) return false;
   Saved saved;
   save(&saved);  // leaves unit kPackUnit active
@@ -382,6 +387,7 @@ bool Targets::read_colour(uint32_t texture, uint32_t w, uint32_t h, Scale scale,
   glUniform1i(glGetUniformLocation(down_program_, "down_in"), GLint(kPackUnit));
   glUniform4i(glGetUniformLocation(down_program_, "down_scale"), GLint(scale.xn), GLint(scale.xd),
               GLint(scale.yn), GLint(scale.yd));
+  glUniform1i(glGetUniformLocation(down_program_, "down_mirror"), mirrored ? 1 : 0);
   if (ok) glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
   if (ok && into == 0) {
     glBindFramebuffer(GL_READ_FRAMEBUFFER, pack_fbo_[k]);
@@ -1668,6 +1674,9 @@ bool Targets::transfer(const pica::Transfer& t, uint32_t src, uint32_t in_bytes,
     o.addr = dst, o.width = out_w, o.rows = t.out_h, o.bytes = out_bytes, o.gw = gw, o.gh = gh;
   }
   o.scale = scale;
+  // A source that lacks input rows the transfer does not read: before it ran here, the source was
+  // read back at 1x and the CPU made the output from those bytes. The write-out gives the same.
+  o.mirrored = surf_[i].height < t.in_h;
   glBindFramebuffer(GL_FRAMEBUFFER, o.fbo);
   bool ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
   glViewport(0, 0, GLsizei(gw), GLsizei(gh));
@@ -1726,7 +1735,7 @@ bool Targets::write_output(Output& o) {
     ok = gl_ok();
   } else {  // held at a scale: reduced to 1x on the GPU first
     profile::Scope scope(profile::kReadColour);
-    ok = read_colour(o.texture, o.width, o.rows, o.scale, linear);
+    ok = read_colour(o.texture, o.width, o.rows, o.scale, linear, 0, o.mirrored);
   }
   if (ok) {
     const uint8_t* p = reinterpret_cast<const uint8_t*>(linear);

@@ -333,6 +333,9 @@ class Targets final : public pica::Renderer {
     uint32_t addr = 0, bytes = 0, width = 0, rows = 0, texture = 0, fbo = 0, gw = 0, gh = 0;
     Scale scale;
     bool owed = false;
+    // Written out with the texel the source's own reduction would take on a border (targets.cpp,
+    // kDownFragment).
+    bool mirrored = false;
     uint64_t made = 0;
   };
   uint8_t* memory(uint32_t addr, uint32_t size) const;
@@ -410,7 +413,7 @@ class Targets final : public pica::Renderer {
   // With `into` not 0 the reduction goes into that framebuffer object (RGBA8, w x h) instead and
   // nothing is read; `linear` may then be nullptr.
   bool read_colour(uint32_t texture, uint32_t w, uint32_t h, Scale scale, uint32_t* linear,
-                   uint32_t into = 0);
+                   uint32_t into = 0, bool mirrored = false);
   // One of the kPacks RGBA8 targets at w x h, (re)allocated when none is; under save().
   int pack_target(uint32_t w, uint32_t h);
   // gl_ok(): glGetError() == GL_NO_ERROR, keeping the first error's value for gl_line().

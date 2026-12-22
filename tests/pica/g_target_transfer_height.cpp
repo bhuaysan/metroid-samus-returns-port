@@ -83,6 +83,16 @@ void run(bool scaled, uint32_t held_h, uint32_t in_h, uint32_t out_h, bool gl_pa
   glScissor(0, GLint(gh - band), GLsizei(gw), GLsizei(band));
   glClearColor(0x12 / 255.0f, 0x34 / 255.0f, 0x56 / 255.0f, 0x78 / 255.0f);
   glClear(GL_COLOR_BUFFER_BIT);
+  // At a scale, GL rows that alternate inside each 2x2 memory pixel: the output written out must
+  // take the same one of the two as the buffer's own reduction does.
+  if (scaled && out_h < in_h && held_h < in_h) {
+    glEnable(GL_SCISSOR_TEST);
+    for (uint32_t y = 0; y < 8; ++y) {
+      glScissor(0, GLint(gh - 40 + y), GLsizei(gw), 1);
+      glClearColor(float(y) / 255.0f, float(y & 1), 0.5f, 1.0f);
+      glClear(GL_COLOR_BUFFER_BIT);
+    }
+  }
   glDisable(GL_SCISSOR_TEST);
   put(g, 0x111, 1);
   CHECK(g.status().stop == pica::Stop::kNone);
