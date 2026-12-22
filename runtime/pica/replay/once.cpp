@@ -196,8 +196,15 @@ bool Planner::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t*) {
   for (uint32_t i = 0; i < d.attributes; ++i)
     if (d.attr[i].fixed) key = content::hash(key ^ i, d.attr[i].value, sizeof d.attr[i].value);
   key = content::hash(key, gpu.fog_table(), pica::kFogEntries * 4);
-  if (pica::lighting_on(gpu))
-    key = content::hash(key, gpu.lighting_table(0), pica::kLightTables * pica::kLightEntries * 4);
+  if (pica::lighting_on(gpu)) {
+    // Comparing 24 KiB is far quicker than hashing them, and they seldom change.
+    constexpr size_t kBytes = size_t(pica::kLightTables) * pica::kLightEntries * 4;
+    if (light_.empty() || memcmp(light_.data(), gpu.lighting_table(0), kBytes) != 0) {
+      light_.assign(gpu.lighting_table(0), gpu.lighting_table(0) + kBytes / 4);
+      light_hash_ = content::hash(2, light_.data(), kBytes);
+    }
+    key = content::mix(key, light_hash_);
+  }
   for (uint32_t n = 0; n < 3; ++n) {
     if (!(units >> n & 1)) continue;
     pica::TexUnit t;
@@ -213,17 +220,25 @@ bool Planner::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t*) {
     key = content::mix(key ^ n, store_.number(t.addr, t.bytes));
   }
   // The indices and the vertex arrays as far as they reach (pipeline.cpp, draw()).
-  scratch_.resize(size_t(d.count) * 2);
-  if (store_.read(d.index_addr, d.count * 2, scratch_.data())) {
-    uint32_t lo = 0xFFFF, hi = 0;
-    for (uint32_t i = 0; i < d.count; ++i) {
-      uint16_t x;
-      memcpy(&x, scratch_.data() + 2 * i, 2);
-      if (x < lo) lo = x;
-      if (x > hi) hi = x;
+  const uint32_t index_bytes = d.count * 2;
+  const uint64_t index_n = store_.number(d.index_addr, index_bytes);
+  Indices& seen = indices_[(d.index_addr >> 1 ^ d.count) % 64];
+  bool indexed = seen.count == d.count && seen.addr == d.index_addr && seen.n == index_n;
+  if (!indexed) {
+    scratch_.resize(index_bytes);
+    if (store_.read(d.index_addr, index_bytes, scratch_.data())) {
+      const uint16_t* x = reinterpret_cast<const uint16_t*>(scratch_.data());
+      uint16_t lo = 0xFFFF, hi = 0;
+      for (uint32_t i = 0; i < d.count; ++i) lo = std::min(lo, x[i]), hi = std::max(hi, x[i]);
+      // A number by address says nothing of another frame's bytes: the cache is the frame's.
+      seen = {d.index_addr, d.count, index_n, lo, hi};
+      indexed = true;
     }
+  }
+  if (indexed) {
+    const uint32_t lo = seen.lo, hi = seen.hi;
     reads_.push_back({d.index_addr, d.count * 2});
-    key = content::mix(key, store_.number(d.index_addr, d.count * 2));
+    key = content::mix(key, index_n);
     for (uint32_t b = 0; b < 12; ++b) {
       if (!d.buffer[b].used) continue;
       const uint64_t first = uint64_t(d.buffer[b].addr) + uint64_t(lo) * d.buffer[b].stride;
@@ -444,6 +459,7 @@ void Planner::plan(const uint8_t* frame, uint32_t size, const pica::Gpu& gpu,
   buffers_.clear();
   calls_.clear();
   events_ = 0;
+  memset(indices_, 0, sizeof indices_);
   pair_ = {};
   dirty_ = false;
   for (uint32_t p = 16; p < size && refusal_ == nullptr; p += u32(frame + p + 4)) {

@@ -66,6 +66,12 @@ class Store {
     const uint8_t* bytes = nullptr;
   };
   const uint8_t* at(uint32_t addr, uint32_t size) const;
+  // Calls f(address, length, bytes or nullptr, repeated word) over the parts of the range in
+  // order; false when a part's bytes are not known or f() is.
+  template <class F>
+  bool visit(uint32_t addr, uint32_t size, F f) const;
+  // The range holds exactly `bytes`.
+  bool same(uint32_t addr, uint32_t size, const uint8_t* bytes) const;
   // Removes what the pieces hold of [addr, end).
   void cut(uint32_t addr, uint32_t end);
   static void advance(Piece& p, uint32_t by);

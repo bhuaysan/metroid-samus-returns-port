@@ -110,6 +110,17 @@ class Planner final : public pica::Renderer {
   std::vector<Call> calls_;
   std::vector<Range> reads_, writes_;
   std::vector<uint8_t> scratch_;
+  // The least and greatest index of index ranges read before, by place, count and content: both
+  // eyes, and many draws, use the same ones.
+  struct Indices {
+    uint32_t addr, count;
+    uint64_t n;
+    uint32_t lo, hi;
+  };
+  Indices indices_[64] = {};
+  // The lighting tables' hash, made again only when they change.
+  std::vector<uint32_t> light_;
+  uint64_t light_hash_ = 0;
   uint32_t events_ = 0;
   // The pair of the last draw, and whether a draw into it has not been flushed yet: the replay
   // stops at a switch away from it, and at reads of it.

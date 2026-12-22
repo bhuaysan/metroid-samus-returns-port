@@ -31,6 +31,16 @@ uint64_t mix(uint64_t a, uint64_t b) {
 uint64_t hash(uint64_t seed, const void* data, size_t size) {
   const uint8_t* p = static_cast<const uint8_t*>(data);
   uint64_t h = mix(seed, size ^ kC);
+  // Large ranges in four lanes that do not wait for each other.
+  if (size >= 128) {
+    uint64_t lane[4] = {h, h ^ kA, h ^ kB, h ^ kC};
+    for (; size >= 64; p += 64, size -= 64) {
+      uint64_t w[8];
+      memcpy(w, p, 64);
+      for (int i = 0; i < 4; ++i) lane[i] = mix(w[2 * i] ^ lane[i], w[2 * i + 1]);
+    }
+    h = mix(mix(lane[0], lane[1]), mix(lane[2] ^ kA, lane[3]));
+  }
   for (; size >= 16; p += 16, size -= 16) {
     uint64_t w[2];
     memcpy(w, p, 16);
@@ -100,6 +110,57 @@ void Store::write(uint32_t addr, uint32_t size, uint64_t n) {
   pieces_.emplace(addr, p);
 }
 
+template <class F>
+bool Store::visit(uint32_t addr, uint32_t size, F f) const {
+  const uint32_t end = addr + size;
+  auto it = pieces_.upper_bound(addr);
+  if (it != pieces_.begin()) {
+    auto before = it;
+    --before;
+    if (before->second.end > addr) it = before;
+  }
+  uint32_t done = addr;
+  const auto memory = [&](uint32_t to) {
+    const uint8_t* m = at(done, to - done);
+    if (m == nullptr || (memory_.pending != nullptr && memory_.pending(memory_.ctx, done, to - done)))
+      return false;
+    if (!f(done, to - done, m, 0u)) return false;
+    done = to;
+    return true;
+  };
+  for (; it != pieces_.end() && it->first < end; ++it) {
+    if (it->first > done && !memory(it->first)) return false;
+    const Piece& p = it->second;
+    const uint32_t stop = p.end < end ? p.end : end;
+    if (p.kind == kNumber) return false;
+    if (!f(done, stop - done, p.kind == kBytes ? p.bytes + (done - it->first) : nullptr,
+           uint32_t(p.n)))
+      return false;
+    done = stop;
+  }
+  return done >= end || memory(end);
+}
+
+bool Store::same(uint32_t addr, uint32_t size, const uint8_t* bytes) const {
+  return visit(addr, size, [&](uint32_t from, uint32_t length, const uint8_t* now, uint32_t word) {
+    if (now != nullptr) return memcmp(now, bytes + (from - addr), length) == 0;
+    for (uint32_t a = from; a < from + length; ++a)
+      if (bytes[a - addr] != uint8_t(word >> (8 * (a % 4)))) return false;
+    return true;
+  });
+}
+
+bool Store::read(uint32_t addr, uint32_t size, uint8_t* out) const {
+  return visit(addr, size, [&](uint32_t from, uint32_t length, const uint8_t* now, uint32_t word) {
+    if (now != nullptr)
+      memcpy(out + (from - addr), now, length);
+    else
+      for (uint32_t a = from; a < from + length; ++a)
+        out[a - addr] = uint8_t(word >> (8 * (a % 4)));
+    return true;
+  });
+}
+
 void Store::write_bytes(uint32_t addr, uint32_t size, const uint8_t* bytes) {
   if (size == 0) return;
   Piece p;
@@ -111,8 +172,7 @@ void Store::write_bytes(uint32_t addr, uint32_t size, const uint8_t* bytes) {
   } else {
     // Bytes that are already there leave the content as it is (a FlushDataCache of unchanged
     // vertices).
-    std::vector<uint8_t> now(size);
-    if (read(addr, size, now.data()) && memcmp(now.data(), bytes, size) == 0) return;
+    if (same(addr, size, bytes)) return;
     p.kind = kBytes, p.n = unique(), p.bytes = bytes;
   }
   cut(addr, p.end);
@@ -199,39 +259,6 @@ uint64_t Store::number(uint32_t addr, uint32_t size) {
     return run.n;
   emit();
   return h;
-}
-
-bool Store::read(uint32_t addr, uint32_t size, uint8_t* out) const {
-  const uint32_t end = addr + size;
-  auto it = pieces_.upper_bound(addr);
-  if (it != pieces_.begin()) {
-    auto before = it;
-    --before;
-    if (before->second.end > addr) it = before;
-  }
-  uint32_t done = addr;
-  const auto memory = [&](uint32_t to) {
-    const uint8_t* m = at(done, to - done);
-    if (m == nullptr || (memory_.pending != nullptr && memory_.pending(memory_.ctx, done, to - done)))
-      return false;
-    memcpy(out + (done - addr), m, to - done);
-    done = to;
-    return true;
-  };
-  for (; it != pieces_.end() && it->first < end; ++it) {
-    if (it->first > done && !memory(it->first)) return false;
-    const Piece& p = it->second;
-    const uint32_t stop = p.end < end ? p.end : end;
-    if (p.kind == kBytes) {
-      memcpy(out + (done - addr), p.bytes + (done - it->first), stop - done);
-    } else if (p.kind == kWord) {
-      for (uint32_t a = done; a < stop; ++a) out[a - addr] = uint8_t(p.n >> (8 * (a % 4)));
-    } else {
-      return false;
-    }
-    done = stop;
-  }
-  return done >= end || memory(end);
 }
 
 void Store::copy(uint32_t dst, uint32_t src, uint32_t size) {

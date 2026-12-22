@@ -85,5 +85,13 @@ int main() {
   s.write(kA, 16, 3);
   CHECK(!s.read(kA, 64, out));
   CHECK(s.unique() != s.unique());
+  // One byte anywhere in a large range changes its hash.
+  std::vector<uint8_t> large(1000, 7);
+  const uint64_t h = content::hash(1, large.data(), large.size());
+  for (size_t i = 0; i < large.size(); ++i) {
+    large[i] = 8;
+    CHECK(content::hash(1, large.data(), large.size()) != h);
+    large[i] = 7;
+  }
   return pass("content");
 }
