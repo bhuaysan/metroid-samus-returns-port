@@ -128,6 +128,7 @@ enum Tally : int {
   kCpuTransfers,  // a DisplayTransfer or TextureCopy run on the CPU: "<shape>: <what kept it
                   // from GL>"
   kScreenLoads,   // a screen's texture loaded from memory (Targets::screen_texture)
+  kClearedLoads,  // of the loads below, those cleared in GL because memory repeats one word
   kTallies
 };
 // Counts one of `t` under the key `format` gives (printf), while `on`.

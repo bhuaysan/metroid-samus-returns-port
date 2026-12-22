@@ -758,16 +758,42 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
         // height does not have (its rows are copied in GL).
         uint32_t rows = h;
         if (from[b] >= 0) {
+          const uint32_t other = surf_[from[b]].height;
+          rows = h - (h < other ? h : other);
+        }
+        // Those rows are memory rows h - rows to h - 1, whole rows of tiles, so one run of bytes.
+        // When it repeats one 32-bit word (a MemoryFill's, or any other writer's: the bytes
+        // decide) the buffer is cleared to it in GL, all of it, so that a tiler loads no tile
+        // of it, and the shared rows are then copied over it. Depth only at 0 or 0xFFFFFF, as for
+        // a fill of a held buffer (sync()).
+        bool cleared = false;
+        if (rows != 0 && rows % 8 == 0 && (h - rows) % 8 == 0) {
+          const uint8_t* from_vram =
+              vram_ + (x.addr - pica::kVramPhysical) + size_t(h - rows) * w * 4;
+          const size_t n = size_t(rows) * w * 4;
+          uint32_t v;
+          memcpy(&v, from_vram, 4);
+          if (memcmp(from_vram, from_vram + 4, n - 4) == 0 &&
+              (b == 0 || (v & 0xFFFFFF) == 0 || (v & 0xFFFFFF) == 0xFFFFFF)) {
+            profile::Scope scope(profile::kLoad);
+            // Unchecked: bind()'s own check below meets an error, as after an upload.
+            b == 0 ? clear_colour(x, to_gl(v, true), true) : clear_depth(x, v, true);
+            profile::record_load(cause, b == 1, uint64_t(n));
+            profile::record(profile::kClearedLoads, "%s %ux%u, %u rows", b == 0 ? "colour" : "depth",
+                            w, h, rows);
+            cleared = true;
+          }
+        }
+        if (from[b] >= 0) {
           const Surface& f = surf_[from[b]];
           const uint32_t n = h < f.height ? h : f.height;
-          rows = h - n;
           glcompat::copy_image_sub_data(
               f.texture, GL_TEXTURE_2D, 0, 0, int32_t((f.height - n) * scale.yn / scale.yd), 0,
               x.texture, GL_TEXTURE_2D, 0, 0, int32_t(rows * scale.yn / scale.yd), 0, int32_t(gw),
               int32_t(n * scale.yn / scale.yd), 1);
           if (profile::on) ++profile::gl_resizes;
         }
-        if (rows == 0) {
+        if (rows == 0 || cleared) {
           x.held = true;
           x.changed = x.unwritten = false;
           continue;
@@ -1811,19 +1837,20 @@ const char* Targets::save_refusal() const {
 // depth and stencil through read_depth_stencil(), the same on host and device). The buffers
 // themselves are read: every caller has made sure that no draw followed the flush in a buffer
 // that owes bytes (after_flush()), so they hold what the flush left.
-bool Targets::clear_colour(Surface& u, uint32_t rgba) {
+bool Targets::clear_colour(Surface& u, uint32_t rgba, bool loading) {
+  const GLenum at = loading ? GL_DRAW_FRAMEBUFFER : GL_FRAMEBUFFER;
   if (read_fbo_ == 0) glGenFramebuffers(1, &read_fbo_);
   Saved saved;
   save(&saved);
-  glBindFramebuffer(GL_FRAMEBUFFER, read_fbo_);
-  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, u.texture, 0);
+  glBindFramebuffer(at, read_fbo_);
+  glFramebufferTexture2D(at, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, u.texture, 0);
   glDisable(GL_SCISSOR_TEST);
   glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
   // k / 255 is converted to the 8-bit value k exactly (round to nearest).
   const GLfloat c[4] = {GLfloat(rgba & 0xFF) / 255.0f, GLfloat(rgba >> 8 & 0xFF) / 255.0f,
                         GLfloat(rgba >> 16 & 0xFF) / 255.0f, GLfloat(rgba >> 24) / 255.0f};
   glClearBufferfv(GL_COLOR, 0, c);
-  const bool ok = gl_ok();
+  const bool ok = loading || gl_ok();
   restore(saved);
   ++restores_;  // state_restores()
   if (!ok) gl_failure_ = "clearing a colour buffer for a fill failed in GL";
@@ -1831,7 +1858,8 @@ bool Targets::clear_colour(Surface& u, uint32_t rgba) {
 }
 
 // The VRAM word `word` holds depth in bits 0-23 and stencil in 24-31 (copy(), to_gl()).
-bool Targets::clear_depth(Surface& u, uint32_t word) {
+bool Targets::clear_depth(Surface& u, uint32_t word, bool loading) {
+  const GLenum at = loading ? GL_DRAW_FRAMEBUFFER : GL_FRAMEBUFFER;
   if (read_fbo_ == 0) glGenFramebuffers(1, &read_fbo_);
   Saved saved;
   save(&saved);
@@ -1839,21 +1867,21 @@ bool Targets::clear_depth(Surface& u, uint32_t word) {
   GLint stencil_mask = 0xFF;
   glGetBooleanv(GL_DEPTH_WRITEMASK, &depth_mask);
   glGetIntegerv(GL_STENCIL_WRITEMASK, &stencil_mask);
-  glBindFramebuffer(GL_FRAMEBUFFER, read_fbo_);
-  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
-  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, u.texture, 0);
+  glBindFramebuffer(at, read_fbo_);
+  glFramebufferTexture2D(at, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+  glFramebufferTexture2D(at, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, u.texture, 0);
   glDisable(GL_SCISSOR_TEST);
   glDepthMask(GL_TRUE);
   glStencilMask(0xFF);
   glClearBufferfi(GL_DEPTH_STENCIL, 0, (word & 0xFFFFFF) == 0 ? 0.0f : 1.0f, GLint(word >> 24));
-  bool ok = gl_ok();
+  bool ok = loading || gl_ok();
   // write_back() reads colour from this framebuffer object: no depth attachment left behind.
-  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
+  glFramebufferTexture2D(at, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
   glDepthMask(depth_mask);
   glStencilMask(GLuint(stencil_mask));
   restore(saved);
   ++restores_;  // state_restores()
-  ok = gl_ok() && ok;
+  ok = loading || (gl_ok() && ok);
   if (!ok) gl_failure_ = "clearing a depth buffer for a fill failed in GL";
   return ok;
 }
