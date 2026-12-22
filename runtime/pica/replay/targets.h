@@ -387,9 +387,10 @@ class Targets final : public pica::Renderer {
   bool write_back(Surface& u);
   // Clears the colour surface `u` in GL to the GL word `rgba` (R in its low byte). With
   // `loading` (bind()'s load) no error is checked here and only the draw framebuffer is bound.
-  bool clear_colour(Surface& u, uint32_t rgba, bool loading = false);
+  // `in`: a framebuffer object that has `u` attached already, or 0 for one of this class's own.
+  bool clear_colour(Surface& u, uint32_t rgba, bool loading = false, uint32_t in = 0);
   // Clears the depth surface `u` in GL to the VRAM word `word` (depth 0 or 0xFFFFFF only).
-  bool clear_depth(Surface& u, uint32_t word, bool loading = false);
+  bool clear_depth(Surface& u, uint32_t word, bool loading = false, uint32_t in = 0);
   // `u` owes VRAM a flush's bytes and was drawn into since.
   static bool after_flush(const Surface& u) { return u.unwritten && u.changed; }
   bool write_output(Output& o);
