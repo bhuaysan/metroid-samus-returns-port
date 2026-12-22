@@ -71,6 +71,7 @@
 
 #include "egl.h"
 #include "fshader.h"
+#include "once_run.h"
 #include "pairlink.h"
 #include "pipeline.h"
 #include "png.h"
@@ -305,12 +306,13 @@ int frames(char** argv, int argc) {
     };
     printf("pica-replay: frames %u-%u: once walked %llu planned %llu refused %llu draws %llu "
            "left out %llu restores %llu swaps %llu in memory %llu redirects %llu left owed %llu "
-           "numbering ms %.1f\n",
+           "numbering ms %.1f differ %llu\n",
            from, to, n(&once::Counts::frames), n(&once::Counts::planned), n(&once::Counts::refused),
            n(&once::Counts::draws), n(&once::Counts::skipped), n(&once::Counts::restores),
            n(&once::Counts::swaps), n(&once::Counts::by_memory), n(&once::Counts::redirects),
            n(&once::Counts::owed),
-           double(n(&once::Counts::ns)) / 1e6);
+           double(n(&once::Counts::ns)) / 1e6,
+           n(&once::Counts::differ));
     if (k <= to) printf("pica-replay: FAIL the recording has %u frames\n", k), code = 2;
     else printf("pica: END after %u frames\n", k);
   }
@@ -476,6 +478,8 @@ int main(int argc, char** argv) {
     });
   }
   // Every draw made (pipeline.h kLeverBothEyes); the default draws buffers of equal content once.
+  if (const char* l = getenv("PICA_REPLAY_PLAN_CHECK"); l != nullptr && strcmp(l, "1") == 0)
+    once::plan_check = true;
   if (const char* l = getenv("PICA_REPLAY_BOTH"); l != nullptr && strcmp(l, "1") == 0)
     pipeline::levers |= pipeline::kLeverBothEyes;
   // One held draw at a time (pipeline.h kLeverSingle); the default holds several.

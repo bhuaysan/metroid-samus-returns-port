@@ -272,7 +272,8 @@ set_target_properties(app_fake_guest PROPERTIES OUTPUT_NAME fake_guest
 
 # The draw-once numbering (runtime/pica/replay/content.h, once.h): no GL, so it is its own
 # library beside pica_gl; the app compiles it with the rest of runtime/pica/replay.
-add_library(pica_once STATIC runtime/pica/replay/content.cpp runtime/pica/replay/once.cpp)
+add_library(pica_once STATIC runtime/pica/replay/content.cpp runtime/pica/replay/once.cpp
+            runtime/pica/replay/once_feed.cpp)
 target_include_directories(pica_once PUBLIC runtime/pica/replay)
 target_link_libraries(pica_once PUBLIC pica)
 target_compile_options(pica_once PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)

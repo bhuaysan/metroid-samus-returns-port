@@ -60,6 +60,20 @@ struct Plan {
 
 class Planner final : public pica::Renderer {
  public:
+  // What a followed walk wrote, in order: a MEMORY record's bytes, or (nullptr) the GPU's.
+  // Physical addresses.
+  struct Write {
+    uint32_t addr, size;
+    const uint8_t* bytes;
+  };
+  // From now on the planner keeps the processor and the draws not flushed across plan() calls,
+  // starting at `gpu`: each call gets the next record and walks all of it, also a frame it
+  // gives up on, and writes() says what the walk wrote.
+  void follow(const pica::Gpu& gpu);
+  const std::vector<Write>& writes() const { return written_; }
+  // As plan() below, for a planner that follows.
+  void plan(const uint8_t* frame, uint32_t size, const content::Memory& memory,
+            const std::vector<Owed>& owed, Plan* plan);
   // The frame record at `frame` (`size` bytes, checked by the caller), replayed by a processor in
   // the state of `gpu` over memory as `memory` has it now. `dirty`: GL holds draws of the frames
   // before that no FLUSH has followed. `owed`: the mirrors the plans before left stale; when this
@@ -126,6 +140,14 @@ class Planner final : public pica::Renderer {
               bool* swap) const;
   void decide(Plan* plan);
 
+  void walk(const uint8_t* frame, uint32_t size, const content::Memory& memory,
+            const std::vector<Owed>& owed, Plan* plan);
+  void wrote(uint32_t addr, uint32_t size, const uint8_t* bytes = nullptr) {
+    if (follow_) written_.push_back({addr, size, bytes});
+  }
+
+  bool follow_ = false;
+  std::vector<Write> written_;
   pica::Gpu gpu_;
   content::Store store_;
   std::vector<Buffer> buffers_;

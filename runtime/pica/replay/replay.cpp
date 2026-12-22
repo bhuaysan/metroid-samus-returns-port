@@ -646,9 +646,10 @@ bool one_frame(State& s, const uint8_t* frame, uint32_t size, uint32_t k, const 
   // Not with the test hook, which stands in the pipeline's place, nor with alpha left unknown in
   // a buffer (Pipeline::unknown_buffers), which a copy in GL would not carry along.
   if (ok)
-    s.once.start(frame, size, &s.gpu, s.pipeline, s.targets, s.vram, s.linear,
+    s.once.start(frame, size, &s.gpu, s.pipeline, s.targets, s.vram, s.linear, kLinearSize,
                  (pipeline::levers & pipeline::kLeverBothEyes) != 0 || s.force != nullptr ||
-                     s.pipeline->unknown_buffers() != 0);
+                     s.pipeline->unknown_buffers() != 0,
+                 (pipeline::levers & pipeline::kLeverBothEyes) != 0);
   for (uint32_t p = 16, n = 0; ok && p < size; p += u32(frame + p + 4), ++n)
     ok = act(s, frame + p, k, n, stop);
   // The draw the pipeline holds (pipeline.h, repeats) is drawn before the frame ends:

@@ -171,6 +171,14 @@ void Planner::touch(uint32_t event, int draw, const std::vector<Range>& reads,
   }
 }
 
+void Planner::follow(const pica::Gpu& gpu) {
+  follow_ = true;
+  gpu_ = gpu;
+  gpu_.set_renderer(this);
+  pair_ = {};
+  dirty_ = false;
+}
+
 bool Planner::flush(const pica::Gpu&, uint32_t*) {
   dirty_ = false;
   return true;
@@ -185,16 +193,20 @@ bool Planner::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t*) {
   const uint32_t event = events_++;
   Call call = {event, {-1, -1}, false};
   pica::Framebuffer fb;
-  if (refusal_ != nullptr || pica::framebuffer(gpu, &fb) != pica::kNumRegs) {
+  if (pica::framebuffer(gpu, &fb) != pica::kNumRegs) {
     refuse("a framebuffer that does not decode");
     return true;
   }
+  if (refusal_ != nullptr && !follow_) return true;
   if (dirty_ && (fb.colour_addr != pair_.colour_addr || fb.depth_addr != pair_.depth_addr ||
                  fb.width != pair_.width || fb.height != pair_.height))
     refuse("buffers left without a FLUSH");
   pair_ = fb;
   dirty_ |= fb.colour_write || fb.depth_write || fb.stencil_write;
   const uint32_t bytes = fb.width * fb.height * 4;
+  if (fb.colour_write) wrote(fb.colour_addr, bytes);
+  if (fb.depth_write || fb.stencil_write) wrote(fb.depth_addr, bytes);
+  if (refusal_ != nullptr) return true;
   if (overlap(fb.colour_addr, bytes, fb.depth_addr, bytes)) refuse("colour over depth");
   const bool colour = d.colour_write[0] || d.colour_write[1] || d.colour_write[2] || d.colour_write[3];
   const bool depth = d.depth_write;
@@ -314,14 +326,19 @@ bool Planner::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t*) {
 void Planner::memory(const uint8_t* r) {
   const uint32_t event = events_++;
   const uint32_t size = u32(r + 12);
+  // One answer a record, so that they stay in the records' order: 2, not looked at.
+  one_word_->push_back(2);
   uint32_t addr;
   if (!physical(u32(r + 8), size, &addr)) return refuse("memory outside VRAM and the linear heap");
+  wrote(addr, size, r + 16);
   if (dirty_) {
     const uint32_t bytes = pair_.width * pair_.height * 4;
     if (overlap(addr, size, pair_.colour_addr, bytes) || overlap(addr, size, pair_.depth_addr, bytes))
-      return refuse("memory written under draws not flushed");
+      refuse("memory written under draws not flushed");
   }
-  one_word_->push_back(store_.write_bytes(addr, size, r + 16));
+  if (refusal_ != nullptr && !follow_) return;
+  one_word_->back() = store_.write_bytes(addr, size, r + 16);
+  if (refusal_ != nullptr) return;
   reads_.clear();
   writes_.assign(1, {addr, size});
   const int none[2] = {-1, -1};
@@ -342,6 +359,7 @@ void Planner::gx(const uint8_t* r) {
     if (!pica::transfer_sizes(t, &in_bytes, &out_bytes) || !physical(w[1], in_bytes, &src) ||
         !physical(w[2], out_bytes, &dst) || overlap(src, in_bytes, dst, out_bytes))
       return refuse("a transfer the replay stops at");
+    wrote(dst, out_bytes);
     store_.write(dst, out_bytes,
                  content::mix(content::hash(3, &t, sizeof t), store_.number(src, in_bytes)));
     writes_.push_back({dst, out_bytes});
@@ -359,6 +377,7 @@ void Planner::gx(const uint8_t* r) {
       uint32_t n = c.size - done;
       if (n > in_left) n = in_left;
       if (n > out_left) n = out_left;
+      wrote(dst + op, n);
       store_.copy(dst + op, src + ip, n);
       writes_.push_back({dst + op, n});
       done += n, ip += n, op += n, in_left -= n, out_left -= n;
@@ -374,6 +393,7 @@ void Planner::gx(const uint8_t* r) {
           overlap(range.addr, range.size, pair_.depth_addr, bytes))
         return refuse("a copy of draws not flushed");
   }
+  if (refusal_ != nullptr) return;
   const int none[2] = {-1, -1};
   const Range source = {src, in_bytes};
   touch(event, -1, reads_, writes_, none, &source);
@@ -496,15 +516,29 @@ void Planner::plan(const uint8_t* frame, uint32_t size, const pica::Gpu& gpu,
   if (!lists && owed.empty()) return;
   gpu_ = gpu;
   gpu_.set_renderer(this);
+  pair_ = {};
+  dirty_ = false;
+  walk(frame, size, memory_view, owed, plan);
+}
+
+void Planner::plan(const uint8_t* frame, uint32_t size, const content::Memory& memory_view,
+                   const std::vector<Owed>& owed, Plan* plan) {
+  plan->clear();
+  refusal_ = nullptr;
+  if (dirty_) refuse("draws not flushed from the frames before");
+  walk(frame, size, memory_view, owed, plan);
+}
+
+void Planner::walk(const uint8_t* frame, uint32_t size, const content::Memory& memory_view,
+                   const std::vector<Owed>& owed, Plan* plan) {
   one_word_ = &plan->one_word;
+  written_.clear();
   store_.reset(memory_view);
   buffers_.clear();
   calls_.clear();
   events_ = 0;
   memset(indices_, 0, sizeof indices_);
   bytes_.clear();
-  pair_ = {};
-  dirty_ = false;
   for (const Owed& o : owed) {
     const uint32_t bytes = o.width * o.height * 4;
     const uint64_t n = store_.number(o.from, bytes);
@@ -515,7 +549,8 @@ void Planner::plan(const uint8_t* frame, uint32_t size, const pica::Gpu& gpu,
     b.primary = a;
     b.owed = true;
   }
-  for (uint32_t p = 16; p < size && refusal_ == nullptr; p += u32(frame + p + 4)) {
+  // A planner that follows walks on after giving up: the processor and writes() stay right.
+  for (uint32_t p = 16; p < size && (follow_ || refusal_ == nullptr); p += u32(frame + p + 4)) {
     const uint8_t* r = frame + p;
     const uint32_t type = u32(r);
     if (type == kGx) {

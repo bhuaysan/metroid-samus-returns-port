@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "egl.h"
+#include "once_run.h"
 #include "once_test.h"
 #include "pipeline.h"
 #include "profile.h"
@@ -97,6 +98,7 @@ once::Counts same(const Frames& frames, const char* name) {
     targets::native_screens = targets::twice_screens = twice == 1;
     once::Counts on;
     const std::vector<uint8_t> a = run(frames, true, &on);
+    CHECK(on.differ == 0);  // planned from the records as from the replay's own state
     const uint64_t with = read_backs;
     char on_line[sizeof read_back_line];
     memcpy(on_line, read_back_line, sizeof on_line);
@@ -159,6 +161,7 @@ int main() {
   const bool opened = headless::open(&why);
   if (!opened) printf("no GLES 3.2 context: %s\n", why);
   CHECK(opened);
+  once::plan_check = true;
 
   {
     const once::Counts c = same({picture(0), picture(1), picture(2)}, "identical eyes");
