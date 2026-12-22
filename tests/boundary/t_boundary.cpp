@@ -14,6 +14,8 @@
 //   parts      frames of one part and of several (a slot's size, 4 bytes more, 2.5 slots, more
 //              parts than the ring has slots) cross between two processes byte for byte, the app
 //              slow so the guest waits between parts; the counters end where the parts say;
+// "frames" and "parts" also look ahead (peek): a frame seen is byte for byte the one published,
+// and next() returns it at the same place.
 //   torn       a slot whose part number is not the next one is refused by name;
 //   cut        the app's stop while the guest waits between two parts ends the publish: the app
 //              gets no frame, and frame_seq does not count it.
@@ -102,7 +104,8 @@ void frames() {
   const pid_t guest = fork();
   if (guest == 0) guest_frames(kFrames);
   static uint8_t want[0x10000];
-  uint32_t k = 0, bad_payload = 0, bad_time = 0;
+  uint32_t k = 0, bad_payload = 0, bad_time = 0, peeked = 0, bad_peek = 0;
+  const uint8_t* seen[kFrameSlots] = {};  // by frame number: where peek() saw it
   uint64_t last_pub = t_start;
   bool bad = false;
   for (;;) {
@@ -119,7 +122,19 @@ void frames() {
     last_pub = pub;
     const uint32_t n = make_frame(k, want);
     if (size != n || memcmp(record, want, n) != 0) ++bad_payload;
+    if (seen[k % kFrameSlots] != nullptr && seen[k % kFrameSlots] != record) ++bad_peek;
+    seen[k % kFrameSlots] = nullptr;
     if (k >= kFrames / 2) sleep_us(200);  // the guest fills the ring and waits for these
+    for (uint32_t d = 1; d <= kFrameSlots; ++d) {
+      const uint8_t* ahead = nullptr;
+      uint32_t bytes = 0;
+      if (!peek(m, d, k + d, &ahead, &bytes)) break;
+      if (d == kFrameSlots) ++bad_peek;  // more than the ring holds beside this one
+      const uint32_t next_size = make_frame(k + d, want);
+      if (bytes != next_size || memcmp(ahead, want, next_size) != 0) ++bad_peek;
+      seen[(k + d) % kFrameSlots] = ahead;
+      ++peeked;
+    }
     done(m, k);
     ++k;
   }
@@ -129,6 +144,7 @@ void frames() {
   printf("frames: %u read, %u bad payloads, %u bad publish times, timeouts guest %u app %u, exit "
          "%d\n", k, bad_payload, bad_time, c.guest_timeouts, c.app_timeouts, c.exit_code);
   CHECK(bad_time == 0);
+  CHECK(peeked > kFrames / 2 && bad_peek == 0);
   if (bad) printf("FAIL frames: %s\n", why);
   CHECK(!bad && k == kFrames && bad_payload == 0);
   CHECK(c.guest_timeouts == 0 && c.app_timeouts == 0);
@@ -378,6 +394,15 @@ void parts() {
     if (k >= kBigFrames) { ++bad_payload; break; }
     make_big(k, kBigSizes[k], want);
     if (size != kBigSizes[k] || memcmp(record, want, size) != 0) ++bad_payload;
+    for (uint32_t d = 1; d < kFrameSlots && k + d < kBigFrames; ++d) {
+      const uint8_t* ahead = nullptr;
+      uint32_t bytes = 0;
+      if (!peek(m, d, k + d, &ahead, &bytes)) break;
+      make_big(k + d, kBigSizes[k + d], want);
+      if (bytes != kBigSizes[k + d] || bytes > kPartBytes || memcmp(ahead, want, bytes) != 0)
+        ++bad_payload;
+    }
+    make_big(k, kBigSizes[k], want);
     // One part is read in its slot; a frame in parts is the app's own copy.
     const bool in_ring = record >= m.base && record < m.base + kFileBytes;
     if (in_ring != (size <= kPartBytes)) ++bad_payload;
