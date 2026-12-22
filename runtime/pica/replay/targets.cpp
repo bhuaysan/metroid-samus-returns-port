@@ -1542,15 +1542,16 @@ bool Targets::transfer(const pica::Transfer& t, uint32_t src, uint32_t in_bytes,
   const uint32_t out_w = half ? t.out_w / 2 : t.out_w;
   uint8_t* to = memory(dst, out_bytes);
   // The source: the colour buffer held at the source address, width and scale, flushed, not yet
-  // in VRAM and not drawn into since, whose held rows contain all of the transfer's input rows
-  // (memory row r is GL row gh - 1 - r: the input's rows lie at the top of the held texture in
-  // memory order). Once written back, VRAM is read as before; drawn into since, the caller's
-  // sync() stops. A set-aside copy, a held surface that lacks some input rows or any other shape
-  // runs on the CPU.
+  // in VRAM and not drawn into since, whose held rows contain all the input rows the transfer
+  // reads: its first out_h (pica::display_transfer keeps those; out_h is in_h for every other
+  // shape transfer_sizes() takes). Memory row r is GL row gh - 1 - r: the input's rows lie at the
+  // top of the held texture in memory order. Once written back, VRAM is read as before; drawn
+  // into since, the caller's sync() stops. A set-aside copy, a held surface that lacks some of
+  // those rows or any other shape runs on the CPU.
   int i = 0;
   while (i < kSurfaces && !(surf_[i].held && !surf_[i].aside && !surf_[i].depth &&
                             surf_[i].unwritten && !surf_[i].changed && surf_[i].addr == src &&
-                            surf_[i].width == t.in_w && surf_[i].height >= t.in_h))
+                            surf_[i].width == t.in_w && surf_[i].height >= t.out_h))
     ++i;
   if (t.flags == 0x4400) {
     if (i < kSurfaces) {
@@ -1568,7 +1569,7 @@ bool Targets::transfer(const pica::Transfer& t, uint32_t src, uint32_t in_bytes,
     who_ = "2x2 downscale in GL, copy slot reused";
     return transfer_downscale2(t, src, in_bytes, dst, out_bytes, done);
   }
-  if (i == kSurfaces) return decline(source_refusal(src, t.in_w, t.in_h));
+  if (i == kSurfaces) return decline(source_refusal(src, t.in_w, t.out_h));
   if (to == nullptr || uint64_t(t.in_w) * t.in_h * 4 != in_bytes ||
       uint64_t(out_w) * t.out_h * 3 != out_bytes)
     return decline("not a tiled RGBA8 to linear RGB8 shape");
@@ -1585,23 +1586,24 @@ bool Targets::transfer(const pica::Transfer& t, uint32_t src, uint32_t in_bytes,
     gl_half = false;
   }
   const uint32_t gw = uint32_t(scaled_x(int32_t(out_w), scale)), gh = uint32_t(scaled_y(int32_t(t.out_h), scale));
-  // Nothing else held in GL shares a byte with the source, and no held buffer with the
+  // Nothing else held in GL shares a byte with the input rows read, and no held buffer with the
   // destination: then the source's bytes are the flushed ones, and the destination is memory
   // or an output (sync() below) alone. Otherwise the caller syncs and runs it from memory.
+  const uint32_t read = t.in_w * t.out_h * 4;
   for (int j = 0; j < kSurfaces; ++j) {
     const Surface& u = surf_[j];
     if (!u.held) continue;
     const uint64_t bytes = uint64_t(u.width) * u.height * 4;
-    if (j != i && u.unwritten && overlap(src, in_bytes, u.addr, bytes))
+    if (j != i && u.unwritten && overlap(src, read, u.addr, bytes))
       return decline("another held buffer owes bytes of the source");
     if (overlap(dst, out_bytes, u.addr, bytes))
       return decline("a held buffer shares bytes with the destination");
   }
   for (const Output& o : output_)
-    if (o.owed && overlap(src, in_bytes, o.addr, o.bytes))
+    if (o.owed && overlap(src, read, o.addr, o.bytes))
       return decline("a held transfer output shares bytes with the source");
   for (const Copy& c : copy_)
-    if (c.owed && overlap(src, in_bytes, c.addr, c.bytes))
+    if (c.owed && overlap(src, read, c.addr, c.bytes))
       return decline("a held copy shares bytes with the source");
   if (!passes() ||
       (asked_by("transfer in GL, destination"), !sync_held(dst, out_bytes, true, nullptr, nullptr)))

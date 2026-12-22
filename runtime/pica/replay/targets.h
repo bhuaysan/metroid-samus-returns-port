@@ -176,16 +176,17 @@ class Targets final : public pica::Renderer {
   // to `out_bytes` at `dst`, which do not overlap. A source held at a scale gives an output held
   // at that scale (targets.cpp, kTransferFragment; a halved source twice a screen's width: at the
   // panel's size, transfer()). When its source is a colour buffer held at `src`, width t.in_w and
-  // its scale, flushed, not drawn into since and not yet in VRAM, whose held rows contain all of
-  // the transfer's input rows (memory row r is GL row gh - 1 - r: the input's rows lie at the top
-  // of the held texture in memory order), and nothing else held in GL shares a byte with the
+  // its scale, flushed, not drawn into since and not yet in VRAM, whose held rows contain all
+  // the input rows the transfer reads - its first out_h - (memory row r is GL row gh - 1 - r: the
+  // input's rows lie at the top of the held texture in memory order), and nothing else held in GL
+  // shares a byte with those rows of the
   // source or a held buffer with the destination, a tiled RGBA8 to linear RGB8 transfer runs in
   // GL: from the top rows of that buffer into a texture that holds the output until sync() or
   // finish() writes it to memory; *done is set. A tiled to tiled RGBA8 to RGBA8 transfer with the
   // 2x2 downscale whose input tiles lie in owed held copies (whole tile rows of an RGBA8 copy, its
   // tile-row stride the transfer's) runs in GL as well: bytes the copies cover come from their
   // textures, the rest from memory, into a Copy held like a TextureCopy's destination until sync()
-  // or finish(); *done is set. A held source that lacks some input rows, a set-aside copy, a held
+  // or finish(); *done is set. A held source that lacks some of those rows, a set-aside copy, a held
   // copy of any other shape, or any other transfer shape runs on the CPU. A tiled RGBA4 to linear
   // RGBA4 transfer, and a tiled to tiled RGBA8 to RGBA8 transfer with the 2x2 downscale, from such
   // a held colour-buffer source stop by name (stop_case()) instead of running on the CPU.

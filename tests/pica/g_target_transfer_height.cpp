@@ -1,8 +1,10 @@
 // A DisplayTransfer from a held colour buffer at another height (runtime/pica/replay/targets.cpp,
 // Targets::transfer): a pair drawn and flushed as 240x400, then a 240x320 transfer from the same
 // address runs in GL from the top input rows of the held buffer without reading it back; the
-// output bytes equal the CPU path's at 1x and at 2/1 (native_screens and twice_screens). The
-// reverse (held 240x320, input 240x400) lacks input rows and runs on the CPU.
+// output bytes equal the CPU path's at 1x and at 2/1 (native_screens and twice_screens). Only the
+// input rows the transfer reads (its first out_h) have to be held: held 240x320, input 240x400,
+// output 240x320 (crop) runs in GL too, also after the pair was 240x400 before; with all 400
+// rows output it lacks rows and runs on the CPU.
 #include <GLES3/gl32.h>
 
 #include "egl.h"
@@ -53,7 +55,8 @@ uint64_t reads() { return profile::count[profile::kReadColour]; }
 // One run at 1x or 2/1: draw a band over the top memory rows of the held pair, FLUSH, then run
 // the transfer from memory (`gl_path` false) or from the held colour buffer (`gl_path` true).
 // The output bytes reach `out`.
-void run(bool scaled, uint32_t held_h, uint32_t in_h, bool gl_path, uint8_t* out) {
+void run(bool scaled, uint32_t held_h, uint32_t in_h, uint32_t out_h, bool gl_path, uint8_t* out,
+         bool tall_first = false) {
   targets::native_screens = targets::twice_screens = scaled;
   initial();
   profile::reset();
@@ -61,6 +64,16 @@ void run(bool scaled, uint32_t held_h, uint32_t in_h, bool gl_path, uint8_t* out
   pica::Gpu g;
   targets::Targets t(vram, fcram);
   g.set_renderer(&t);
+  if (tall_first) {  // the pair held as 240x400 first, with a band in the rows past 320
+    setup(g, kMaxH);
+    CHECK(t.bind(g) == pica::kNumRegs);
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(0, 0, GLsizei(t.bound_gl_width()), 16);
+    glClearColor(0x9A / 255.0f, 0xBC / 255.0f, 0xDE / 255.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glDisable(GL_SCISSOR_TEST);
+    put(g, 0x111, 1);
+  }
   setup(g, held_h);
   CHECK(t.bind(g) == pica::kNumRegs);
   const uint32_t gh = t.bound_gl_height(), gw = t.bound_gl_width();
@@ -74,13 +87,13 @@ void run(bool scaled, uint32_t held_h, uint32_t in_h, bool gl_path, uint8_t* out
   put(g, 0x111, 1);
   CHECK(g.status().stop == pica::Stop::kNone);
 
-  const pica::Transfer tr = {kW, in_h, kW, in_h, 0x1000};
+  const pica::Transfer tr = {kW, in_h, kW, out_h, out_h == in_h ? 0x1000u : 0x1004u};
   uint32_t in_bytes = 0, out_bytes = 0;
   CHECK(pica::transfer_sizes(tr, &in_bytes, &out_bytes));
   uint8_t* dst = fcram_at(kDst);
   memset(dst, 0xA5, out_bytes);
   // The CPU path of a source the GL path would take: write it back first, so VRAM holds it.
-  if (!gl_path && held_h >= in_h) CHECK(t.sync(kColour, kW * held_h * 4, false));
+  if (!gl_path && held_h >= out_h) CHECK(t.sync(kColour, kW * held_h * 4, false));
   const uint64_t before = reads();
   bool done = false;
   CHECK(t.transfer(tr, kColour, in_bytes, kDst, out_bytes, &done));
@@ -113,12 +126,18 @@ int main() {
   for (int scaled = 0; scaled < 2; ++scaled) {
     // Held 240x400, input 240x320: the held rows contain the input rows, so the transfer runs
     // in GL and its output equals the CPU path's.
-    run(scaled == 1, 400, 320, false, cpu);
-    run(scaled == 1, 400, 320, true, gl);
+    run(scaled == 1, 400, 320, 320, false, cpu);
+    run(scaled == 1, 400, 320, 320, true, gl);
     CHECK(memcmp(cpu, gl, sizeof gl) == 0);
-    // Held 240x320, input 240x400: the held surface lacks the last 80 rows, so the transfer
-    // runs on the CPU.
-    run(scaled == 1, 320, 400, false, down);
+    // Held 240x320, input 240x400, output 240x320: the 80 rows the held surface lacks are not
+    // read, so it runs in GL; also when the pair was held as 240x400 before.
+    for (int tall = 0; tall < 2; ++tall) {
+      run(scaled == 1, 320, 400, 320, false, cpu, tall == 1);
+      run(scaled == 1, 320, 400, 320, true, gl, tall == 1);
+      CHECK(memcmp(cpu, gl, sizeof gl) == 0);
+    }
+    // All 400 rows output from a held 240x320: it lacks rows, so it runs on the CPU.
+    run(scaled == 1, 320, 400, 400, false, down);
   }
   glFinish();
   return pass("target_transfer_height");
