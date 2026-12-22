@@ -787,9 +787,11 @@ int main(int argc, char** argv) {
 // rule 0 does not look at whether the screens changed
         {0, 0, 0, false, false}, {0, 1, 0, true, false},
 // 4 changed: an unchanged frame never shown; a changed one only behind two or more newer
-// frames, at most 3 in a row
-        {4, 0, 0, true, false}, {4, 0, 3, true, false}, {4, 1, 0, true, false},
-        {4, 0, 0, false}, {4, 1, 0, false}, {4, 2, 0, true}, {4, 3, 2, true}, {4, 2, 3, false},
+// frames, at most 1 in a row
+        {4, 0, 0, true, false}, {4, 0, 1, true, false}, {4, 0, 3, true, false},
+        {4, 1, 0, true, false}, {4, 2, 1, true, false},
+        {4, 0, 0, false}, {4, 1, 0, false}, {4, 2, 0, true}, {4, 3, 0, true}, {4, 2, 1, false},
+        {4, 3, 1, false}, {4, 3, 2, false}, {4, 2, 3, false},
     };
     int n = 0;
     for (const C& c : cases) {
@@ -1421,7 +1423,8 @@ int main(int argc, char** argv) {
       check(end != nullptr && strstr(end, line) != nullptr,
             "the END line does not count every frame not shown as behind a newer one");
       check(shown < a.frames, "no frame went unshown behind a full queue");
-      check(fake::most_frames_per_present() <= 4, "more than 3 frames in a row went unshown");
+      check(fake::most_frames_per_present() <= 2, "more than 1 frame in a row went unshown");
+      check(fake::most_frames_per_present() == 2, "the cap of 1 frame unshown was not reached");
       check(fake::frame_shown(59) && fake::frame_shown(60), "frame 59 or 60 was not shown");
     } else {
       check(end != nullptr &&

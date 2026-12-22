@@ -1808,17 +1808,22 @@ struct Run {
   bool title_logged = false;
   uint32_t title_tries = 0;
 };
-// Frames in a row not shown at most (play(): the newest ready frame is shown).
-constexpr uint32_t kMaxSkipped = 3;
+// Frames in a row not shown at most (play(): the newest ready frame is shown), one limit a rule.
+// Rule 4's counts new pictures only, and is 1: a picture cost 5 to 7 ms to show and about 40 ms
+// to draw, so leaving more out cannot catch up a replay that stays behind. Measured on the RG DS,
+// first screens, 12 s runs, pictures shown a second at limit 3 and limit 1: at 2x 11.0 and 20.0
+// (guest frames 43.6 and 40.1), at 1x 12.7 and 23.2 (guest frames 50.4 and 46.4).
+constexpr uint32_t kMaxSkippedNewest = 3;
+constexpr uint32_t kMaxSkippedChanged = 1;
 
 // When a frame just replayed is not presented (--ei skip):
-//   0 newest (rule 0)     a newer frame is published; at most kMaxSkipped in a row
+//   0 newest (rule 0)     a newer frame is published; at most kMaxSkippedNewest in a row
 //   4 changed             the frame's screens are the ones the last present showed (no
 //                         DisplayTransfer or write into a screen since, replay.h
 //                         session_screen_changes()): it is not shown, whatever is published,
 //                         since a present would show the same picture again; a frame with a new
 //                         picture is skipped only while two or more newer frames are published,
-//                         at most kMaxSkipped in a row.
+//                         at most kMaxSkippedChanged in a row.
 // Rule 0 leaves a frame unshown only while a newer one is published, so the last frame of a
 // stretch the app keeps up with is shown; rule 4 leaves out an unchanged last frame, whose
 // picture is on the screens already. The removed rules 1-3 are refused by number.
@@ -1833,8 +1838,8 @@ const char* const kSkipName[kSkipRules] = {"newest", "", "", "", "changed"};
 // `changed`: its screens are not the ones the last present showed (rule 4 only). Outside the
 // anonymous namespace so that tests/app/t_app.cpp checks both rules case by case (skip-rules).
 bool skip_present(int rule, uint32_t newer, uint32_t in_row, bool changed) {
-  if (rule == kSkipChanged) return !changed || (newer >= 2 && in_row < kMaxSkipped);
-  return newer >= 1 && in_row < kMaxSkipped;
+  if (rule == kSkipChanged) return !changed || (newer >= 2 && in_row < kMaxSkippedChanged);
+  return newer >= 1 && in_row < kMaxSkippedNewest;
 }
 
 // input.h: the player's savestate chord (the UI thread); the render thread takes it (state_step).
@@ -3312,10 +3317,10 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     if (!session_screen_loaded(session, 0) || !session_screen_loaded(session, 1)) continue;
     // The frame queue blocks the guest: frame records are deltas and every one must be replayed,
     // so when the app falls behind real time it catches up by not presenting a frame whose
-    // successor is already published - the newest ready frame is the one shown. At most
-    // kMaxSkipped frames in a row go unshown, so a replay that stays slower than real time still
-    // shows every (kMaxSkipped + 1)-th frame instead of freezing the picture. Which frames is the
-    // skip rule's choice (skip_present).
+    // successor is already published - the newest ready frame is the one shown. The
+    // skip rule limits how many go unshown in a row (skip_present), so a replay that stays slower
+    // than real time does not freeze the picture: rule 0 still shows every fourth frame, rule 4
+    // every second new picture.
     const uint32_t changes = session_screen_changes(session);
     const bool changed = r.must_show || changes != r.changes_shown;
     // Frame k - 1 (the one just replayed) holds a new picture of the game's when the screens
