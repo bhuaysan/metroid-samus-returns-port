@@ -406,8 +406,9 @@ void Planner::decide(Plan* plan) {
       if (!stale) continue;
       const uint64_t n = before(b, it.event);
       if (it.redirectable && before(a, it.event) == n) {
+        // The mirror stays stale: nothing of it changes, so a later restore may still take any
+        // moment since its last draw, before this record included.
         plan->redirects.push_back({it.event, a.addr + (it.source - b.addr)});
-        lo = it.event;
         continue;
       }
       stale = false;

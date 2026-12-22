@@ -224,6 +224,17 @@ class Targets final : public pica::Renderer {
   // and finish() makes memory the whole picture (a load then binds buffers from memory).
   const char* save_refusal() const;
 
+  // Draw-once (once.h, once_targets.cpp). True when bytes of [addr, addr + size) may not be in
+  // memory yet: GL holds them.
+  bool pending(uint32_t addr, uint32_t size) const;
+  // The colour (or depth and stencil) buffer of `width` x `height` pixels at `to` takes the
+  // content of the one at `from`, which does not overlap it: in GL, owed to memory as a flush's
+  // bytes are, when GL holds `from`; else in memory after a sync, with *by_memory set. With
+  // `swap`, the caller writes all of `from`'s bytes next: the two exchange their GL textures
+  // instead of copying. False when GL fails (gl_failure()) or a sync() refuses.
+  bool mirror(bool depth, uint32_t from, uint32_t to, uint32_t width, uint32_t height, bool swap,
+              bool* by_memory);
+
   // After sync(), bind(), invalidate(), transfer(), screen_texture() or finish() failed: what GL
   // could not do (a name, e.g. "the depth/stencil read-back's shader does not compile"), or
   // nullptr when the failure was not GL's (sync()'s write over draws not flushed). Cleared by

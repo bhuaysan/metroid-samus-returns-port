@@ -135,6 +135,17 @@ int main() {
     CHECK(p.skipped == 1);
     CHECK(p.restores.size() == 2);
   }
+  {  // a copy taken from the first buffer, which then moves on; the second is read later
+    Eyes e;
+    e.vertices();
+    e.clear();
+    e.both(0, 10, 10);
+    e.copy(kColour[1], kTex[1]);
+    e.draw(0, 60, 60);
+    e.transfer(kColour[1], kOut[1]);
+    const once::Plan p = plan_of(e);
+    CHECK(p.skipped == 1 && p.redirects.size() == 1 && p.restores.size() == 2);
+  }
   {  // the eyes part, are filled again and are equal again
     Eyes e;
     e.vertices();

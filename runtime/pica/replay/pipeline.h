@@ -51,8 +51,12 @@ constexpr uint32_t kLeverSeparable = 1u << 5;
 // (bits 0 and 5 clear): each held draw's call is a hole in the list (calls.h), made when the list
 // runs. Set: one held draw, joined only by the draws directly after it.
 constexpr uint32_t kLeverSingle = 1u << 6;
+// Bit 7 clear (the default): where a second buffer is proven to go through the contents a first
+// one has, it is not drawn (once.h, #262). Set: every draw is made.
+constexpr uint32_t kLeverBothEyes = 1u << 7;
 // The bits of a caller's lever mask that are the renderer's, not the guest's.
-constexpr uint32_t kRendererLevers = kLeverDirect | kLeverSeparable | kLeverSingle;
+constexpr uint32_t kRendererLevers =
+    kLeverDirect | kLeverSeparable | kLeverSingle | kLeverBothEyes;
 constexpr uint32_t renderer_levers(uint32_t lever) { return lever & kRendererLevers; }
 extern uint32_t levers;
 

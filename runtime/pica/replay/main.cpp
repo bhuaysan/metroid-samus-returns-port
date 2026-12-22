@@ -202,6 +202,7 @@ int frames(char** argv, int argc) {
   int code = 0;
   uint64_t t0 = 0, t1 = 0;
   uint32_t changes = 0, pictures = 0;
+  once::Counts was, now;  // draw-once before frame `from` and after frame `to`
   // The records' own checks are session_frame()'s; the index is read in order (replay() checks
   // the offsets, and this mode is for recordings replay() has read).
   if (fread(entry, 1, 16, index) != 16) code = fail(argv[2], "index.bin has no header");
@@ -216,7 +217,7 @@ int frames(char** argv, int argc) {
       break;
     }
     frame = grown;
-    if (k == from) profile::reset(), t0 = profile::now_ns();
+    if (k == from) profile::reset(), t0 = profile::now_ns(), was = session_once_counts(session);
     profile::on = k >= from && k <= to;
     const int r = session_frame(session, frame, size, k, nullptr);
     if (r != 0) {
@@ -240,7 +241,7 @@ int frames(char** argv, int argc) {
       }
     }
     profile::on = false;
-    if (k == to) t1 = profile::now_ns();
+    if (k == to) t1 = profile::now_ns(), now = session_once_counts(session);
     if (code != 0) break;
     if (digest && k >= from && k <= to && session_screen_loaded(session, 0) &&
         session_screen_loaded(session, 1)) {
@@ -296,6 +297,16 @@ int frames(char** argv, int argc) {
     printf("pica-replay: frames %u-%u: %s\n", from, to, overlap_line);
     format_changes(changed, sizeof changed);
     printf("pica-replay: frames %u-%u: draws %s\n", from, to, changed);
+    const auto n = [&](uint64_t once::Counts::* f) {
+      return (unsigned long long)(k > to ? now.*f - was.*f : 0);
+    };
+    printf("pica-replay: frames %u-%u: once walked %llu planned %llu refused %llu draws %llu "
+           "left out %llu restores %llu swaps %llu in memory %llu redirects %llu numbering ms "
+           "%.1f\n",
+           from, to, n(&once::Counts::frames), n(&once::Counts::planned), n(&once::Counts::refused),
+           n(&once::Counts::draws), n(&once::Counts::skipped), n(&once::Counts::restores),
+           n(&once::Counts::swaps), n(&once::Counts::by_memory), n(&once::Counts::redirects),
+           double(n(&once::Counts::ns)) / 1e6);
     if (k <= to) printf("pica-replay: FAIL the recording has %u frames\n", k), code = 2;
     else printf("pica: END after %u frames\n", k);
   }
@@ -460,6 +471,9 @@ int main(int argc, char** argv) {
       }
     });
   }
+  // Every draw made (pipeline.h kLeverBothEyes); the default draws buffers of equal content once.
+  if (const char* l = getenv("PICA_REPLAY_BOTH"); l != nullptr && strcmp(l, "1") == 0)
+    pipeline::levers |= pipeline::kLeverBothEyes;
   // One held draw at a time (pipeline.h kLeverSingle); the default holds several.
   if (const char* l = getenv("PICA_REPLAY_SINGLE"); l != nullptr && strcmp(l, "1") == 0)
     pipeline::levers |= pipeline::kLeverSingle;

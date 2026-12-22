@@ -4,6 +4,8 @@
 
 #include <stdint.h>
 
+#include "once_counts.h"
+
 // The screens to write: at the end of frame `frame`, the top screen's image to `path[0]` and the
 // bottom's to `path[1]` (PNG), as GSP last loaded them from the framebuffer info, turned the way
 // the 3DS held normally shows them (400x240 top, 320x240 bottom), each with the line
@@ -69,6 +71,8 @@ uint32_t session_screen_changes(const Session* session);
 // DisplayTransfer's output or a MEMORY record wrote into the framebuffer it shows. Equal at two
 // presents: the screen shows the same picture at both. Draws do not count, as above.
 uint32_t session_screen_changes_of(const Session* session, int screen);
+// What draw-once (once.h, #262; pipeline.h kLeverBothEyes) did in this session's frames.
+const once::Counts& session_once_counts(const Session* session);
 void session_close(Session* session);
 
 // The player's mode, which a caller turns on; every host tool keeps the hard STOP. From this call

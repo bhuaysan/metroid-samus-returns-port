@@ -31,6 +31,7 @@ struct Eyes {
   st::List l;
   uint32_t lists = 0;
   bool begun = false;
+  int depth_from = -1;  // the eye whose depth buffer the next draws use, -1 their own
 
   void vertices(uint8_t shade = 0) {
     static const uint16_t index[6] = {0, 1, 2, 0, 2, 3};
@@ -76,7 +77,9 @@ struct Eyes {
   void draw(int eye, int x, int y, uint32_t texture = 0) {
     setup();
     l.put(0x11D, kColour[eye] >> 3);
-    l.put(0x11C, kDepth[eye] >> 3);
+    l.put(0x11C, kDepth[depth_from >= 0 ? depth_from : eye] >> 3);
+    // A draw against the other eye's depth buffer only reads it: no test, no write.
+    l.put(0x107, depth_from >= 0 ? 0x0F00 : 0x1F41);
     l.put(0x080, texture != 0 ? 0x1001 : 0x1000);
     l.put(0x0C0, texture != 0 ? 0x00030003 : 0);
     for (uint32_t s = 1; s < 6; ++s) l.put(s < 4 ? 0x0C0 + 8 * s : 0x0F0 + 8 * (s - 4), 0x000F000F);
@@ -106,10 +109,11 @@ struct Eyes {
     l.w.clear();
     begun = false;
   }
-  // TextureCopy of a whole buffer (contiguous).
+  // TextureCopy of a whole buffer as rows of its tiles, the game's form (GL runs it).
   void copy(uint32_t src, uint32_t dst) {
     end_list();
-    f.gx({0x04, virt(src), virt(dst), kBytes, 0, 0, 0x8});
+    constexpr uint32_t kLine = kDrawW * 32 / 16;  // a row of 8x8 tiles in units of 16 bytes
+    f.gx({0x04, virt(src), virt(dst), kBytes, kLine, kLine, 0xC});
     f.fbinfo(false);
   }
   // DisplayTransfer of a buffer to a linear RGB8 output.
