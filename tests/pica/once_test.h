@@ -35,6 +35,9 @@ struct Eyes {
   uint32_t vertex_offset = 0;
   // The next draws' buffer height when not kDrawH: the same place bound at another height.
   uint32_t height = 0;
+  // When not 0, the record ends with GSP's load at a VBlank pair (FBLOAD), the top screen's
+  // framebuffer here.
+  uint32_t screen = 0;
   int depth_from = -1;  // the eye whose depth buffer the next draws use, -1 their own
 
   void vertices(uint8_t shade = 0, uint32_t at = 0) {
@@ -135,6 +138,11 @@ struct Eyes {
   }
   std::vector<uint8_t> record(uint32_t k) {
     end_list();
+    if (screen != 0) {
+      const size_t at = f.bytes.size();
+      f.fbinfo(true, screen);
+      f.bytes[at] = 5;  // the record's type: FBLOAD
+    }
     f.fbinfo(false);
     return f.record(k);
   }

@@ -883,6 +883,10 @@ uint32_t session_screen_texture(Session* session, int screen, uint32_t* rows, ui
   State& s = session->s;
   *rows = kRows[screen];
   if (s.screen[screen] == nullptr) return 0;
+  if (!s.once.settle(physical(s.screen_addr[screen]), kRowPixels * 3 * kRows[screen])) {
+    bad("GL: the %s screen: draw-once: %s", kScreen[screen], s.once.failure());
+    return 0;
+  }
   const uint32_t texture =
       s.targets->screen_texture(physical(s.screen_addr[screen]), kRows[screen], screen, gl_w, gl_h);
   if (texture == 0 && s.targets->stop_case() != nullptr)

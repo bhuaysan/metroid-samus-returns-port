@@ -5,6 +5,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <GLES3/gl32.h>
+
 #include <vector>
 
 #include "egl.h"
@@ -22,6 +24,34 @@ using Frames = std::vector<std::vector<uint8_t>>;
 
 uint64_t read_backs;  // in the last run()'s frames
 char read_back_line[1024];
+size_t screen_bytes;  // of the last run()'s top screen
+// How run() reads the top screen, when the frames loaded one, before it saves the state.
+enum class Screen { kBytes, kTexture } screen_as = Screen::kBytes;
+
+// The top screen's picture, from memory or from the texture a surface presents.
+std::vector<uint8_t> top_screen(Session* s) {
+  uint32_t rows = 0, w = 0, h = 0;
+  if (!session_screen_loaded(s, 0)) return {};
+  if (screen_as == Screen::kBytes) {
+    const uint8_t* p = session_screen(s, 0, &rows);
+    CHECK(p != nullptr);
+    return std::vector<uint8_t>(p, p + size_t(rows) * 240 * 3);
+  }
+  const GLuint texture = session_screen_texture(s, 0, &rows, &w, &h);
+  CHECK(texture != 0);
+  GLint before = 0;
+  GLuint fbo = 0;
+  glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &before);
+  glGenFramebuffers(1, &fbo);
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
+  glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+  std::vector<uint8_t> out(size_t(w) * h * 4);
+  glReadPixels(0, 0, GLsizei(w), GLsizei(h), GL_RGBA, GL_UNSIGNED_BYTE, out.data());
+  CHECK(glGetError() == GL_NO_ERROR);
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, GLuint(before));
+  glDeleteFramebuffers(1, &fbo);
+  return out;
+}
 
 std::vector<uint8_t> run(const Frames& frames, bool on, once::Counts* counts) {
   pipeline::levers = on ? 0 : pipeline::kLeverBothEyes;
@@ -38,6 +68,8 @@ std::vector<uint8_t> run(const Frames& frames, bool on, once::Counts* counts) {
   read_backs = profile::tally(profile::kReadBacks);
   profile::format_tally(read_back_line, sizeof read_back_line, profile::kReadBacks);
   *counts = session_once_counts(s);
+  const std::vector<uint8_t> screen = top_screen(s);
+  screen_bytes = screen.size();
   char path[] = "g_once.state";
   if (!session_save(s, path)) printf("%s\n", session_line(s));
   FILE* f = fopen(path, "rb");
@@ -54,6 +86,7 @@ std::vector<uint8_t> run(const Frames& frames, bool on, once::Counts* counts) {
   const size_t gpu_end = 24 + pica::Gpu::state_bytes();
   CHECK(state.size() > gpu_end);
   state.erase(state.begin() + 24, state.begin() + gpu_end);
+  state.insert(state.end(), screen.begin(), screen.end());
   return state;
 }
 
@@ -272,5 +305,31 @@ int main() {
     const once::Counts c = same({first, second, picture(2)}, "kept, filled");
     CHECK(c.restores == 0);
   }
+  {  // owed, then a frame the planner refuses (the second buffer bound at another height) reads
+     // it: restored before that frame
+    Eyes e;
+    e.vertices();
+    e.clear();
+    plain(e);
+    const std::vector<uint8_t> first = e.record(0);
+    Eyes n;
+    n.transfer(kColour[1], kOut[1]);
+    n.height = 240;
+    n.draw(1, 100, 100);
+    const once::Counts c = same({first, n.record(1)}, "kept, then refused");
+    CHECK(c.refused == 1 && c.skipped == 3);
+  }
+  for (Screen as : {Screen::kBytes, Screen::kTexture}) {  // owed, then shown as a screen
+    Eyes e;
+    e.vertices();
+    e.clear();
+    plain(e);
+    e.screen = virt(kColour[1]);
+    screen_as = as;
+    const once::Counts c =
+        same({e.record(0)}, as == Screen::kBytes ? "kept, a screen" : "kept, a screen's texture");
+    CHECK(screen_bytes != 0 && c.skipped == 3 && c.owed == 2);
+  }
+  screen_as = Screen::kBytes;
   return pass("once");
 }
