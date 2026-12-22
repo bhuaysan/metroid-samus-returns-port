@@ -162,9 +162,10 @@ const char* const kTransferCopyFragment =
 
 // The tiled to tiled RGBA8 to RGBA8 2x2 downscale from held copies: one fragment per output
 // pixel, the mean of the four input pixels at (2x, 2y)..(2x + 1, 2y + 1), each channel rounded
-// down as pica::display_transfer() computes it (transfer.cpp). The source texture is the
-// transfer's input tiled image with GL row y the memory row in_h - 1 - y, as copy() and the
-// copies laid into it use; output GL row y therefore reads source GL rows 2y and 2y + 1.
+// down as pica::display_transfer() computes it (transfer.cpp). The source texture holds the
+// transfer's input tiled image, or the part of it from GL pixel transfer_at on (a held copy,
+// even along both axes), with GL row y the memory row in_h - 1 - y, as copy() uses; output GL
+// row y therefore reads input GL rows 2y and 2y + 1.
 // RGBA8 UNORM texels give each byte b as b / 255, round() gives b back, and q / 255 stores q in
 // the output's UNORM8 channels (the pack pass's premise above).
 const char* const kTransferDown2Fragment =
@@ -172,12 +173,13 @@ const char* const kTransferDown2Fragment =
     "precision highp float;\n"
     "precision highp int;\n"
     "uniform highp sampler2D transfer_in;\n"
+    "uniform ivec2 transfer_at;\n"
     "out vec4 transfer_out;\n"
     "uvec4 byte_at(ivec2 p) {\n"
     "  return uvec4(round(texelFetch(transfer_in, p, 0) * 255.0));\n"
     "}\n"
     "void main() {\n"
-    "  ivec2 a = 2 * ivec2(gl_FragCoord.xy);\n"
+    "  ivec2 a = 2 * ivec2(gl_FragCoord.xy) - transfer_at;\n"
     "  uvec4 q = (byte_at(a) + byte_at(a + ivec2(1, 0)) +\n"
     "             byte_at(a + ivec2(0, 1)) + byte_at(a + ivec2(1, 1))) / 4u;\n"
     "  transfer_out = vec4(q) / 255.0;\n"
@@ -1414,8 +1416,8 @@ bool Targets::write_copy(Copy& c) {
 // whole tile rows of the transfer's input image when its tile-row stride and address match the
 // transfer's tiles and its span lies inside the input. The pass samples the newest copy's own
 // texture when that copy is the whole input; else a source texture of the input (Source), where
-// the tiles no held copy covers come from memory and each held copy's texture is copied over its
-// tile rectangle, oldest first, so the newest copy wins. A tile from memory stays in the source
+// the tiles no held copy covers come from memory, and then each held copy's texture over its part
+// of the output, oldest first, so the newest copy wins. A tile from memory stays in the source
 // texture until memory there is written (forget_source()). The 2x2 downscale renders into a Copy
 // held in GL as a TextureCopy's destination is, so copies_in() gives it to the cache of textures
 // and sync() or finish() writes it to memory. Any held copy overlapping the input that does not
@@ -1509,23 +1511,20 @@ bool Targets::transfer_downscale2(const pica::Transfer& t, uint32_t src, uint32_
     for (; j > 0 && copy_[srcs[j - 1].k].made > copy_[s.k].made; --j) srcs[j] = srcs[j - 1];
     srcs[j] = s;
   }
-  // What the pass samples. When the newest copy is the whole input, its texture holds exactly the
-  // input: nothing is assembled. Otherwise the input's source texture: the tiles no copy covers
-  // from memory (the copies did not write them), only those that changed since they were last
-  // uploaded, then each copy over its tiles.
-  uint32_t input = 0;
+  // What the passes sample. When the newest copy is the whole input, its texture alone. Otherwise
+  // the input's source texture first, for the tiles no copy covers, from memory (the copies did
+  // not write them), only those that changed since they were last uploaded; then each copy's own
+  // texture over its part of the output, nothing copied.
   const Copy& newest = copy_[srcs[n - 1].k];
+  const bool whole = newest.width == t.in_w && newest.height == t.in_h;
   Source* from = nullptr;
-  if (newest.width == t.in_w && newest.height == t.in_h) {
-    input = newest.texture;
-  } else {
+  if (!whole) {
     from = source(src, t.in_w, t.in_h);
     const char* why = from == nullptr ? "out of memory for the 2x2 transfer's source" : nullptr;
     if (why == nullptr) {
-      input = from->texture;
-      glBindTexture(GL_TEXTURE_2D, input);
+      glBindTexture(GL_TEXTURE_2D, from->texture);
       glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-      // A covered tile is not uploaded, and holds a copy's pixels afterwards, not memory's.
+      // A covered tile is not uploaded, and is not memory's in the source texture.
       const auto mark = [&](uint8_t v) {
         for (int i = 0; i < n; ++i) {
           const Copy& c = copy_[srcs[i].k];
@@ -1544,25 +1543,30 @@ bool Targets::transfer_downscale2(const pica::Transfer& t, uint32_t src, uint32_
       gl_failure_ = why;
       return false;
     }
-    for (int i = 0; i < n; ++i) {
-      const Src& s = srcs[i];
-      const Copy& c = copy_[s.k];
-      glcompat::copy_image_sub_data(c.texture, GL_TEXTURE_2D, 0, 0, 0, 0, input, GL_TEXTURE_2D, 0,
-                                    GLint(s.x), GLint(t.in_h - s.y - c.height), 0,
-                                    GLsizei(c.width), GLsizei(c.height), 1);
-      profile::record(profile::kGlCopies, "held copy into the 2x2 source %ux%u", c.width, c.height);
-    }
   }
   glBindFramebuffer(GL_FRAMEBUFFER, o.fbo);
   bool ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
   glViewport(0, 0, GLsizei(out_w), GLsizei(out_h));
-  pass_state(pack_vao_, input);
+  pass_state(pack_vao_, whole ? newest.texture : from->texture);
   glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
   glUseProgram(transfer_down2_program_);
   glUniform1i(glGetUniformLocation(transfer_down2_program_, "transfer_in"), GLint(kPackUnit));
+  const GLint at = glGetUniformLocation(transfer_down2_program_, "transfer_at");
+  glUniform2i(at, 0, 0);
   const GLfloat none[4] = {0.0f, 0.0f, 0.0f, 0.0f};
   if (ok) glClearBufferfv(GL_COLOR, 0, none);
   if (ok) glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+  // Oldest first: a newer copy over the same tiles wins. A copy's part starts at input GL pixel
+  // (x, in_h - y - height), and its tiles are even along both axes.
+  for (int i = 0; ok && !whole && i < n; ++i) {
+    const Src& s = srcs[i];
+    const Copy& c = copy_[s.k];
+    const GLint x = GLint(s.x), y = GLint(t.in_h - s.y - c.height);
+    glViewport(x / 2, y / 2, GLsizei(c.width / 2), GLsizei(c.height / 2));
+    glBindTexture(GL_TEXTURE_2D, c.texture);
+    glUniform2i(at, x, y);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+  }
   ok = gl_ok() && ok;
   restore(saved);
   ++restores_;  // state_restores()
