@@ -1,10 +1,11 @@
 // The app's core (app/jni/app.cpp) on msr-linux's platform (app/linux/platform_linux.cpp,
-// kms.cpp) over a fake DRM device whose panels refresh at 60 Hz on the real CLOCK_MONOTONIC and
-// whose page flips complete at the first vblank after their submit, with that vblank's time in
-// the event; EGL, GLES and the replay are tests/app/fake_platform.cpp's, sound, input and the gyro
-// the stand-ins of app/linux/standins.cpp, the guest tests/app/fake_guest.cpp ("paced": a frame
-// every refresh, a new picture every second one, the skip rule 4) - t_app's present-queue-run on
-// Android's fake display, here on the panels' flips. A profiled run (profile 1): the core's
+// kms.cpp) over a fake DRM device whose panels refresh at 60 Hz on the test's CLOCK_MONOTONIC
+// (fake::virtual_clock: the frames, the replay's work and the waits for a flip move it, so the
+// host's load changes no interval) and whose page flips complete at the first vblank after their
+// submit, with that vblank's time in the event; EGL, GLES and the replay are tests/app/fake_platform.cpp's, sound, input and the gyro
+// the stand-ins of app/linux/standins.cpp, the guest tests/app/fake_guest.cpp ("stepped": a
+// frame arrives every refresh of the test's clock, a new picture every second one, the skip rule
+// 4) - t_app's present-queue-run on Android's fake display, here on the panels' flips. A profiled run (profile 1): the core's
 // MEASURE and WINDOW lines come from the flip events - every new picture's present time known
 // (none never shown, at most the mode set's one lost per screen), on the refresh grid, the queued
 // ones at their refresh and none earlier, nine in ten or more two refreshes apart and on time
@@ -90,11 +91,6 @@ int64_t mono() {
   clock_gettime(CLOCK_MONOTONIC, &t);
   return int64_t(t.tv_sec) * 1000000000 + t.tv_nsec;
 }
-void sleep_to(int64_t ns) {
-  const timespec t = {time_t(ns / 1000000000), long(ns % 1000000000)};
-  while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &t, nullptr) != 0) {
-  }
-}
 // The end of the first vblank that starts after `t`.
 int64_t vblank_after(int64_t t) {
   int64_t k = (t + VB - g_base) / P + 1;
@@ -121,13 +117,13 @@ int f_wait_event(void*, int) {
   if (g_pending.empty()) return 0;
   const Flip f = g_pending.front();
   g_pending.erase(g_pending.begin());
-  sleep_to(f.at);
+  fake::sleep_until(f.at);
   kms::Screens::flipped(f.data, uint32_t(f.at / 1000000000), uint32_t(f.at % 1000000000 / 1000), 0);
   return 1;
 }
 int f_monotonic(void*) { return 1; }
 int64_t f_now(void*) { return mono(); }
-void f_sleep_until(void*, int64_t t) { sleep_to(t); }
+void f_sleep_until(void*, int64_t t) { fake::sleep_until(t); }
 const kms::Ops kOps = {nullptr,       f_surface_create, f_surface_destroy, f_lock_front, f_release,
                        f_framebuffer, f_set_crtc,       f_page_flip,       f_wait_event, f_monotonic,
                        f_now,         f_sleep_until};
@@ -179,6 +175,7 @@ int main(int argc, char** argv) {
     printf("FAIL linux_core: cannot link the fake guest\n");
     return 1;
   }
+  fake::virtual_clock();
   g_base = mono() + 3000000;
   kms::Panel p[2];
   panels(p);
@@ -192,7 +189,7 @@ int main(int argc, char** argv) {
   a.files = files, a.libs = libs;
   a.frames = 400, a.interval = 1, a.warmup_s = 1, a.measure_s = 3, a.wait_ms = 100;
   a.profile = 1, a.audio = 0, a.audio_hw = 8;
-  a.image = "paced", a.romfs = "", a.save = "save", a.input = "", a.fault = "";
+  a.image = "stepped", a.romfs = "", a.save = "save", a.input = "", a.fault = "";
   a.quiet_ms = 5000, a.skip = 4, a.place = 0, a.lever = 0, a.native_res = native, a.state = "";
   a.gyro = 0, a.gyro_sens = 100, a.apk_romfs = "", a.source_dir = "", a.shared_save = "";
   a.game_romfs = "", a.language = "";

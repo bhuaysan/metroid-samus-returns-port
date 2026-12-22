@@ -2845,12 +2845,15 @@ int main(int argc, char** argv) {
     if (twice)
       check(under_11 == 0, "a picture queued for a composition less than 11 ms away at native 2");
   } else if (strcmp(g_case, "measure-gpu-done") == 0) {
+// On the test's clock: the completion is 30 ms after the swap the app timed, and no picture is
+// late or in a burst because the host ran a thread late.
+    fake::virtual_clock();
     fake::frame_timestamps(1);
     fake::present_queue(1);
     fake::render_done(30);
     fake::screen_change_every(2);
     Args a;
-    a.image = "paced";
+    a.image = "stepped";
     a.frames = 400;
     a.skip = 4;
     a.profile = 1;
