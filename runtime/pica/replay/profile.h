@@ -116,6 +116,10 @@ extern uint64_t gl_asides;
 // Buffers bound at another height in the place of a held or set-aside one whose shared rows were
 // copied in GL (targets.cpp, Targets::bind), counted only while `on`; reset() clears it.
 extern uint64_t gl_resizes;
+// Tiles of 8x8 pixels converted from memory and uploaded to a source texture of the 2x2
+// downscale (targets.cpp, Targets::transfer_downscale2), counted only while `on`; reset() clears
+// it.
+extern uint64_t gl_source_tiles;
 // One line: "loads: first <n> (<c> colour, <d> depth bytes), evict ..., overlap ..., write ...,
 // invalidate ..., aside ...; fills in GL <n>, resized in GL <n>, set aside in GL <n>".
 void format_loads(char* buf, unsigned long size);

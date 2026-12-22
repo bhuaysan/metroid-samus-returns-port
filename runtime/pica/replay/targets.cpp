@@ -526,7 +526,10 @@ Targets::~Targets() {
     glDeleteTextures(1, &c.texture);
     glDeleteFramebuffers(1, &c.fbo);
   }
-  if (transfer_source_ != 0) glDeleteTextures(1, &transfer_source_);
+  for (Source& s : source_) {
+    if (s.texture != 0) glDeleteTextures(1, &s.texture);
+    free(s.from_memory);
+  }
   if (screen_[0] != 0) glDeleteTextures(2, screen_);
 }
 
@@ -1003,6 +1006,85 @@ bool Targets::invalidate(const pica::Gpu&, uint32_t* stop) {
 
 bool Targets::sync(uint32_t addr, uint32_t size, bool write, const uint8_t* bytes,
                    const pica::TexUnit* texture) {
+  // Before anything else: the caller writes there after this, whatever this returns.
+  if (write) forget_source(addr, size);
+  return sync_held(addr, size, write, bytes, texture);
+}
+
+void Targets::forget_source(uint32_t addr, uint32_t size) {
+  for (Source& s : source_) {
+    const uint64_t bytes = uint64_t(s.width) * s.height * 4;
+    if (s.texture == 0 || !overlap(addr, size, s.addr, bytes)) continue;
+    const uint64_t first = addr > s.addr ? addr - s.addr : 0;
+    const uint64_t end = uint64_t(addr) + size - s.addr;
+    const uint64_t tile = 8 * 8 * 4;
+    const uint64_t a = first / tile, b = ((end < bytes ? end : bytes) + tile - 1) / tile;
+    memset(s.from_memory + a, 0, size_t(b - a));
+  }
+}
+
+Targets::Source* Targets::source(uint32_t addr, uint32_t width, uint32_t height) {
+  Source* s = nullptr;
+  for (Source& x : source_)
+    if (x.texture != 0 && x.addr == addr && x.width == width && x.height == height) s = &x;
+  if (s == nullptr) {
+    s = &source_[0];
+    for (Source& x : source_)
+      if (x.used < s->used) s = &x;  // a free one has 0
+    const size_t tiles = size_t(width / 8) * (height / 8);
+    // A texture of this size is kept: only its tiles are another input's.
+    if (s->texture == 0 || s->width != width || s->height != height) {
+      uint8_t* from_memory = static_cast<uint8_t*>(realloc(s->from_memory, tiles));
+      if (from_memory == nullptr) return nullptr;
+      s->from_memory = from_memory;
+      if (s->texture != 0) glDeleteTextures(1, &s->texture);
+      glGenTextures(1, &s->texture);
+      glBindTexture(GL_TEXTURE_2D, s->texture);
+      glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, GLsizei(width), GLsizei(height));
+      s->width = width, s->height = height;
+    }
+    s->addr = addr;
+    memset(s->from_memory, 0, tiles);
+  }
+  s->used = ++sources_;
+  return s;
+}
+
+bool Targets::upload_source(Source& s) {
+  const uint32_t tw = s.width / 8, th = s.height / 8;
+  const uint8_t* from = memory(s.addr, s.width * s.height * 4);
+  uint32_t* linear = nullptr;
+  // Rectangles of stale tiles: a run along a row of tiles, taken down over the rows of tiles
+  // that have all of it stale.
+  for (uint32_t ty = 0; ty < th; ++ty)
+    for (uint32_t tx = 0; tx < tw; ++tx) {
+      if (s.from_memory[ty * tw + tx] != 0) continue;
+      uint32_t tx1 = tx + 1, ty1 = ty + 1;
+      while (tx1 < tw && s.from_memory[ty * tw + tx1] == 0) ++tx1;
+      while (ty1 < th && memchr(s.from_memory + ty1 * tw + tx, 1, tx1 - tx) == nullptr) ++ty1;
+      for (uint32_t r = ty; r < ty1; ++r) memset(s.from_memory + r * tw + tx, 1, tx1 - tx);
+      if (linear == nullptr) {
+        linear = static_cast<uint32_t*>(malloc(size_t(s.width) * s.height * 4));
+        if (linear == nullptr) return false;
+      }
+      const uint32_t x0 = tx * 8, w = (tx1 - tx) * 8, h = (ty1 - ty) * 8;
+      // GL's row j is the memory row ty1 * 8 - 1 - j (as copy() turns a whole image).
+      for (uint32_t j = 0; j < h; ++j)
+        for (uint32_t i = 0; i < w; ++i) {
+          uint32_t v;
+          memcpy(&v, from + 4 * size_t(pica::tiled_index(x0 + i, ty1 * 8 - 1 - j, s.width)), 4);
+          linear[size_t(j) * w + i] = to_gl(v, true);
+        }
+      glTexSubImage2D(GL_TEXTURE_2D, 0, GLint(x0), GLint(s.height - ty1 * 8), GLsizei(w),
+                      GLsizei(h), GL_RGBA, GL_UNSIGNED_BYTE, linear);
+      if (profile::on) profile::gl_source_tiles += uint64_t(tx1 - tx) * (ty1 - ty);
+    }
+  free(linear);
+  return true;
+}
+
+bool Targets::sync_held(uint32_t addr, uint32_t size, bool write, const uint8_t* bytes,
+                        const pica::TexUnit* texture) {
   gl_failure_ = stop_case_ = nullptr;
   Entry entry(*this, "sync");
   const uint64_t end = uint64_t(addr) + size;
@@ -1155,7 +1237,7 @@ bool Targets::texture_copy(const pica::TextureCopy& c, uint32_t src, uint32_t in
     if (o.owed && overlap(src, in_bytes, o.addr, o.bytes)) return true;
   for (const Copy& k : copy_)
     if (k.owed && overlap(src, in_bytes, k.addr, k.bytes)) return true;
-  if (!passes() || !sync(dst, out_bytes, true)) return false;
+  if (!passes() || !sync_held(dst, out_bytes, true, nullptr, nullptr)) return false;
   profile::Scope scope(profile::kTransfer);
   // The copy's texture: the one this destination had, else one not owed, else the one made
   // longest ago, written to memory first.
@@ -1232,6 +1314,9 @@ bool Targets::write_copy(Copy& c) {
     const size_t line = size_t(c.width) * 32;
     for (uint32_t row = 0; row < c.height / 8; ++row)
       memcpy(to + size_t(row) * c.stride, tiled + row * line, line);
+    // The rows of tiles only: the gaps keep their bytes.
+    for (uint32_t row = 0; row < c.height / 8; ++row)
+      forget_source(c.addr + row * c.stride, uint32_t(line));
   }
   free(linear);
   free(tiled);
@@ -1247,13 +1332,15 @@ bool Targets::write_copy(Copy& c) {
 // A tiled to tiled RGBA8 to RGBA8 transfer with the 2x2 downscale from held TextureCopy
 // destinations (transfer()): each held copy that overlaps the input maps its RGBA8 texture onto
 // whole tile rows of the transfer's input image when its tile-row stride and address match the
-// transfer's tiles and its span lies inside the input. The source texture is assembled in GL:
-// any input tiles no held copy covers come from memory (the copies did not write them), then
-// each held copy's texture is copied over its tile rectangle, oldest first, so the newest copy
-// wins. The 2x2 downscale renders from that texture into a Copy held in GL as a TextureCopy's
-// destination is, so copies_in() gives it to the cache of textures and sync() or finish() writes
-// it to memory. Any held copy overlapping the input that does not map this way, any other held
-// state in the source or destination, or no held copy at all runs on the CPU.
+// transfer's tiles and its span lies inside the input. The pass samples the newest copy's own
+// texture when that copy is the whole input; else a source texture of the input (Source), where
+// the tiles no held copy covers come from memory and each held copy's texture is copied over its
+// tile rectangle, oldest first, so the newest copy wins. A tile from memory stays in the source
+// texture until memory there is written (forget_source()). The 2x2 downscale renders into a Copy
+// held in GL as a TextureCopy's destination is, so copies_in() gives it to the cache of textures
+// and sync() or finish() writes it to memory. Any held copy overlapping the input that does not
+// map this way, any other held state in the source or destination, or no held copy at all runs
+// on the CPU.
 bool Targets::transfer_downscale2(const pica::Transfer& t, uint32_t src, uint32_t in_bytes,
                                   uint32_t dst, uint32_t out_bytes, bool* done) {
   *done = false;
@@ -1314,7 +1401,7 @@ bool Targets::transfer_downscale2(const pica::Transfer& t, uint32_t src, uint32_
     }
   }
   if (out_k < 0) return true;
-  if (!passes() || !sync(dst, out_bytes, true)) return false;
+  if (!passes() || !sync_held(dst, out_bytes, true, nullptr, nullptr)) return false;
   if (copy_[out_k].owed && !write_copy(copy_[out_k])) return false;
   profile::Scope scope(profile::kTransfer);
   Copy& o = copy_[out_k];
@@ -1325,46 +1412,13 @@ bool Targets::transfer_downscale2(const pica::Transfer& t, uint32_t src, uint32_
     glGenTextures(1, &o.texture);
     glGenFramebuffers(1, &o.fbo);
   }
-  if (fresh || o.addr != dst || o.width != out_w || o.height != out_h) {
+  if (fresh || o.width != out_w || o.height != out_h) {
     colour_target(o.texture, o.fbo, out_w, out_h);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
   }
   o.addr = dst, o.width = out_w, o.height = out_h;
   o.bytes = out_bytes, o.stride = out_w * 32;
-  // The source texture: the input image as tiled pixels, GL row y the memory row in_h - 1 - y.
-  if (transfer_source_ == 0) glGenTextures(1, &transfer_source_);
-  glBindTexture(GL_TEXTURE_2D, transfer_source_);
-  bool covered = true;
-  for (uint32_t ty = 0; covered && ty < t.in_h / 8; ++ty)
-    for (uint32_t tx = 0; covered && tx < t.in_w / 8; ++tx) {
-      bool hit = false;
-      for (int i = 0; i < n && !hit; ++i) {
-        const Copy& c = copy_[srcs[i].k];
-        hit = tx * 8 >= srcs[i].x && tx * 8 < srcs[i].x + c.width && ty * 8 >= srcs[i].y &&
-              ty * 8 < srcs[i].y + c.height;
-      }
-      if (!hit) covered = false;
-    }
-  glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-  if (covered) {
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, GLsizei(t.in_w), GLsizei(t.in_h), 0, GL_RGBA,
-                 GL_UNSIGNED_BYTE, nullptr);
-  } else {
-    uint32_t* linear = static_cast<uint32_t*>(malloc(size_t(t.in_w) * t.in_h * 4));
-    if (linear == nullptr) {
-      restore(saved);
-      ++restores_;  // state_restores()
-      gl_failure_ = "out of memory for the 2x2 transfer's source";
-      return false;
-    }
-    copy(memory(src, in_bytes), linear, t.in_w, t.in_h, true, false);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, GLsizei(t.in_w), GLsizei(t.in_h), 0, GL_RGBA,
-                 GL_UNSIGNED_BYTE, linear);
-    free(linear);
-  }
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
   // Oldest copy first, so that a newer copy over the same tiles wins.
   for (int i = 1; i < n; ++i) {
     const Src s = srcs[i];
@@ -1372,18 +1426,53 @@ bool Targets::transfer_downscale2(const pica::Transfer& t, uint32_t src, uint32_
     for (; j > 0 && copy_[srcs[j - 1].k].made > copy_[s.k].made; --j) srcs[j] = srcs[j - 1];
     srcs[j] = s;
   }
-  for (int i = 0; i < n; ++i) {
-    const Src& s = srcs[i];
-    const Copy& c = copy_[s.k];
-    glcompat::copy_image_sub_data(c.texture, GL_TEXTURE_2D, 0, 0, 0, 0, transfer_source_,
-                                  GL_TEXTURE_2D, 0, GLint(s.x),
-                                  GLint(t.in_h - s.y - c.height), 0, GLsizei(c.width),
-                                  GLsizei(c.height), 1);
+  // What the pass samples. When the newest copy is the whole input, its texture holds exactly the
+  // input: nothing is assembled. Otherwise the input's source texture: the tiles no copy covers
+  // from memory (the copies did not write them), only those that changed since they were last
+  // uploaded, then each copy over its tiles.
+  uint32_t input = 0;
+  const Copy& newest = copy_[srcs[n - 1].k];
+  Source* from = nullptr;
+  if (newest.width == t.in_w && newest.height == t.in_h) {
+    input = newest.texture;
+  } else {
+    from = source(src, t.in_w, t.in_h);
+    const char* why = from == nullptr ? "out of memory for the 2x2 transfer's source" : nullptr;
+    if (why == nullptr) {
+      input = from->texture;
+      glBindTexture(GL_TEXTURE_2D, input);
+      glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+      // A covered tile is not uploaded, and holds a copy's pixels afterwards, not memory's.
+      const auto mark = [&](uint8_t v) {
+        for (int i = 0; i < n; ++i) {
+          const Copy& c = copy_[srcs[i].k];
+          for (uint32_t row = 0; row < c.height / 8; ++row)
+            memset(from->from_memory + (srcs[i].y / 8 + row) * (t.in_w / 8) + srcs[i].x / 8, v,
+                   c.width / 8);
+        }
+      };
+      mark(1);
+      if (!upload_source(*from)) why = "out of memory for the 2x2 transfer's source";
+      mark(0);
+    }
+    if (why != nullptr) {
+      restore(saved);
+      ++restores_;  // state_restores()
+      gl_failure_ = why;
+      return false;
+    }
+    for (int i = 0; i < n; ++i) {
+      const Src& s = srcs[i];
+      const Copy& c = copy_[s.k];
+      glcompat::copy_image_sub_data(c.texture, GL_TEXTURE_2D, 0, 0, 0, 0, input, GL_TEXTURE_2D, 0,
+                                    GLint(s.x), GLint(t.in_h - s.y - c.height), 0,
+                                    GLsizei(c.width), GLsizei(c.height), 1);
+    }
   }
   glBindFramebuffer(GL_FRAMEBUFFER, o.fbo);
   bool ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
   glViewport(0, 0, GLsizei(out_w), GLsizei(out_h));
-  pass_state(pack_vao_, transfer_source_);
+  pass_state(pack_vao_, input);
   glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
   glUseProgram(transfer_down2_program_);
   glUniform1i(glGetUniformLocation(transfer_down2_program_, "transfer_in"), GLint(kPackUnit));
@@ -1394,6 +1483,8 @@ bool Targets::transfer_downscale2(const pica::Transfer& t, uint32_t src, uint32_
   restore(saved);
   ++restores_;  // state_restores()
   if (!ok) {
+    // What the source holds is not known.
+    if (from != nullptr) memset(from->from_memory, 0, size_t(t.in_w / 8) * (t.in_h / 8));
     gl_failure_ = "the transfer's 2x2 pass failed in GL";
     return false;
   }
@@ -1466,7 +1557,7 @@ bool Targets::transfer(const pica::Transfer& t, uint32_t src, uint32_t in_bytes,
     if (o.owed && overlap(src, in_bytes, o.addr, o.bytes)) return true;
   for (const Copy& c : copy_)
     if (c.owed && overlap(src, in_bytes, c.addr, c.bytes)) return true;
-  if (!passes() || !sync(dst, out_bytes, true)) return false;
+  if (!passes() || !sync_held(dst, out_bytes, true, nullptr, nullptr)) return false;
   profile::Scope scope(profile::kTransfer);
   // The output's texture: the one this destination had, else one not owed, else the one made
   // longest ago, written to memory first.
@@ -1563,6 +1654,7 @@ bool Targets::write_output(Output& o) {
     const uint8_t* p = reinterpret_cast<const uint8_t*>(linear);
     for (size_t n = 0; n < size_t(o.width) * o.rows; ++n, p += 4)
       to[3 * n] = p[2], to[3 * n + 1] = p[1], to[3 * n + 2] = p[0];
+    forget_source(o.addr, o.bytes);
   }
   free(linear);
   if (watcher_ != nullptr && ok) watcher_->written(o.addr, o.bytes);
@@ -1752,6 +1844,7 @@ bool Targets::write_back(Surface& u) {
   // The framebuffer bound before: the draw's (sync() from a draw's setup), or one bind() sets.
   glBindFramebuffer(GL_FRAMEBUFFER, GLuint(draw));
   // What was written is what the watcher must forget, also when GL failed half way.
+  forget_source(u.addr, u.width * u.height * 4);
   if (watcher_ != nullptr) watcher_->written(u.addr, u.width * u.height * 4);
   if (ok) u.unwritten = false;
   return ok;
