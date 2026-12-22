@@ -151,6 +151,15 @@ int64_t mono_ns() {
   clock_gettime(CLOCK_MONOTONIC, &t);
   return int64_t(t.tv_sec) * 1000000000 + t.tv_nsec;
 }
+// fake::virtual_clock: CLOCK_MONOTONIC's time in ns, 0 while the clock is the host's; and the
+// frames' schedule's origin, a refresh of the fake display, so that every run has the same phase.
+std::atomic<int64_t> g_virtual{0};
+int64_t g_virtual_base = 0;
+void virtual_to(int64_t ns) {
+  int64_t now = g_virtual.load();
+  while (now < ns && !g_virtual.compare_exchange_weak(now, ns)) {
+  }
+}
 int g_display, g_context;
 // fake::configs: the configs eglChooseConfig returns, in its order, as R, G, B,
 // A and the native visual (an Android buffer format), in that order: 10/10/10/2 first.
@@ -197,6 +206,16 @@ void swap_ms(int ms) { g_swap_ms.store(ms); }
 int swaps() { return g_swaps.load(); }
 int frames_at_last_swap() { return g_frames_at_swap.load(); }
 void frame_ms(int ms) { g_frame_ms.store(ms); }
+void virtual_clock() {
+  g_virtual_base = (mono_ns() / kRefresh + 1) * kRefresh;
+  g_virtual.store(g_virtual_base);
+}
+void sleep_until(int64_t ns) {
+  if (g_virtual.load() != 0) return virtual_to(ns);
+  const struct timespec t = {time_t(ns / 1000000000), long(ns % 1000000000)};
+  while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &t, nullptr) != 0) {
+  }
+}
 void surface_size(int w, int h) { g_surface_w.store(w), g_surface_h.store(h); }
 int most_frames_per_present() { return g_most_between.load(); }
 bool frame_shown(int n) { return n >= 0 && n < kShownFrames && g_shown[n].load(); }
@@ -262,6 +281,17 @@ int nice_calls(int* who, int* value, int max) {
 }
 } // namespace fake
 
+// The clock every part of the test process reads (std::chrono's too), stood in for
+// fake::virtual_clock(); until then, and for every other clock, the C library's.
+extern "C" int clock_gettime(clockid_t id, struct timespec* t) noexcept {
+  if (const int64_t v = g_virtual.load(); v != 0 && id == CLOCK_MONOTONIC) {
+    t->tv_sec = time_t(v / 1000000000), t->tv_nsec = long(v % 1000000000);
+    return 0;
+  }
+  using Gettime = int (*)(clockid_t, struct timespec*);
+  static const Gettime real = reinterpret_cast<Gettime>(dlsym(RTLD_NEXT, "clock_gettime"));
+  return real(id, t);
+}
 // The scheduling calls app.cpp makes (wake_nice), stood in for: the host user may not
 // lower a nice value (RLIMIT_NICE 0), and the test must not change its own. Each thread or process
 // starts at 0; a set one reads back as set.
@@ -756,10 +786,12 @@ Session* session_open() {
 }
 // As the replay does after its GL work: an error left in GL's flag fails the frame.
 int session_frame(Session* s, const uint8_t*, uint32_t, uint32_t, const Shot*) {
-  if (const int ms = g_frame_ms.load(); ms > 0) { // a replay of a given length
-    struct timespec t = {ms / 1000, long(ms % 1000) * 1000000L};
-    nanosleep(&t, nullptr);
+  if (g_virtual.load() != 0) { // the frame's arrival (fake::virtual_clock)
+    const int64_t jitter = int64_t(int(s->frames * 7 % 5) - 2) * 4000000;
+    virtual_to(g_virtual_base + 50000000 + int64_t(s->frames) * kRefresh + jitter);
   }
+  if (const int ms = g_frame_ms.load(); ms > 0) // a replay of a given length
+    fake::sleep_until(mono_ns() + int64_t(ms) * 1000000);
   if (int(s->frames) == g_stop_at.load()) return 3; // a STOP, the frame not replayed
 // The draws of frame k that stop (fake::draw_stop_at, then the test hook's): left
 // out under session_leave_out_draws, each kind's first line kept; else a STOP with its line.

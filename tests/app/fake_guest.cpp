@@ -7,6 +7,8 @@
 //   slow           as frames, one frame every 150 ms
 //   paced          as frames, frame k published at k refreshes of 60 Hz (CLOCK_MONOTONIC, from
 //                  its start) plus a repeating -8 to +8 ms jitter
+//   stepped        as frames, frame k published once the app has finished frame k - 1: the app
+//                  sets the pace (fake::virtual_clock), and at most one frame waits
 //   quiet          publishes 2 frames, then never publishes, reads nothing and never exits
 //   stubborn       as quiet, and it ignores SIGTERM: only the SIGKILL ends it
 //   exit           exits 2 at once without touching the boundary
@@ -186,6 +188,7 @@ int main(int argc, char** argv) {
   const bool stubborn = strcmp(mode, "stubborn") == 0;
   const bool quiet = strcmp(mode, "quiet") == 0 || stubborn, slow = strcmp(mode, "slow") == 0;
   const bool paced = strcmp(mode, "paced") == 0;
+  const bool stepped = strcmp(mode, "stepped") == 0;
   const bool threads = strcmp(mode, "sound-threads") == 0;
   const bool sound = strcmp(mode, "sound") == 0 || threads;
   const bool refuse = strcmp(mode, "states-refuse") == 0;
@@ -215,6 +218,15 @@ int main(int argc, char** argv) {
                            (long long)k * 16666667 + jitter_ns + 50000000;
       const struct timespec t = {time_t(at / 1000000000), long(at % 1000000000)};
       while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &t, nullptr) != 0) {
+      }
+    }
+    if (stepped) { // 200 waits of 100 ms: an app that is gone
+      for (int waits = 0;; ) {
+        const uint32_t seen = boundary::load(m.control->app_signal);
+        if (boundary::load(m.control->frame_done) >= k ||
+            boundary::load(m.control->app_request) == boundary::kStop)
+          break;
+        if (!boundary::wait(m.control->app_signal, seen, 100) && ++waits == 200) return 6;
       }
     }
     if (sound) usleep(10000);
