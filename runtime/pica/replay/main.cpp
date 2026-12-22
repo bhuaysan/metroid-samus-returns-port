@@ -18,7 +18,11 @@
 //       from..to whose two screens are loaded prints "frame <k> top <crc32> bottom <crc32>": the
 //       crc32 of each screen's RGBA pixels as replay's PNG of that frame holds them (screen_shown;
 //       each a read-back, so time runs without `digest`), so two builds' pictures are compared at
-//       every frame. Then "pica-replay: frames <from>-<to>: loads ..." (profile.h, format_loads):
+//       every frame. Without `digest` each frame whose screens may have changed takes both
+//       screens' textures as the app's present does (session_screen_texture). Then
+//       "pica-replay: frames <from>-<to>: stages, ms (entered): ..." (every stage of profile.h,
+//       and the pictures counted), "... read-backs: ...", "... cpu transfers: ..." and "...
+//       screen loads: ..." (profile.h, format_tally). Then "pica-replay: frames <from>-<to>: loads ..." (profile.h, format_loads):
 //       the render-target loads by cause with their colour and depth bytes, "pica-replay: frames
 //       <from>-<to>: overlaps ..." (profile.h, format_overlaps): the overlap drops by kind and
 //       the most frequent pairs, and "pica-replay: frames <from>-<to>: draws ..." (profile.h,
@@ -197,6 +201,7 @@ int frames(char** argv, int argc) {
   uint32_t k = 0;
   int code = 0;
   uint64_t t0 = 0, t1 = 0;
+  uint32_t changes = 0, pictures = 0;
   // The records' own checks are session_frame()'s; the index is read in order (replay() checks
   // the offsets, and this mode is for recordings replay() has read).
   if (fread(entry, 1, 16, index) != 16) code = fail(argv[2], "index.bin has no header");
@@ -214,16 +219,33 @@ int frames(char** argv, int argc) {
     if (k == from) profile::reset(), t0 = profile::now_ns();
     profile::on = k >= from && k <= to;
     const int r = session_frame(session, frame, size, k, nullptr);
-    profile::on = false;
-    if (k == to) t1 = profile::now_ns();
     if (r != 0) {
+      profile::on = false;
       printf("%s\n", session_line(session));
       code = r == 3 ? 3 : 2;
       break;
     }
+    // The app presents a frame whose screens may have changed, each screen from its GL texture
+    // (app.cpp): so here, without the present, so that what that costs is counted too.
+    if (session_screen_changes(session) != changes) {
+      changes = session_screen_changes(session);
+      if (profile::on) ++pictures;
+      for (int i = 0; i < 2 && !digest; ++i) {
+        uint32_t rows;
+        if (session_screen_loaded(session, i) &&
+            session_screen_texture(session, i, &rows) == 0) {
+          printf("%s\n", session_line(session));
+          code = 2;
+        }
+      }
+    }
+    profile::on = false;
+    if (k == to) t1 = profile::now_ns();
+    if (code != 0) break;
     if (digest && k >= from && k <= to && session_screen_loaded(session, 0) &&
         session_screen_loaded(session, 1)) {
       uint32_t crc[2], rows;
+      profile::on = true;  // the digest's own read-backs are counted, under their own name
       for (int i = 0; i < 2; ++i) {
         const uint8_t* p = session_screen(session, i, &rows);
         crc[i] = 0;
@@ -231,6 +253,7 @@ int frames(char** argv, int argc) {
         screen_shown(p, rows, shown);
         crc[i] = png::crc32(shown, size_t(rows) * 240 * 4);
       }
+      profile::on = false;
       printf("frame %u top %08X bottom %08X\n", k, crc[0], crc[1]);
     }
   }
@@ -251,6 +274,21 @@ int frames(char** argv, int argc) {
            double(ns[kTexUpload]) / 1e6, (unsigned long long)count[kTexUpload],
            draws ? 1000.0 * ms_draw / double(draws) : 0.0, (unsigned long long)t0,
            (unsigned long long)t1);
+    static const char* const kStage[] = {"parse",      "draw",          "flush",       "load",
+                                         "gpu-wait",   "read-colour",   "detile-colour",
+                                         "depth-pass", "detile-depth",  "transfer",    "shader",
+                                         "texture",    "draw-arrays",   "draw-config", "draw-gl"};
+    static_assert(sizeof kStage / sizeof kStage[0] == kStages);
+    printf("pica-replay: frames %u-%u: stages, ms (entered):", from, to);
+    for (int i = 0; i < kStages; ++i)
+      printf(" %s %.1f (%llu)", kStage[i], double(ns[i]) / 1e6, (unsigned long long)count[i]);
+    printf("; %u pictures, %llu source tiles uploaded\n", pictures,
+           (unsigned long long)gl_source_tiles);
+    for (int i = 0; i < kTallies; ++i) {
+      char line[8192];
+      format_tally(line, sizeof line, static_cast<Tally>(i));
+      printf("pica-replay: frames %u-%u: %s\n", from, to, line);
+    }
     char load_line[512], overlap_line[1024], changed[1024];
     format_loads(load_line, sizeof load_line);
     printf("pica-replay: frames %u-%u: %s\n", from, to, load_line);

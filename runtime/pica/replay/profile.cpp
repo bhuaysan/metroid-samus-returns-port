@@ -4,6 +4,7 @@
 
 #include <GLES3/gl32.h>
 #include <fcntl.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -45,7 +46,51 @@ void update_frequent() {
     overlaps_frequent_n = t + 1;
   }
 }
+struct TallyList {
+  struct {
+    char key[128];
+    uint64_t n;
+  } entry[kTallyKeys];
+  int used;
+  uint64_t total, lost;
+} g_tally[kTallies];
 }  // namespace
+
+void record(Tally t, const char* format, ...) {
+  if (!on) return;
+  char key[sizeof g_tally[0].entry[0].key];
+  va_list args;
+  va_start(args, format);
+  vsnprintf(key, sizeof key, format, args);
+  va_end(args);
+  TallyList& l = g_tally[t];
+  ++l.total;
+  int i = 0;
+  while (i < l.used && strcmp(l.entry[i].key, key) != 0) ++i;
+  if (i == kTallyKeys) {
+    ++l.lost;
+    return;
+  }
+  if (i == l.used) {
+    memcpy(l.entry[i].key, key, sizeof key);
+    l.entry[i].n = 0;
+    ++l.used;
+  }
+  ++l.entry[i].n;
+}
+
+uint64_t tally(Tally t) { return g_tally[t].total; }
+
+void format_tally(char* buf, unsigned long size, Tally t) {
+  static const char* const kName[kTallies] = {"read-backs", "cpu transfers", "screen loads"};
+  const TallyList& l = g_tally[t];
+  int at = snprintf(buf, size, "%s: %llu", kName[t], (unsigned long long)l.total);
+  for (int i = 0; i < l.used && at > 0 && size_t(at) < size; ++i)
+    at += snprintf(buf + at, size - size_t(at), "; %llu x %s", (unsigned long long)l.entry[i].n,
+                   l.entry[i].key);
+  if (l.lost != 0 && at > 0 && size_t(at) < size)
+    snprintf(buf + at, size - size_t(at), "; %llu under keys not kept", (unsigned long long)l.lost);
+}
 
 bool on = false, finish = false;
 uint64_t ns[kStages];
@@ -218,6 +263,7 @@ void record_overlap(OverlapKind kind, const OverlapPair& pair) {
 void reset() {
   memset(ns, 0, sizeof ns);
   memset(count, 0, sizeof count);
+  memset(g_tally, 0, sizeof g_tally);
   query_ns = query_count = 0;
   memset(&changes, 0, sizeof changes);
   memset(loads, 0, sizeof loads);

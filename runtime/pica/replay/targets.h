@@ -194,6 +194,12 @@ class Targets final : public pica::Renderer {
   bool transfer(const pica::Transfer& t, uint32_t src, uint32_t in_bytes, uint32_t dst,
                 uint32_t out_bytes, bool* done);
 
+  // For the counts (profile.h, Tally): who makes the next sync(), a string that outlives it; a
+  // read-back it causes is counted under it. Without one, sync() names it by its arguments.
+  void asked_by(const char* who) { asker_ = who; }
+  // After transfer() or texture_copy() returned with *done false: what kept it from GL.
+  const char* declined() const { return declined_; }
+
   // The screen whose framebuffer is `rows` rows of 240 pixels B, G, R at physical `addr`
   // (replay.h, session_screen) as a GL texture 240 x `rows`: texel (p, r) pixel p of row r,
   // R, G, B in r, g, b. The texture of a transfer output held in GL that is exactly that
@@ -421,6 +427,15 @@ class Targets final : public pica::Renderer {
   uint32_t gl_error_ = 0;
   const char* gl_failure_ = nullptr;
   const char* stop_case_ = nullptr;
+  const char* asker_ = nullptr;     // asked_by()
+  const char* who_ = "?";           // who asked for the write-backs running
+  const char* declined_ = "";       // declined()
+  // Why no held colour buffer at `src` serves as a source `width` pixels wide with `rows` rows.
+  const char* source_refusal(uint32_t src, uint32_t width, uint32_t rows) const;
+  bool decline(const char* why) {
+    declined_ = why;
+    return true;
+  }
   char stop_line_[96] = {};
   bool depth_model();
   bool check(uint32_t first, uint32_t count, uint32_t step);

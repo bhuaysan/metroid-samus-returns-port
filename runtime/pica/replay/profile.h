@@ -120,6 +120,25 @@ extern uint64_t gl_resizes;
 // downscale (targets.cpp, Targets::transfer_downscale2), counted only while `on`; reset() clears
 // it.
 extern uint64_t gl_source_tiles;
+// What a picture waits for or does on the CPU instead of GL, each counted by a key that names it
+// and why (targets.cpp, replay.cpp), while `on`; reset() clears them.
+enum Tally : int {
+  kReadBacks,     // a render target, transfer output or copy read back from GL: "<which> <size>:
+                  // <who asked>"
+  kCpuTransfers,  // a DisplayTransfer or TextureCopy run on the CPU: "<shape>: <what kept it
+                  // from GL>"
+  kScreenLoads,   // a screen's texture loaded from memory (Targets::screen_texture)
+  kTallies
+};
+// Counts one of `t` under the key `format` gives (printf), while `on`.
+void record(Tally t, const char* format, ...) __attribute__((format(printf, 2, 3)));
+// How many of `t` were counted.
+uint64_t tally(Tally t);
+// One line: "<name>: <total>; <n> x <key>; ..." in first-seen order ("<name>: 0" for none; "<n>
+// under keys not kept" at the end past kTallyKeys keys).
+constexpr int kTallyKeys = 48;
+void format_tally(char* buf, unsigned long size, Tally t);
+
 // One line: "loads: first <n> (<c> colour, <d> depth bytes), evict ..., overlap ..., write ...,
 // invalidate ..., aside ...; fills in GL <n>, resized in GL <n>, set aside in GL <n>".
 void format_loads(char* buf, unsigned long size);

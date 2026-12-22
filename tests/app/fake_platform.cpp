@@ -1021,6 +1021,9 @@ void record_overlap(OverlapKind, const OverlapPair&) {}
 void format_overlaps(char* buf, unsigned long size) {
   if (size > 0) snprintf(buf, size, "overlaps: 0");
 }
+void format_tally(char* buf, unsigned long size, Tally) {
+  if (size > 0) snprintf(buf, size, "read-backs: 0");
+}
 // Slow texture misses: no textures here, so none is kept; the memory counters are
 // never readable, so a measured run says so (t_app measure-pictures).
 uint64_t tex_slow_ns = 0;
