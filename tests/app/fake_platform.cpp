@@ -836,6 +836,10 @@ const char* session_left_out_line(const Session* s, uint32_t i) {
   return i < s->kinds ? s->kind[i] : nullptr;
 }
 uint64_t session_left_out_draws(const Session* s) { return s->left_out; }
+const once::Counts& session_once_counts(const Session*) {
+  static const once::Counts counts;  // the fake draws nothing
+  return counts;
+}
 void session_force_draw_stop(Session* s, uint32_t frame) { s->force = frame, s->forced = false; }
 // The renderer's part as one line "fake renderer <frame>", the frame the session takes
 // next (as session_save writes it: through <path>.tmp and a rename).

@@ -1,0 +1,66 @@
+// Draw-once (#262) in the replay: the frame's plan (once.h) carried out in GL. One per replay.
+//
+// Each frame: start() before its records, event() before each GX and MEMORY record (the draws
+// are events too, counted in draw()), source() for that record's source, finish() after the last
+// record and the held draws. While a frame's plan leaves draws out, this stands between the
+// processor and the pipeline as its renderer.
+#pragma once
+
+#include <stdint.h>
+
+#include <vector>
+
+#include "once.h"
+#include "once_counts.h"
+#include "pica.h"
+
+namespace targets {
+class Targets;
+}
+
+namespace once {
+
+class Run final : public pica::Renderer {
+ public:
+  // `off`: every draw is drawn (the switch, or a case the caller does not plan for).
+  void start(const uint8_t* frame, uint32_t size, pica::Gpu* gpu, pica::Renderer* to,
+             targets::Targets* targets, const uint8_t* vram, const uint8_t* linear, bool off);
+  // False when a buffer could not be restored (failure()).
+  bool event();
+  // The physical source the record of the last event() reads at, given `source`.
+  uint32_t source(uint32_t source) const;
+  // Restores what the frame's end asks and gives `gpu` its renderer back; false as event().
+  // `complete` false (the frame stopped partway): copies only, since the records a handed-over
+  // buffer counts on may not have run.
+  bool finish(pica::Gpu* gpu, bool complete);
+  // Restores what the frames so far left owed: before the replay reads all of memory, or saves
+  // its state. False as event().
+  bool settle();
+  // The same when [addr, addr + size) reaches a buffer that is owed.
+  bool settle(uint32_t addr, uint32_t size);
+  const char* failure() const { return failure_; }
+  const Counts& counts() const { return counts_; }
+
+  bool flush(const pica::Gpu& gpu, uint32_t* stop) override { return to_->flush(gpu, stop); }
+  bool invalidate(const pica::Gpu& gpu, uint32_t* stop) override {
+    return to_->invalidate(gpu, stop);
+  }
+  bool draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) override;
+  bool left_out(const pica::Gpu& gpu, uint32_t stop) override { return to_->left_out(gpu, stop); }
+
+ private:
+  void restores(uint32_t up_to, bool swaps = true);
+  void restore(const Restore& r, bool swap);
+
+  Planner planner_;
+  Plan plan_;
+  pica::Renderer* to_ = nullptr;
+  targets::Targets* targets_ = nullptr;
+  uint32_t next_ = 0, restore_ = 0, redirect_ = 0;
+  bool active_ = false, planned_ = false;
+  std::vector<Owed> owed_;  // across frames
+  const char* failure_ = nullptr;
+  Counts counts_;
+};
+
+}  // namespace once

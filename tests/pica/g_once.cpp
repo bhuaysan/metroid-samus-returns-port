@@ -1,0 +1,335 @@
+// Draw two buffers of equal content once (runtime/pica/replay/once.h, #262) in the replay: each
+// synthetic recording of two eyes (once_test.h) is replayed with the switch on and off, at 1x and
+// with the screens at twice their size, and the sessions' saved states - VRAM and the linear heap
+// after everything GL held reached them, and which screens are shown - are byte for byte equal.
+#include <stdio.h>
+#include <string.h>
+
+#include <GLES3/gl32.h>
+
+#include <vector>
+
+#include "egl.h"
+#include "once_test.h"
+#include "pipeline.h"
+#include "profile.h"
+#include "replay.h"
+#include "targets.h"
+
+namespace {
+
+using namespace ot;
+
+using Frames = std::vector<std::vector<uint8_t>>;
+
+uint64_t read_backs;  // in the last run()'s frames
+char read_back_line[1024];
+size_t screen_bytes;  // of the last run()'s top screen
+// How run() reads the top screen, when the frames loaded one, before it saves the state.
+enum class Screen { kBytes, kTexture } screen_as = Screen::kBytes;
+
+// The top screen's picture, from memory or from the texture a surface presents.
+std::vector<uint8_t> top_screen(Session* s) {
+  uint32_t rows = 0, w = 0, h = 0;
+  if (!session_screen_loaded(s, 0)) return {};
+  if (screen_as == Screen::kBytes) {
+    const uint8_t* p = session_screen(s, 0, &rows);
+    CHECK(p != nullptr);
+    return std::vector<uint8_t>(p, p + size_t(rows) * 240 * 3);
+  }
+  const GLuint texture = session_screen_texture(s, 0, &rows, &w, &h);
+  CHECK(texture != 0);
+  GLint before = 0;
+  GLuint fbo = 0;
+  glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &before);
+  glGenFramebuffers(1, &fbo);
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
+  glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+  std::vector<uint8_t> out(size_t(w) * h * 4);
+  glReadPixels(0, 0, GLsizei(w), GLsizei(h), GL_RGBA, GL_UNSIGNED_BYTE, out.data());
+  CHECK(glGetError() == GL_NO_ERROR);
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, GLuint(before));
+  glDeleteFramebuffers(1, &fbo);
+  return out;
+}
+
+std::vector<uint8_t> run(const Frames& frames, bool on, once::Counts* counts) {
+  pipeline::levers = on ? 0 : pipeline::kLeverBothEyes;
+  Session* s = session_open();
+  CHECK(s != nullptr);
+  profile::reset();
+  profile::on = true;
+  for (uint32_t k = 0; k < frames.size(); ++k) {
+    const int rc = session_frame(s, frames[k].data(), uint32_t(frames[k].size()), k, nullptr);
+    if (rc != 0) printf("frame %u: %s\n", k, session_line(s));
+    CHECK(rc == 0);
+  }
+  profile::on = false;
+  read_backs = profile::tally(profile::kReadBacks);
+  profile::format_tally(read_back_line, sizeof read_back_line, profile::kReadBacks);
+  *counts = session_once_counts(s);
+  const std::vector<uint8_t> screen = top_screen(s);
+  screen_bytes = screen.size();
+  char path[] = "g_once.state";
+  if (!session_save(s, path)) printf("%s\n", session_line(s));
+  FILE* f = fopen(path, "rb");
+  CHECK(f != nullptr);
+  CHECK(fseek(f, 0, SEEK_END) == 0);
+  std::vector<uint8_t> state(size_t(ftell(f)));
+  rewind(f);
+  CHECK(fread(state.data(), 1, state.size(), f) == state.size());
+  fclose(f);
+  remove(path);
+  session_close(s);
+  // Without the processor's state (after 8 bytes of magic, 8 of head and 8 of its own head):
+  // draw-once never touches it, and its padding is not set.
+  const size_t gpu_end = 24 + pica::Gpu::state_bytes();
+  CHECK(state.size() > gpu_end);
+  state.erase(state.begin() + 24, state.begin() + gpu_end);
+  state.insert(state.end(), screen.begin(), screen.end());
+  return state;
+}
+
+// The switch on and off give the same; returns what was done with it on.
+once::Counts same(const Frames& frames, const char* name) {
+  once::Counts counts, none;
+  for (int twice = 0; twice < 2; ++twice) {
+    targets::native_screens = targets::twice_screens = twice == 1;
+    once::Counts on;
+    const std::vector<uint8_t> a = run(frames, true, &on);
+    const uint64_t with = read_backs;
+    char on_line[sizeof read_back_line];
+    memcpy(on_line, read_back_line, sizeof on_line);
+    const std::vector<uint8_t> b = run(frames, false, &none);
+    // Leaving draws out takes no read-back that drawing them would not.
+    if (with > read_backs)
+      printf("%s (%dx): %s; drawn: %s\n", name, twice + 1, on_line, read_back_line);
+    CHECK(with <= read_backs);
+    if (a != b) printf("%s (%dx): the states differ\n", name, twice + 1);
+    CHECK(a == b);
+    CHECK(none.skipped == 0 && none.frames == 0);
+    CHECK(twice == 0 || (on.skipped == counts.skipped && on.restores == counts.restores));
+    counts = on;
+  }
+  targets::native_screens = targets::twice_screens = false;
+  printf("%s: %llu of %llu draws left out, %llu restores, %llu swaps, %llu in memory, %llu "
+         "redirects, %llu left owed\n",
+         name, (unsigned long long)counts.skipped, (unsigned long long)counts.draws,
+         (unsigned long long)counts.restores, (unsigned long long)counts.swaps,
+         (unsigned long long)counts.by_memory, (unsigned long long)counts.redirects,
+         (unsigned long long)counts.owed);
+  return counts;
+}
+
+void plain(Eyes& e) {
+  e.both(0, 10, 10);
+  e.both(1, 30, 40);
+  e.both(2, 20, 20);  // overlaps both: the depth test decides
+}
+
+void shown(Eyes& e) {
+  e.transfer(kColour[0], kOut[0]);
+  e.transfer(kColour[1], kOut[1]);
+}
+
+// The game's picture in small: both eyes drawn, copied, each copy sampled by both, a draw into
+// the right eye with the left one's depth buffer bound, transferred, the left colour filled after.
+std::vector<uint8_t> picture(uint32_t k) {
+  Eyes e;
+  e.vertices();
+  e.clear();
+  plain(e);
+  e.copy(kColour[0], kTex[0]);
+  e.copy(kColour[1], kTex[1]);
+  e.draw(0, 50, 50, kTex[1]);
+  e.draw(1, 50, 50, kTex[0]);
+  e.depth_from = 0;  // both without a depth test, the right one with the left depth bound
+  e.draw(1, 80, 80);
+  e.draw(0, 80, 80);
+  e.depth_from = -1;
+  shown(e);
+  e.fill(kColour[0], 0);
+  return e.record(k);
+}
+
+}  // namespace
+
+int main() {
+  const char* why = "";
+  const bool opened = headless::open(&why);
+  if (!opened) printf("no GLES 3.2 context: %s\n", why);
+  CHECK(opened);
+
+  {
+    const once::Counts c = same({picture(0), picture(1), picture(2)}, "identical eyes");
+    CHECK(c.skipped == 15 && c.redirects > 0 && c.by_memory == 0);
+  }
+  for (int what = 0; what < 3; ++what) {  // one uniform, one vertex byte, one texture
+    Eyes e;
+    e.vertices();
+    e.clear();
+    if (what == 0) {
+      e.both(0, 10, 10);
+      e.draw(0, 30, 40);
+      e.draw(1, 31, 40);
+    } else if (what == 1) {
+      e.draw(0, 10, 10);
+      e.end_list();
+      e.vertices(1);
+      e.draw(1, 10, 10);
+    } else {
+      e.fill(kTex[0], 0xFF0000FF);
+      e.fill(kTex[1], 0xFF00FF00);
+      e.both(0, 10, 10, kTex[0], kTex[1]);
+    }
+    shown(e);
+    const once::Counts c = same({e.record(0)}, what == 0 ? "a uniform"
+                                               : what == 1 ? "a vertex byte" : "a texture");
+    CHECK(c.skipped == 0);
+  }
+  for (int shade = 0; shade < 2; ++shade) {  // each eye's vertices in a place of its own
+    Eyes e;
+    e.vertices();
+    e.vertices(uint8_t(shade * 200), 0x400);
+    e.clear();
+    e.draw(0, 10, 10);
+    e.vertex_offset = 0x400;
+    e.draw(1, 10, 10);
+    shown(e);
+    const once::Counts c = same({e.record(0)}, shade == 0 ? "two places" : "two places, two shades");
+    CHECK(c.skipped == (shade == 0 ? 1u : 0u));
+  }
+  {  // the start content differs
+    Eyes e;
+    e.vertices();
+    e.clear(0x202020FF, 0x402020FF);
+    plain(e);
+    shown(e);
+    CHECK(same({e.record(0)}, "the start").skipped == 0);
+  }
+  {  // the second buffer read in the middle
+    Eyes e;
+    e.vertices();
+    e.clear();
+    plain(e);
+    e.draw(0, 60, 60, kColour[1]);
+    e.draw(1, 60, 60, kColour[0]);
+    e.both(1, 70, 30);
+    shown(e);
+    const once::Counts c = same({e.record(0)}, "read in the middle");
+    CHECK(c.skipped == 3 && c.restores + c.swaps > 0);
+  }
+  {  // a copy taken from the first buffer, which then moves on; the second is shown later
+    Eyes e;
+    e.vertices();
+    e.clear();
+    plain(e);
+    e.copy(kColour[1], kTex[1]);
+    e.draw(0, 60, 60);
+    e.draw(0, 90, 30, kTex[1]);
+    shown(e);
+    const once::Counts c = same({e.record(0)}, "the first moves on");
+    CHECK(c.skipped == 3 && c.redirects == 1);
+  }
+  {  // the eyes part and are equal again
+    Eyes e;
+    e.vertices();
+    e.clear();
+    plain(e);
+    e.copy(kColour[1], kTex[1]);
+    e.draw(0, 30, 40);
+    e.draw(1, 90, 40);
+    shown(e);
+    e.clear();
+    plain(e);
+    shown(e);
+    const once::Counts c = same({e.record(0)}, "part and meet");
+    CHECK(c.skipped == 6);
+  }
+  {  // the first eye's depth buffer bound beside the second eye's colour, then at another height
+    Eyes e;
+    e.vertices();
+    e.clear();
+    plain(e);
+    e.depth_from = 0;
+    e.draw(1, 80, 80);
+    e.draw(0, 80, 80);
+    e.depth_from = -1;
+    shown(e);  // copies of the colour stay, the colour is filled, and only the depth is owed
+    e.fill(kColour[0], 0);
+    e.height = 240;  // as the game's bottom screen: no depth test, no depth write
+    e.depth_from = 0;
+    e.draw(0, 20, 20);
+    e.depth_from = -1;
+    e.height = 0;
+    CHECK(same({e.record(0)}, "another height").skipped == 4);
+  }
+  {  // the second buffer kept into the next frame, which draws on it without a fill: it is owed,
+     // known equal there, and only given its bytes when the session's state is saved
+    Eyes e;
+    e.vertices();
+    e.clear();
+    plain(e);
+    const std::vector<uint8_t> first = e.record(0);
+    Eyes n;
+    n.vertices();
+    n.both(0, 100, 100);
+    n.copy(kColour[1], kTex[1]);
+    shown(n);
+    const once::Counts c = same({first, n.record(1)}, "kept");
+    CHECK(c.skipped == 4 && c.owed == 4);
+  }
+  {  // kept, then read after the first buffer was filled: restored before the fill
+    Eyes e;
+    e.vertices();
+    e.clear();
+    plain(e);
+    const std::vector<uint8_t> first = e.record(0);
+    Eyes n;
+    n.fill(kColour[0], 0x11223344);
+    n.fill(kDepth[0], 0x00FFFFFF);
+    shown(n);
+    const once::Counts c = same({first, n.record(1)}, "kept, the first filled");
+    CHECK(c.restores + c.swaps == 2);
+  }
+  {  // kept and filled in the next frame: nothing is ever copied
+    Eyes e;
+    e.vertices();
+    e.clear();
+    plain(e);
+    shown(e);
+    const std::vector<uint8_t> first = e.record(0);
+    Eyes n;
+    n.clear();
+    const std::vector<uint8_t> second = n.record(1);
+    const once::Counts c = same({first, second, picture(2)}, "kept, filled");
+    CHECK(c.restores == 0);
+  }
+  {  // owed, then a frame the planner refuses (the second buffer bound at another height) reads
+     // it: restored before that frame
+    Eyes e;
+    e.vertices();
+    e.clear();
+    plain(e);
+    const std::vector<uint8_t> first = e.record(0);
+    Eyes n;
+    n.transfer(kColour[1], kOut[1]);
+    n.height = 240;
+    n.draw(1, 100, 100);
+    const once::Counts c = same({first, n.record(1)}, "kept, then refused");
+    CHECK(c.refused == 1 && c.skipped == 3);
+  }
+  for (Screen as : {Screen::kBytes, Screen::kTexture}) {  // owed, then shown as a screen
+    Eyes e;
+    e.vertices();
+    e.clear();
+    plain(e);
+    e.screen = virt(kColour[1]);
+    screen_as = as;
+    const once::Counts c =
+        same({e.record(0)}, as == Screen::kBytes ? "kept, a screen" : "kept, a screen's texture");
+    CHECK(screen_bytes != 0 && c.skipped == 3 && c.owed == 2);
+  }
+  screen_as = Screen::kBytes;
+  return pass("once");
+}

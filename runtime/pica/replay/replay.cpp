@@ -36,6 +36,7 @@
 
 #include "egl.h"
 #include "pica.h"
+#include "once_run.h"
 #include "pipeline.h"
 #include "png.h"
 #include "profile.h"
@@ -102,6 +103,7 @@ struct State {
   // (session_screen_changes_of()).
   uint32_t screen_changes_of[2] = {0, 0};
   uint32_t k = 0;  // the frame being replayed (one_frame)
+  once::Run once;  // draws of a second buffer of equal content left out (once_run.h, #262)
   // The player's mode (session_leave_out_draws, leave_out_draw()): the draws left out, and the
   // first STOP line of each kind (the line without " frame <n>"), at most kKinds kinds; draws
   // of a kind beyond them are left out and counted only.
@@ -246,6 +248,9 @@ uint8_t* place(State& s, uint32_t addr, uint32_t size) {
   return nullptr;
 }
 
+// The address a GX command names for physical `phys`; `given` when it is `given`'s own.
+uint32_t named(uint32_t phys, uint32_t given);
+
 // The physical address of `addr` in VRAM or the linear heap (place() found it there): VRAM from
 // pica::kVramPhysical, the linear heap from the start of FCRAM
 // (https://www.3dbrew.org/wiki/Memory_layout, listed in docs/reference/SOURCES.md).
@@ -253,6 +258,13 @@ uint32_t physical(uint32_t addr) {
   if (addr >= kVramBase && addr - kVramBase < kVramSize)
     return addr - kVramBase + pica::kVramPhysical;
   return addr - kLinearBase + pipeline::Pipeline::kFcramPhysical;
+}
+
+uint32_t named(uint32_t phys, uint32_t given) {
+  if (phys == physical(given)) return given;
+  if (phys >= pica::kVramPhysical && phys - pica::kVramPhysical < kVramSize)
+    return phys - pica::kVramPhysical + kVramBase;
+  return phys - pipeline::Pipeline::kFcramPhysical + kLinearBase;
 }
 
 // Before a reader (`write` false) or a writer of `size` bytes at `addr` (place() found them): the
@@ -355,9 +367,13 @@ bool act(State& s, const uint8_t* r, uint32_t k, uint32_t index, bool* stop) {
       *stop = false;
       return true;
     }
+    if (type == kGx && !s.once.event()) return bad("GL: frame %u: draw-once: %s", k, s.once.failure());
     uint32_t w[8];
     memcpy(w, r + 8, sizeof w);
     s.gx = w[0] & 0xFF;
+    // A copy or transfer of a buffer that was not drawn is taken from the one that holds its
+    // content (once.h).
+    if (s.gx == 3 || s.gx == 4) w[1] = named(s.once.source(physical(w[1])), w[1]);
     s.expect_next = s.expect_end = 0;
     *stop = true;
     if (s.gx == 0) {  // RequestDMA: word 2 the destination, word 3 the size
@@ -495,6 +511,7 @@ bool act(State& s, const uint8_t* r, uint32_t k, uint32_t index, bool* stop) {
     stop_line(s, st, k, g_line, sizeof g_line);
     return false;
   }
+  if (!s.once.event()) return bad("GL: frame %u: draw-once: %s", k, s.once.failure());
   uint8_t* to = place(s, addr, size);
   if (to == nullptr) {
     *stop = true;
@@ -626,6 +643,12 @@ bool one_frame(State& s, const uint8_t* frame, uint32_t size, uint32_t k, const 
   // Between two frames the app draws its own (the present); the pipeline's record of the GL
   // state it set is not to be trusted after that.
   s.pipeline->forget_gl_state();
+  // Not with the test hook, which stands in the pipeline's place, nor with alpha left unknown in
+  // a buffer (Pipeline::unknown_buffers), which a copy in GL would not carry along.
+  if (ok)
+    s.once.start(frame, size, &s.gpu, s.pipeline, s.targets, s.vram, s.linear,
+                 (pipeline::levers & pipeline::kLeverBothEyes) != 0 || s.force != nullptr ||
+                     s.pipeline->unknown_buffers() != 0);
   for (uint32_t p = 16, n = 0; ok && p < size; p += u32(frame + p + 4), ++n)
     ok = act(s, frame + p, k, n, stop);
   // The draw the pipeline holds (pipeline.h, repeats) is drawn before the frame ends:
@@ -635,6 +658,8 @@ bool one_frame(State& s, const uint8_t* frame, uint32_t size, uint32_t k, const 
     s.force = nullptr;
   }
   if (ok && !s.pipeline->draw_held()) ok = bad("GL: frame %u: a held draw failed", k);
+  // After a STOP or FAIL too: the processor gets the pipeline back.
+  if (!s.once.finish(&s.gpu, ok) && ok) ok = bad("GL: frame %u: draw-once: %s", k, s.once.failure());
   if (ok && s.expect_next < s.expect_end)
     ok = bad("frame %u: GX %s is not followed by the records it causes", k, kGxNames[s.gx]);
   if (ok && shot != nullptr && k == shot->frame) {
@@ -727,6 +752,7 @@ int replay(const char* dir, const Shot* shot) {
   if (data != nullptr) fclose(data);
   if (index != nullptr) fclose(index);
   // The end of the replay is the last reader of VRAM: what a flush left is written now.
+  if ((ok || stop) && !s.once.settle() && ok) ok = bad("GL: draw-once: %s", s.once.failure());
   const bool written = !(ok || stop) || targets.finish();
   if (!written && targets.stop_case() != nullptr) {
     // A buffer drawn into after a FLUSH is not written; the rest is. A replay that ran to its end
@@ -807,6 +833,8 @@ bool session_shot(Session* session, const Shot* shot) {
 
 const char* session_line(const Session*) { return g_line; }
 
+const once::Counts& session_once_counts(const Session* session) { return session->s.once.counts(); }
+
 void session_leave_out_draws(Session* session) {
   session->pipeline.leave_out(&leave_out_draw, &session->s);
 }
@@ -827,6 +855,7 @@ const uint8_t* session_screen(Session* session, int screen, uint32_t* rows) {
   State& s = session->s;
   *rows = kRows[screen];
   if (s.screen[screen] == nullptr) return nullptr;
+  if (!s.once.settle(physical(s.screen_addr[screen]), kRowPixels * 3 * kRows[screen])) return nullptr;
   if (!sync(s, s.screen_addr[screen], kRowPixels * 3 * kRows[screen], false, nullptr,
             "screen read from memory (digest)")) {
     if (s.targets->stop_case() != nullptr)
@@ -854,6 +883,10 @@ uint32_t session_screen_texture(Session* session, int screen, uint32_t* rows, ui
   State& s = session->s;
   *rows = kRows[screen];
   if (s.screen[screen] == nullptr) return 0;
+  if (!s.once.settle(physical(s.screen_addr[screen]), kRowPixels * 3 * kRows[screen])) {
+    bad("GL: the %s screen: draw-once: %s", kScreen[screen], s.once.failure());
+    return 0;
+  }
   const uint32_t texture =
       s.targets->screen_texture(physical(s.screen_addr[screen]), kRows[screen], screen, gl_w, gl_h);
   if (texture == 0 && s.targets->stop_case() != nullptr)
@@ -910,6 +943,7 @@ bool session_save(Session* session, const char* path) {
   if (const char* why = session->targets.save_refusal())
     return bad("renderer state: %s is not stored", why);
   // What GL holds of memory goes there: memory is then the whole picture.
+  if (!s.once.settle()) return bad("renderer state: GL: draw-once: %s", s.once.failure());
   if (!session->targets.finish()) {
     if (session->targets.stop_case() != nullptr) return bad("renderer state: %s", session->targets.stop_case());
     return bad("renderer state: GL: %s",
