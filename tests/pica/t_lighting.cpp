@@ -6,7 +6,7 @@
 // distance attenuation on a light whose four colours are 0 or on
 // positional lights (scaling their terms; the last block); each other setting stops at its
 // register with its reason. Let through, source 1's ambient part is the sum of the global and
-// the enabled lights' ambient colours, clamped, alpha 1, and its lights the directional ones
+// the enabled lights' ambient colours, clamped, alpha 1, and its lights the ones
 // with a diffuse colour (lighting_setup()), in combiner_config()'s Combiner; per fragment, the
 // normal from the quaternion (lighting_normal()) and the diffuse terms over the ambient part,
 // clamped (lighting_fragment()), each term pinned by hand, and through combiner_run(). A read of
