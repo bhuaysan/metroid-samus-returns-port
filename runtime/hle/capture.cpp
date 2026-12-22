@@ -77,6 +77,7 @@ uint32_t g_measure_from = 0;  // its first frame
 enum Stage { kCompare, kCopy, kFile, kWait, kSlot, kStages };
 uint64_t g_stage[kStages] = {};
 uint64_t g_pages = 0, g_commands = 0, g_bytes = 0, g_faults = 0;   // summed over the window (faults: at its start)
+uint64_t g_flush_pages = 0;            // pages (whole or cut) a flush compared in the window
 uint64_t g_dsp_ns = 0;                 // the audio frames' time in the window
 uint64_t g_dsp_t0 = 0, g_dsp_wait0 = 0;  // the audio frame running: its start, the wait stage then
 uint64_t g_fault_ns_from = 0;          // g_fault_ns at the window's start
@@ -158,6 +159,22 @@ constexpr uint32_t kBridge = 8;
 bool bit(const uint32_t* set, uint32_t i) { return ((set[i >> 5] >> (i & 31)) & 1u) != 0; }
 void bit_set(uint32_t* set, uint32_t i) { set[i >> 5] |= 1u << (i & 31); }
 void bit_clear(uint32_t* set, uint32_t i) { set[i >> 5] &= ~(1u << (i & 31)); }
+
+// The first page at or after i (an index, below kPages) that the tracking does not hold as
+// guarded and clean, or `end` if there is none before it: every page skipped equals the shadow.
+// A word of 32 pages at a time, so a heap of guarded pages costs next to nothing to pass over.
+uint32_t next_unguarded(uint32_t i, uint32_t end) {
+  while (i < end) {
+    const uint32_t w = i >> 5;
+    const uint32_t need = ~(g_guarded[w] & ~g_dirty[w]) & (~0u << (i & 31));
+    if (need != 0) {
+      const uint32_t at = w * 32 + uint32_t(__builtin_ctz(need));
+      return at < end ? at : end;
+    }
+    i = (w + 1) * 32;
+  }
+  return end;
+}
 
 // The write-fault path, the records unchanged. A fault costs a trap and return, while comparing a
 // 4 KiB page is cheaper; mprotect costs about the same for one page or eight.
@@ -426,7 +443,7 @@ void stall_check(uint32_t frame, uint64_t t) {
 void measure_reset(uint64_t at, uint32_t frame) {
   g_measure_at = at, g_measure_from = frame;
   for (uint64_t& v : g_stage) v = 0;
-  g_pages = g_commands = g_bytes = 0;
+  g_pages = g_flush_pages = g_commands = g_bytes = 0;
   g_faults = g_fault_count;
   g_dsp_ns = 0, g_fault_ns_from = g_fault_ns;
   g_shape_from = g_shape;
@@ -452,12 +469,12 @@ void measure_window(uint32_t frame, uint64_t t) {
   fprintf(stderr,
           "guest: MEASURE frames %u-%u, mean ms per frame: frame %.3f | game %.3f | compare %.3f "
           "copy %.3f file %.3f | wait %.3f slot %.3f | per frame: %.1f GX commands, %.0f heap "
-          "pages compared, %.1f write faults, %.0f record bytes | in the game: dsp %.3f ms per "
+          "pages compared, %.0f flush pages compared, %.1f write faults, %.0f record bytes | in the game: dsp %.3f ms per "
           "frame, the write-fault handler over the block: %u faults, %.0f us\n",
           g_measure_from, frame - 1, double(all) / f, double(all - parts) / f,
           double(g_stage[kCompare]) / f, double(g_stage[kCopy]) / f, double(g_stage[kFile]) / f,
           double(g_stage[kWait]) / f, double(g_stage[kSlot]) / f, double(g_commands) / n,
-          double(g_pages) / n, double(g_fault_count - g_faults) / n, double(g_bytes) / n,
+          double(g_pages) / n, double(g_flush_pages) / n, double(g_fault_count - g_faults) / n, double(g_bytes) / n,
           double(g_dsp_ns) / f, unsigned(g_fault_count - g_faults),
           double(g_fault_ns - g_fault_ns_from) / 1e3);
   const FaultShape& s1 = g_shape;
@@ -832,6 +849,10 @@ void capture_memory(uint32_t addr, uint32_t size) {
 // (measured on the host, milestone/5 at ba71a67, --frames 1800 --capture): recorded whole that
 // frame was 116,916,408 bytes, its changed blocks 16.8 MB (issue #185). The records a GX command
 // causes stay whole (capture_memory): pica-replay checks them against the command.
+// A page the write tracking holds as guarded equals the shadow, so it is not compared at all
+// (issue #260); dirty pages and pages no compare has seen yet are. The dirty bits stay as they
+// are: the next GX command compares those pages again and guards them. A freed page keeps a
+// stale guard bit, but no flush reaches it: GSP refuses a range that is not guest memory.
 void capture_flush(uint32_t addr, uint32_t size) {
   if (!g_on) return;
   if (addr < kLinear || addr >= kLinearEnd) return memory_record(addr, size);
@@ -841,7 +862,18 @@ void capture_flush(uint32_t addr, uint32_t size) {
   shadow_grow(addr + n);
   const uint32_t end = addr + n;
   uint32_t run = 0;   // the start of the open run, 0 while none is open
+  const uint32_t pages_end = (end - kLinear + ::kPage - 1) / ::kPage;
+  uint32_t counted = kPages;   // the last page counted for --measure, none yet
   for (uint32_t at = addr; at < end;) {
+    const uint32_t i = (at - kLinear) / ::kPage;
+    if (bit(g_guarded, i) && !bit(g_dirty, i)) {
+      if (run != 0) memory_record(run, at - run), run = 0;
+      const uint32_t j = next_unguarded(i, pages_end);
+      const uint32_t to = kLinear + j * ::kPage;
+      at = j < pages_end ? to : end;
+      continue;
+    }
+    if (i != counted) counted = i, ++g_flush_pages;
     const uint8_t* now = reinterpret_cast<const uint8_t*>(at);
     const uint8_t* had = g_shadow + (at - kLinear);
     if ((at - kLinear) % ::kPage == 0 && end - at >= ::kPage && memcmp(now, had, ::kPage) == 0) {
