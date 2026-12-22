@@ -481,6 +481,10 @@ void Planner::plan(const uint8_t* frame, uint32_t size, const pica::Gpu& gpu,
   plan->clear();
   refusal_ = nullptr;
   if (dirty) return refuse("draws not flushed from the frames before");
+  // Without a command list there is no draw to leave out, and nothing to walk.
+  bool lists = false;
+  for (uint32_t p = 16; p < size && !lists; p += u32(frame + p + 4)) lists = u32(frame + p) == kList;
+  if (!lists) return;
   gpu_ = gpu;
   gpu_.set_renderer(this);
   store_.reset(memory_view);
