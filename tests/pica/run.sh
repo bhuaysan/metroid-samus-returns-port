@@ -1013,9 +1013,9 @@ fi
 if [ -n "$SAN_CXX" ]; then
   rm -rf "$FIX/asan"; mkdir -p "$FIX/asan/obj"; nsan=0; bsan=""
   # runtime/pica/replay/shaderlist.cpp is GL-free and reads RomFS bytes: t_shaderlist runs it
-  # under the sanitizers too.
+  # under the sanitizers too; content.cpp the same for t_content and t_once.
   SANFLAGS="-std=c++20 -O1 -g -fPIC -fsanitize=address,undefined -fno-sanitize-recover=all -fno-exceptions -fno-rtti -I runtime/pica -I runtime/pica/replay -I tests/pica"
-  SANSRC="runtime/pica/*.cpp runtime/pica/replay/shaderlist.cpp"
+  SANSRC="runtime/pica/*.cpp runtime/pica/replay/shaderlist.cpp runtime/pica/replay/content.cpp"
   export SANFLAGS FIX SAN_CXX SAN_LD
   set +e
   ls $SANSRC | xargs -P "$(nproc)" -I{} sh -c \
