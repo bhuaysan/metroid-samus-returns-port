@@ -279,6 +279,56 @@ int main() {
         glDeleteShader(fs);
       }
     }
+
+    // The game's glow (combiner_config): stage 0 Replace of texture 0, stage 1 texture 1 times
+    // a constant 0x80, stage 2 RGB Add of Previous and the buffer, TEXENV_UPDATE_BUFFER bits 8
+    // and 9. Stage 2 reads stage 0's result, so the pixel is texture 0 plus half of texture 1.
+    {
+      pica::Gpu g;
+      put(g, 0x080, 0x003);
+      for (uint32_t i = 0; i < 6; ++i) put(g, pica::texenv_reg(i), 0x0FFF0FFF);
+      put(g, pica::texenv_reg(0), 0x00030003);
+      put(g, pica::texenv_reg(1), 0x00E400E4);
+      put(g, pica::texenv_reg(1) + 2, 0x00010001);
+      put(g, pica::texenv_reg(1) + 3, 0x80808080);
+      put(g, pica::texenv_reg(2), 0x000F00DF);
+      put(g, pica::texenv_reg(2) + 2, 0x00000002);
+      put(g, 0x0E0, 0x300);
+      pica::Combiner c;
+      CHECK(pica::combiner_config(g, &c) == pica::kNumRegs);
+      char* source = nullptr;
+      CHECK(pica::combiner_glsl(c, v, kTextures, &source, 1) == pica::kNumRegs);
+      const GLuint fs = compile(GL_FRAGMENT_SHADER, source);
+      free(source);
+      const GLuint prog = glCreateProgram();
+      glAttachShader(prog, vs);
+      glAttachShader(prog, fs);
+      glLinkProgram(prog);
+      GLint ok = GL_FALSE;
+      glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+      CHECK(ok == GL_TRUE);
+      glUseProgram(prog);
+      const float texel[3][4] = {{160 / 255.0f, 96 / 255.0f, 32 / 255.0f, 1},
+                                 {32 / 255.0f, 64 / 255.0f, 192 / 255.0f, 1},
+                                 {}};
+      glUniform4fv(glGetUniformLocation(prog, "pica_t"), 3, &texel[0][0]);
+      fshader::set_uniforms(prog, c);
+      glClear(GL_COLOR_BUFFER_BIT);
+      glDrawArrays(GL_TRIANGLES, 0, 3);
+      uint8_t px[4];
+      glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+      float want[4];
+      const float primary[4] = {};
+      pica::combiner_run(c, primary, texel, want);
+      // 160 + 32 * 128/255, 96 + 64 * 128/255, 32 + 192 * 128/255; alpha stage 1's, 1 * 128/255.
+      const int rgba[4] = {176, 128, 128, 128};
+      for (uint32_t n = 0; n < 4; ++n) {
+        if (abs(int(px[n]) - rgba[n]) > 1) printf("glow channel %u: %u, want %d\n", n, px[n], rgba[n]);
+        CHECK(abs(int(px[n]) - rgba[n]) <= 1 && close(px[n], want[n]));
+      }
+      glDeleteProgram(prog);
+      glDeleteShader(fs);
+    }
     glDeleteShader(vs);
     glDeleteVertexArrays(1, &vao);
     glDeleteRenderbuffers(1, &rb);
@@ -358,7 +408,7 @@ int main() {
   }
 
   // The combiner buffer through the pipeline. Stage 0 Replace of constant 0x80, stage
-  // 1 Replace of the buffer, the rest passing it on: with no buffer input the quad is the buffer
+  // 2 Replace of the buffer, the rest passing it on: with no buffer input the quad is the buffer
   // colour (TEXENV_BUFFER_COLOR, a uniform: another colour, the same program); with TexEnv 1's
   // RGB and alpha inputs (bits 8, 12) stage 0's result, another program. Then white again, as
   // the next block expects of the quad.
@@ -369,8 +419,8 @@ int main() {
     put(g, 0x0C2, 0);
     put(g, 0x0C3, 0x80808080);
     put(g, 0x0C4, 0);
-    put(g, 0x0C8, 0x0EED0EED);
-    for (uint32_t i = 2; i < 6; ++i) put(g, pica::texenv_reg(i), 0x0FFF0FFF);
+    for (uint32_t i = 1; i < 6; ++i) put(g, pica::texenv_reg(i), 0x0FFF0FFF);
+    put(g, pica::texenv_reg(2), 0x0EED0EED);
     put(g, 0x0FD, 0x40C08020);
     const uint32_t programs = p.programs().size();
     go(g);

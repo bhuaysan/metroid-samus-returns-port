@@ -52,8 +52,9 @@ struct Combiner {
                           // normal map's texture unit counts as read, combiner_config())
   float constant[6][4];   // GPUREG_TEXENVi_COLOR as R, G, B, A in 0..1
   // The combiner buffer (source 13). GPUREG_TEXENV_UPDATE_BUFFER bits 8-11 ([0]) and 12-15
-  // ([1]) as bits 0-3: bit k set, stage k+1's RGB (alpha) buffer input is Previous, else the
-  // previous buffer; GPUREG_TEXENV_BUFFER_COLOR as R, G, B, A in 0..1 (combiner_config).
+  // ([1]) as bits 0-3: bit k set, the RGB (alpha) buffer stage k+2 reads is the Previous of stage
+  // k+1, else the buffer stage k+1 read; GPUREG_TEXENV_BUFFER_COLOR as R, G, B, A in 0..1
+  // (combiner_config).
   uint8_t buffer_input[2];
   float buffer_colour[4];
   bool fog;               // the fog follows the stages (fog.h; false here, set by the caller)
