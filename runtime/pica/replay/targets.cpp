@@ -790,14 +790,25 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
             cleared = true;
           }
         }
-        if (from[b] >= 0) {
+        // From a buffer of one value the shared rows are that value: nothing is copied where the
+        // clear above gave them it, or where there are no other rows and a clear does.
+        bool shared = from[b] >= 0;
+        if (shared) x.one_value = cleared && surf_[from[b]].one_value && x.value == surf_[from[b]].value;
+        if (shared && surf_[from[b]].one_value && rows == 0) {
+          const Surface& f = surf_[from[b]];
+          profile::Scope scope(profile::kLoad);
+          b == 0 ? clear_colour(x, f.value, true) : clear_depth(x, f.value, true);
+        }
+        // Counted as resized in GL however the rows came (profile.h).
+        if (shared && profile::on) ++profile::gl_resizes;
+        if (shared && !x.one_value) {
           const Surface& f = surf_[from[b]];
           const uint32_t n = h < f.height ? h : f.height;
+          x.one_value = false;
           glcompat::copy_image_sub_data(
               f.texture, GL_TEXTURE_2D, 0, 0, int32_t((f.height - n) * scale.yn / scale.yd), 0,
               x.texture, GL_TEXTURE_2D, 0, 0, int32_t(rows * scale.yn / scale.yd), 0, int32_t(gw),
               int32_t(n * scale.yn / scale.yd), 1);
-          if (profile::on) ++profile::gl_resizes;
           profile::record(profile::kGlCopies, "%s rows of another height %ux%u",
                           b == 0 ? "colour" : "depth", gw, n * scale.yn / scale.yd);
         }
@@ -820,6 +831,7 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
           glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, GLsizei(gw), GLsizei(grows), GL_DEPTH_STENCIL,
                           GL_UNSIGNED_INT_24_8, big);
         profile::gpu_done();
+        x.one_value = false;
         x.held = true;
         x.changed = x.unwritten = false;
       }
@@ -874,8 +886,7 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
   s.bound = ++binds_;
   s.fb = fb;
   surf(s, 0).used = surf(s, 1).used = binds_;
-  surf(s, 0).changed |= fb.colour_write;
-  surf(s, 1).changed |= fb.depth_write || fb.stencil_write;
+  drawn(s, fb);
   glBindFramebuffer(GL_FRAMEBUFFER, s.fbo);
   // A GL failure is not the caller's: it stops at the flush register rather than going on.
   if (gl_ok()) return pica::kNumRegs;
@@ -938,6 +949,7 @@ bool Targets::set_aside(int u, const int keep[2], const bool* keep_surf, const c
   a.addr = x.addr, a.width = x.width, a.height = x.height, a.scale = x.scale;
   a.held = a.unwritten = a.aside = true;
   a.changed = false;
+  a.one_value = x.one_value, a.value = x.value;
   a.used = x.used, a.pair = 0;
   x.unwritten = false;
   if (profile::on) ++profile::gl_asides;
@@ -969,9 +981,17 @@ bool Targets::redraw(const pica::Gpu& gpu) {
   s.bound = ++binds_;
   s.fb = fb;
   surf(s, 0).used = surf(s, 1).used = binds_;
-  surf(s, 0).changed |= fb.colour_write;
-  surf(s, 1).changed |= fb.depth_write || fb.stencil_write;
+  drawn(s, fb);
   return true;
+}
+
+void Targets::drawn(Set& s, const pica::Framebuffer& fb) {
+  const bool write[2] = {bool(fb.colour_write), bool(fb.depth_write || fb.stencil_write)};
+  for (int b = 0; b < 2; ++b) {
+    Surface& u = surf(s, b);
+    u.changed |= write[b];
+    u.one_value &= !write[b];
+  }
 }
 
 void Targets::tag(uint32_t texture) {
@@ -1869,6 +1889,7 @@ bool Targets::clear_colour(Surface& u, uint32_t rgba, bool loading) {
   const bool ok = loading || gl_ok();
   restore(saved);
   ++restores_;  // state_restores()
+  u.one_value = ok, u.value = rgba;
   if (!ok) gl_failure_ = "clearing a colour buffer for a fill failed in GL";
   return ok;
 }
@@ -1898,6 +1919,7 @@ bool Targets::clear_depth(Surface& u, uint32_t word, bool loading) {
   restore(saved);
   ++restores_;  // state_restores()
   ok = loading || (gl_ok() && ok);
+  u.one_value = ok, u.value = word;
   if (!ok) gl_failure_ = "clearing a depth buffer for a fill failed in GL";
   return ok;
 }

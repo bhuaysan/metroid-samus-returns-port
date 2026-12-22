@@ -114,7 +114,8 @@ extern uint64_t gl_fills;
 // (targets.cpp, Targets::set_aside)
 extern uint64_t gl_asides;
 // Buffers bound at another height in the place of a held or set-aside one whose shared rows were
-// copied in GL (targets.cpp, Targets::bind), counted only while `on`; reset() clears it.
+// taken in GL, copied or cleared to the value both have (targets.cpp, Targets::bind), counted only
+// while `on`; reset() clears it.
 extern uint64_t gl_resizes;
 // Tiles of 8x8 pixels converted from memory and uploaded to a source texture of the 2x2
 // downscale (targets.cpp, Targets::transfer_downscale2), counted only while `on`; reset() clears
