@@ -321,7 +321,7 @@ void Planner::memory(const uint8_t* r) {
     if (overlap(addr, size, pair_.colour_addr, bytes) || overlap(addr, size, pair_.depth_addr, bytes))
       return refuse("memory written under draws not flushed");
   }
-  store_.write_bytes(addr, size, r + 16);
+  one_word_->push_back(store_.write_bytes(addr, size, r + 16));
   reads_.clear();
   writes_.assign(1, {addr, size});
   const int none[2] = {-1, -1};
@@ -496,6 +496,7 @@ void Planner::plan(const uint8_t* frame, uint32_t size, const pica::Gpu& gpu,
   if (!lists && owed.empty()) return;
   gpu_ = gpu;
   gpu_.set_renderer(this);
+  one_word_ = &plan->one_word;
   store_.reset(memory_view);
   buffers_.clear();
   calls_.clear();

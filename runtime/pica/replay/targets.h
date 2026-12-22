@@ -143,9 +143,10 @@ class Targets final : public pica::Renderer {
   // drawn into since, with stop_case() set; or when GL fails.
   // Every writer of memory outside this class calls it with `write` set before it writes: that
   // is also how the 2x2 downscale's source textures learn which tiles to upload again
-  // (forget_source()).
+  // (forget_source()). `one_word`: whether `bytes` are one 32-bit word repeated, 1 or 0 from a
+  // caller that knows, -1 to look here.
   bool sync(uint32_t addr, uint32_t size, bool write, const uint8_t* bytes = nullptr,
-            const pica::TexUnit* texture = nullptr);
+            const pica::TexUnit* texture = nullptr, int one_word = -1);
 
   // A TextureCopy (pica::texture_copy's, transfer.h) of `in_bytes` from physical `src` to
   // `out_bytes` at `dst`, which do not overlap. When its source is exactly the colour buffer of a
@@ -363,7 +364,7 @@ class Targets final : public pica::Renderer {
   // then hold in GL; memory changes only when write_back(), write_output() or write_copy()
   // writes there.
   bool sync_held(uint32_t addr, uint32_t size, bool write, const uint8_t* bytes,
-                 const pica::TexUnit* texture);
+                 const pica::TexUnit* texture, int one_word = -1);
   // The scale of a colour/depth pair of w x h pixels in memory.
   static Scale scale_of(uint32_t w, uint32_t h);
   uint32_t moved(const Set& s, const pica::Framebuffer& fb) const;

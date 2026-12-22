@@ -9,10 +9,11 @@ namespace once {
 void Run::start(const uint8_t* frame, uint32_t size, pica::Gpu* gpu, pica::Renderer* to,
                 targets::Targets* targets, const uint8_t* vram, const uint8_t* linear, bool off) {
   to_ = to, targets_ = targets;
-  next_ = restore_ = redirect_ = 0;
+  next_ = restore_ = redirect_ = word_ = 0;
   active_ = planned_ = false;
   failure_ = nullptr;
   if (off) {
+    plan_.clear();
     settle();  // its failure stays for the next event() or finish()
     return;
   }

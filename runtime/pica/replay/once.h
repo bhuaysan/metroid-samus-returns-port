@@ -46,11 +46,14 @@ struct Plan {
   std::vector<Restore> restores;    // by event, ascending
   std::vector<Redirect> redirects;  // by event, ascending
   std::vector<Owed> owed;           // left stale at the frame's end
+  // By MEMORY record, in order, as far as the planner walked: its bytes are one 32-bit word
+  // repeated. The replay then need not look again (Targets::sync).
+  std::vector<uint8_t> one_word;
   uint32_t draws = 0, skipped = 0;
   // Nothing of the frame differs from drawing everything.
   bool empty() const { return skipped == 0 && restores.empty() && redirects.empty(); }
   void clear() {
-    skip.clear(), restores.clear(), redirects.clear(), owed.clear();
+    skip.clear(), restores.clear(), redirects.clear(), owed.clear(), one_word.clear();
     draws = skipped = 0;
   }
 };
@@ -144,6 +147,7 @@ class Planner final : public pica::Renderer {
   uint32_t light_changes_ = 0;
   bool light_hashed_ = false;
   uint32_t events_ = 0;
+  std::vector<uint8_t>* one_word_ = nullptr;  // the plan's
   // The pair of the last draw, and whether a draw into it has not been flushed yet: the replay
   // stops at a switch away from it, and at reads of it.
   pica::Framebuffer pair_ = {};

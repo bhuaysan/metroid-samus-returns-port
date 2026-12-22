@@ -27,6 +27,11 @@ class Run final : public pica::Renderer {
              targets::Targets* targets, const uint8_t* vram, const uint8_t* linear, bool off);
   // False when a buffer could not be restored (failure()).
   bool event();
+  // For the next MEMORY record, in the frame's order: 1 its bytes are one 32-bit word repeated,
+  // 0 they are not, -1 the plan does not say.
+  int one_word() {
+    return word_ < plan_.one_word.size() ? plan_.one_word[word_++] : -1;
+  }
   // The physical source the record of the last event() reads at, given `source`.
   uint32_t source(uint32_t source) const;
   // Restores what the frame's end asks and gives `gpu` its renderer back; false as event().
@@ -56,7 +61,7 @@ class Run final : public pica::Renderer {
   Plan plan_;
   pica::Renderer* to_ = nullptr;
   targets::Targets* targets_ = nullptr;
-  uint32_t next_ = 0, restore_ = 0, redirect_ = 0;
+  uint32_t next_ = 0, restore_ = 0, redirect_ = 0, word_ = 0;
   bool active_ = false, planned_ = false;
   std::vector<Owed> owed_;  // across frames
   const char* failure_ = nullptr;
