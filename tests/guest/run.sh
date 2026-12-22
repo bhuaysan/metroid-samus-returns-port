@@ -796,6 +796,9 @@ PY
     rm -rf "$FIX/cap-fl"
     sh tools/run-guest.sh "$FIX/guest/f_capture_flush.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 2 --capture "$FIX/cap-fl" >"$FIX/guest-cap-fl.txt" 2>&1; cfl=$?
     python3 tests/capture-flush-check.py "$FIX/cap-fl" >"$FIX/capture-flush.txt" 2>&1
+    rm -rf "$FIX/cap-fs"
+    sh tools/run-guest.sh "$FIX/guest/f_capture_flush_skip.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 3 --capture "$FIX/cap-fs" --measure 1 >"$FIX/guest-cap-fs.txt" 2>&1; cfs=$?
+    python3 tests/capture-flush-skip-check.py "$FIX/cap-fs" "$FIX/guest-cap-fs.txt" >"$FIX/capture-flush-skip.txt" 2>&1
     set -e
     if [ "$ch" -eq 4 ] && grep -qx 'CAPTURE HEAP: PASS 4 frames, the model equals the guest heap at 3 commands' "$FIX/capture-heap-h.txt"; then
       echo "ok:   the capture rebuilds the guest's linear heap at each command (edge pages, blocks, halves)"
@@ -811,6 +814,11 @@ PY
       echo "ok:   a flush outside a GX command records only the changed blocks, cut to its range"
     else
       echo "FAIL: the capture of f_capture_flush (exit $cfl):"; cat "$FIX/capture-flush.txt"; fail=1
+    fi
+    if [ "$cfs" -eq 4 ] && grep -q '^CAPTURE FLUSH SKIP: PASS ' "$FIX/capture-flush-skip.txt"; then
+      echo "ok:   a flush skips the pages the write tracking holds unchanged, with a full compare's records"
+    else
+      echo "FAIL: the capture of f_capture_flush_skip (exit $cfs):"; cat "$FIX/capture-flush-skip.txt"; fail=1
     fi
     # A killed run leaves whole frames: both files are flushed at every frame's end.
     rm -rf "$FIX/cap-k"
