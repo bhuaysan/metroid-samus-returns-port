@@ -371,7 +371,7 @@ class Targets final : public pica::Renderer {
   // Copies `surf_[u]`, which owes VRAM a flush's bytes, in GL into a surface of its own that owes
   // them in its place (Surface::aside), not one of `keep[2]` nor of `keep_surf` when not nullptr;
   // `surf_[u]` then owes nothing.
-  bool set_aside(int u, const int keep[2], const bool* keep_surf = nullptr);
+  bool set_aside(int u, const int keep[2], const bool* keep_surf, const char* why);
   // Gives up the set-aside surface `u`: what it owed is superseded.
   void release(int u);
   // (Re)allocates surface `x`'s texture as a buffer of its kind at gw x gh.

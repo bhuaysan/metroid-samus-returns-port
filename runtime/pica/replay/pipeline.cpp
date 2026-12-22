@@ -837,6 +837,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     if (*stop != pica::kNumRegs) return false;
     glcompat::copy_image_sub_data(u.tag, GL_TEXTURE_2D, 0, 0, 0, 0, u.copy, GL_TEXTURE_2D, 0, 0, 0,
                                   0, GLsizei(u.gw), GLsizei(u.gh), 1);
+    profile::record(profile::kGlCopies, "alpha record %ux%u", u.gw, u.gh);
     uniforms(counter);
     glActiveTexture(GL_TEXTURE3);
     glBindTexture(GL_TEXTURE_2D, u.copy);

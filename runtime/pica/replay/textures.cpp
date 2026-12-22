@@ -178,6 +178,8 @@ uint32_t Cache::bind(uint32_t n, const pica::TexUnit& t, const uint8_t* src, cal
       glcompat::copy_image_sub_data(c[i].texture, GL_TEXTURE_2D, 0, 0, 0, 0, e.texture,
                                     GL_TEXTURE_2D, 0, GLint(c[i].x), GLint(c[i].y), 0,
                                     GLsizei(c[i].width), GLsizei(c[i].height), 1);
+      profile::record(profile::kGlCopies, "held copy into a texture %ux%u", c[i].width,
+                      c[i].height);
       e.copied = c[i].made;
       ++copies_;
     }

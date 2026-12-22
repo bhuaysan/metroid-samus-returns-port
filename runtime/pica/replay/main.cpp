@@ -22,7 +22,8 @@
 //       screens' textures as the app's present does (session_screen_texture). Then
 //       "pica-replay: frames <from>-<to>: stages, ms (entered): ..." (every stage of profile.h,
 //       and the pictures counted), "... read-backs: ...", "... cpu transfers: ..." and "...
-//       screen loads: ..." (profile.h, format_tally). Then "pica-replay: frames <from>-<to>: loads ..." (profile.h, format_loads):
+//       screen loads: ..." and "... copies in GL: ..." (profile.h, format_tally), "... copies in GL
+//       per picture: <n>". Then "pica-replay: frames <from>-<to>: loads ..." (profile.h, format_loads):
 //       the render-target loads by cause with their colour and depth bytes, "pica-replay: frames
 //       <from>-<to>: overlaps ..." (profile.h, format_overlaps): the overlap drops by kind and
 //       the most frequent pairs, and "pica-replay: frames <from>-<to>: draws ..." (profile.h,
@@ -290,6 +291,8 @@ int frames(char** argv, int argc) {
       format_tally(line, sizeof line, static_cast<Tally>(i));
       printf("pica-replay: frames %u-%u: %s\n", from, to, line);
     }
+    printf("pica-replay: frames %u-%u: copies in GL per picture: %.2f\n", from, to,
+           pictures != 0 ? double(tally(kGlCopies)) / pictures : 0.0);
     char load_line[512], overlap_line[1024], changed[1024];
     format_loads(load_line, sizeof load_line);
     printf("pica-replay: frames %u-%u: %s\n", from, to, load_line);

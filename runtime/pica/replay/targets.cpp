@@ -798,6 +798,8 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
               x.texture, GL_TEXTURE_2D, 0, 0, int32_t(rows * scale.yn / scale.yd), 0, int32_t(gw),
               int32_t(n * scale.yn / scale.yd), 1);
           if (profile::on) ++profile::gl_resizes;
+          profile::record(profile::kGlCopies, "%s rows of another height %ux%u",
+                          b == 0 ? "colour" : "depth", gw, n * scale.yn / scale.yd);
         }
         if (rows == 0 || cleared) {
           x.held = true;
@@ -864,7 +866,8 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
   // mostly comes before any reader, and gives them up.
   for (int b = 0; b < 2; ++b) {
     Surface& u = surf(s, b);
-    if (u.unwritten && u.pair != s.made && !set_aside(s.surf[b], s.surf, keep)) return 0x111;
+    if (u.unwritten && u.pair != s.made && !set_aside(s.surf[b], s.surf, keep, "pair switch"))
+      return 0x111;
     u.pair = s.made;
   }
   current_ = i;
@@ -903,7 +906,7 @@ void Targets::allocate(Surface& x, bool depth, uint32_t gw, uint32_t gh) {
   x.depth = depth, x.gw = gw, x.gh = gh;
 }
 
-bool Targets::set_aside(int u, const int keep[2], const bool* keep_surf) {
+bool Targets::set_aside(int u, const int keep[2], const bool* keep_surf, const char* why) {
   // A surface not held, else the one bound longest ago (written back first), not one of `keep`.
   int k = -1;
   for (int j = 0; j < kSurfaces; ++j) {
@@ -938,6 +941,8 @@ bool Targets::set_aside(int u, const int keep[2], const bool* keep_surf) {
   a.used = x.used, a.pair = 0;
   x.unwritten = false;
   if (profile::on) ++profile::gl_asides;
+  profile::record(profile::kGlCopies, "%s set aside, %s %ux%u", x.depth ? "depth" : "colour", why,
+                  x.gw, x.gh);
   return true;
 }
 
@@ -1327,6 +1332,7 @@ bool Targets::texture_copy(const pica::TextureCopy& c, uint32_t src, uint32_t in
   }
   o.bytes = out_bytes, o.stride = line + out_gap;
   // The reduction to 1x that a write-back makes, into the copy's texture (at 1x the same texels).
+  profile::record(profile::kGlCopies, "TextureCopy pass %ux%u", u.width, u.height);
   if (!read_colour(u.texture, u.width, u.height, u.scale, nullptr, o.fbo)) {
     gl_failure_ = "the TextureCopy's reduction into its texture failed in GL";
     return false;
@@ -1524,6 +1530,7 @@ bool Targets::transfer_downscale2(const pica::Transfer& t, uint32_t src, uint32_
       glcompat::copy_image_sub_data(c.texture, GL_TEXTURE_2D, 0, 0, 0, 0, input, GL_TEXTURE_2D, 0,
                                     GLint(s.x), GLint(t.in_h - s.y - c.height), 0,
                                     GLsizei(c.width), GLsizei(c.height), 1);
+      profile::record(profile::kGlCopies, "held copy into the 2x2 source %ux%u", c.width, c.height);
     }
   }
   glBindFramebuffer(GL_FRAMEBUFFER, o.fbo);

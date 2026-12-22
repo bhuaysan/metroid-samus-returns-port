@@ -83,7 +83,7 @@ uint64_t tally(Tally t) { return g_tally[t].total; }
 
 void format_tally(char* buf, unsigned long size, Tally t) {
   static const char* const kName[kTallies] = {"read-backs", "cpu transfers", "screen loads",
-                                              "loads cleared in GL"};
+                                              "loads cleared in GL", "copies in GL"};
   const TallyList& l = g_tally[t];
   int at = snprintf(buf, size, "%s: %llu", kName[t], (unsigned long long)l.total);
   for (int i = 0; i < l.used && at > 0 && size_t(at) < size; ++i)

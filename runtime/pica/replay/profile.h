@@ -120,7 +120,7 @@ extern uint64_t gl_resizes;
 // downscale (targets.cpp, Targets::transfer_downscale2), counted only while `on`; reset() clears
 // it.
 extern uint64_t gl_source_tiles;
-// What a picture waits for or does on the CPU instead of GL, each counted by a key that names it
+// What a picture waits for, does on the CPU instead of GL or copies in GL, each counted by a key that names it
 // and why (targets.cpp, replay.cpp), while `on`; reset() clears them.
 enum Tally : int {
   kReadBacks,     // a render target, transfer output or copy read back from GL: "<which> <size>:
@@ -129,6 +129,8 @@ enum Tally : int {
                   // from GL>"
   kScreenLoads,   // a screen's texture loaded from memory (Targets::screen_texture)
   kClearedLoads,  // of the loads below, those cleared in GL because memory repeats one word
+  kGlCopies,      // a whole image or rows of one copied from one GL texture to another:
+                  // "<why> <GL size>"
   kTallies
 };
 // Counts one of `t` under the key `format` gives (printf), while `on`.
