@@ -54,13 +54,45 @@ std::vector<uint8_t> top_screen(Session* s) {
   return out;
 }
 
-std::vector<uint8_t> run(const Frames& frames, bool on, once::Counts* counts) {
-  pipeline::levers = on ? 0 : pipeline::kLeverBothEyes;
-  Session* s = session_open();
+// What a run does besides replaying the frames.
+struct How {
+  bool ahead = false;       // plans made on their own thread, each record given two early
+  uint32_t drawn = ~0u;     // this frame drawn completely: the switch set for it alone
+  uint32_t reload = ~0u;    // before this frame the state is saved, and a new session loads it
+  uint32_t left_out = ~0u;  // the first draw from this frame on is left out (the test hook)
+};
+
+Session* prepared(Session* s, const How& how) {
   CHECK(s != nullptr);
+  if (how.ahead) session_plan_thread(s);
+  if (how.left_out != ~0u) {
+    session_leave_out_draws(s);
+    session_force_draw_stop(s, how.left_out);
+  }
+  return s;
+}
+
+std::vector<uint8_t> run(const Frames& frames, bool on, once::Counts* counts, const How& how = {}) {
+  pipeline::levers = on ? 0 : pipeline::kLeverBothEyes;
+  Session* s = prepared(session_open(), how);
+  once::Counts before;  // of the sessions closed
   profile::reset();
   profile::on = true;
   for (uint32_t k = 0; k < frames.size(); ++k) {
+    if (k == how.reload) {
+      CHECK(session_save(s, "g_once.reload"));
+      before = session_once_counts(s);
+      session_close(s);
+      uint32_t first = 0;
+      s = session_open_state("g_once.reload", &first);
+      CHECK(s != nullptr && first == k);
+      remove("g_once.reload");
+      prepared(s, how);
+    }
+    if (on) pipeline::levers = k == how.drawn ? pipeline::kLeverBothEyes : 0;
+    for (uint32_t j = k; how.ahead && j < k + 3 && j < frames.size(); ++j)
+      if (how.reload == ~0u || j < how.reload || k >= how.reload)
+        session_plan_ahead(s, frames[j].data(), uint32_t(frames[j].size()), j);
     const int rc = session_frame(s, frames[k].data(), uint32_t(frames[k].size()), k, nullptr);
     if (rc != 0) printf("frame %u: %s\n", k, session_line(s));
     CHECK(rc == 0);
@@ -69,6 +101,8 @@ std::vector<uint8_t> run(const Frames& frames, bool on, once::Counts* counts) {
   read_backs = profile::tally(profile::kReadBacks);
   profile::format_tally(read_back_line, sizeof read_back_line, profile::kReadBacks);
   *counts = session_once_counts(s);
+  counts->frames += before.frames, counts->skipped += before.skipped;
+  counts->differ += before.differ, counts->refused += before.refused;
   const std::vector<uint8_t> screen = top_screen(s);
   screen_bytes = screen.size();
   char path[] = "g_once.state";
@@ -97,7 +131,9 @@ once::Counts same(const Frames& frames, const char* name) {
   for (int twice = 0; twice < 2; ++twice) {
     targets::native_screens = targets::twice_screens = twice == 1;
     once::Counts on;
-    const std::vector<uint8_t> a = run(frames, true, &on);
+    How how;
+    how.ahead = twice == 1;
+    const std::vector<uint8_t> a = run(frames, true, &on, how);
     CHECK(on.differ == 0);  // planned from the records as from the replay's own state
     const uint64_t with = read_backs;
     char on_line[sizeof read_back_line];
@@ -151,6 +187,31 @@ std::vector<uint8_t> picture(uint32_t k) {
   e.depth_from = -1;
   shown(e);
   e.fill(kColour[0], 0);
+  return e.record(k);
+}
+
+// The switch on and off give the same when something happens in the middle of the run, with
+// the plans made ahead.
+once::Counts same_when(const Frames& frames, How how, const char* name) {
+  how.ahead = true;
+  once::Counts on, none;
+  const std::vector<uint8_t> a = run(frames, true, &on, how);
+  const std::vector<uint8_t> b = run(frames, false, &none, how);
+  if (a != b) printf("%s: the states differ\n", name);
+  CHECK(a == b);
+  CHECK(on.differ == 0);
+  printf("%s: %llu frames planned, %llu draws left out\n", name, (unsigned long long)on.frames,
+         (unsigned long long)on.skipped);
+  return on;
+}
+
+// A frame that draws both eyes on what the one before left, without a fill.
+std::vector<uint8_t> more(uint32_t k, int x) {
+  Eyes e;
+  e.vertices();
+  e.both(0, x, 100);
+  e.copy(kColour[1], kTex[1]);
+  shown(e);
   return e.record(k);
 }
 
@@ -334,5 +395,30 @@ int main() {
     CHECK(screen_bytes != 0 && c.skipped == 3 && c.owed == 2);
   }
   screen_as = Screen::kBytes;
+  {  // what may happen between frames whose plans are already made
+    Eyes e;
+    e.vertices();
+    e.clear();
+    plain(e);
+    shown(e);
+    const Frames frames = {e.record(0), more(1, 100), more(2, 130), more(3, 160), picture(4),
+                           picture(5)};
+    const uint64_t all = same_when(frames, {}, "planned ahead").skipped;
+    How how;
+    how.drawn = 2;
+    CHECK(same_when(frames, how, "a frame drawn completely").skipped < all);
+    how = How();
+    how.reload = 2;
+    CHECK(same_when(frames, how, "a state loaded").skipped != 0);
+    how = How();
+    how.left_out = 1;
+    CHECK(same_when(frames, how, "a draw left out").skipped != 0);
+    Eyes n;  // the planner gives up on it: the second buffer bound at another height
+    n.height = 240;
+    n.draw(1, 100, 100);
+    Frames refused = frames;
+    refused[2] = n.record(2);
+    CHECK(same_when(refused, {}, "a frame given up").refused == 1);
+  }
   return pass("once");
 }

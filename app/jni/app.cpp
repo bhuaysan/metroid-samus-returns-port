@@ -2661,6 +2661,18 @@ struct PairThread {
   }
 };
 
+// Draw-once's plans are made ahead (replay.h, session_plan_ahead, #272): the frame next()
+// returned, `k` at `record`, and every frame after it that is published whole in a slot. Each
+// is given once; the slots of the later ones are held until those frames are done.
+void plan_ahead(Session* session, const boundary::Map& m, uint32_t k, const uint8_t* record,
+                uint32_t size) {
+  session_plan_ahead(session, record, size, k);
+  for (uint32_t d = 1; d < boundary::kFrameSlots; ++d) {
+    if (!boundary::peek(m, d, k + d, &record, &size)) return;
+    session_plan_ahead(session, record, size, k + d);
+  }
+}
+
 void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint program,
           GLuint vao, GpuTimer& gpu_timer, DisplayClock& clock) {
   char path[1200], guest[1200], image[1300], frames[32], save[1300], log[1200], romfs[1300];
@@ -2820,6 +2832,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     LOG("FAIL out of memory");
     return end(r, "start-up: no replay session");
   }
+  session_plan_thread(session);
   // The mode follows the build: the player's build leaves out a draw that would stop and plays
   // on (tell_left_out); the developer build keeps the hard STOP. A guest's STOP stays hard in
   // both.
@@ -3285,7 +3298,11 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     const uint64_t q0 = profile::query_count, qns0 = profile::query_ns;
     if (late_on) memcpy(st, profile::ns, sizeof st);
     ledger::render().enter(ledger::kReplay);
+    plan_ahead(session, m, k, record, size);
     const int rc = session_frame(session, record, size, k, nullptr);
+    // Frames published while this one was replayed: planned while it is presented. The frame
+    // itself is taken already, so only those after it are given.
+    if (rc == 0) plan_ahead(session, m, k, record, size);
     ledger::render().enter(ledger::kLoop);
     gpu_timer.stop();
     if (late_on) {
@@ -3849,12 +3866,13 @@ void* run(void*) {
       const once::Counts& c = session_once_counts(r.session);
       LOG("ONCE: frames walked %llu, with draws left out %llu, given up %llu; draws %llu, left "
           "out %llu; restores %llu, handed over %llu, in memory %llu; redirects %llu, left owed %llu; numbering "
-          "%.1f ms",
+          "%.1f ms on its thread, the render thread waited %.1f ms for plans",
           (unsigned long long)c.frames, (unsigned long long)c.planned,
           (unsigned long long)c.refused, (unsigned long long)c.draws,
           (unsigned long long)c.skipped, (unsigned long long)c.restores,
           (unsigned long long)c.swaps, (unsigned long long)c.by_memory,
-          (unsigned long long)c.redirects, (unsigned long long)c.owed, double(c.ns) / 1e6);
+          (unsigned long long)c.redirects, (unsigned long long)c.owed, double(c.ns) / 1e6,
+          double(c.wait_ns) / 1e6);
       session_close(r.session); // its GL objects: the context is current
     }
     const bool taken = r.load_next[0] != '\0' && r.ok && r.code == 7 && !g_quit;

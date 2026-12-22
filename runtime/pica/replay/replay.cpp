@@ -39,6 +39,7 @@
 #include "once_run.h"
 #include "pipeline.h"
 #include "png.h"
+#include "record_ahead.h"
 #include "profile.h"
 #include "targets.h"
 #include "transfer.h"
@@ -646,7 +647,7 @@ bool one_frame(State& s, const uint8_t* frame, uint32_t size, uint32_t k, const 
   // Not with the test hook, which stands in the pipeline's place, nor with alpha left unknown in
   // a buffer (Pipeline::unknown_buffers), which a copy in GL would not carry along.
   if (ok)
-    s.once.start(frame, size, &s.gpu, s.pipeline, s.targets, s.vram, s.linear, kLinearSize,
+    s.once.start(frame, size, k, &s.gpu, s.pipeline, s.targets, s.vram, s.linear, kLinearSize,
                  (pipeline::levers & pipeline::kLeverBothEyes) != 0 || s.force != nullptr ||
                      s.pipeline->unknown_buffers() != 0,
                  (pipeline::levers & pipeline::kLeverBothEyes) != 0);
@@ -671,7 +672,8 @@ bool one_frame(State& s, const uint8_t* frame, uint32_t size, uint32_t k, const 
 }
 
 // The whole replay; false with g_line set, *stop as in act().
-bool run(State& s, FILE* data, FILE* index, const Shot* shot, uint32_t* frames, bool* stop) {
+bool run(State& s, RecordAhead& ahead, FILE* data, FILE* index, const Shot* shot,
+         uint32_t* frames, bool* stop) {
   uint8_t head[16];
   if (fread(head, 1, 16, data) != 16 || memcmp(head, "PICACAP", 8) != 0 || u32(head + 8) != kVersion ||
       u32(head + 12) != 16)
@@ -712,6 +714,12 @@ bool run(State& s, FILE* data, FILE* index, const Shot* shot, uint32_t* frames, 
       ok = bad("frame %u: cannot read capture.bin", k);
       break;
     }
+    if (once::plan_thread)
+      ahead.before(data, index, frame, size, k, [&](const uint8_t* r, uint32_t n, uint32_t j) {
+        if (check_frame(r, n, j))
+          s.once.plan_ahead(r, n, j, k, s.gpu, s.vram, s.linear, kLinearSize,
+                            (pipeline::levers & pipeline::kLeverBothEyes) != 0);
+      });
     ok = one_frame(s, frame, size, k, shot, stop);
     at += size;
   }
@@ -730,6 +738,7 @@ int replay(const char* dir, const Shot* shot) {
   FILE* data = fopen(path, "rb");
   snprintf(path, sizeof path, "%s/index.bin", dir);
   FILE* index = fopen(path, "rb");
+  RecordAhead ahead;  // before the State: its planner reads these records until it is gone
   State s;
   s.vram = static_cast<uint8_t*>(calloc(kVramSize, 1));
   s.linear = static_cast<uint8_t*>(calloc(kLinearSize, 1));
@@ -739,6 +748,7 @@ int replay(const char* dir, const Shot* shot) {
   s.targets = &targets;
   s.pipeline = &pipeline;
   s.gpu.set_renderer(&pipeline);
+  if (once::plan_thread) s.once.thread();
   uint32_t frames = 0;
   bool stop = false, ok = false;
   const char* why = "";
@@ -749,7 +759,7 @@ int replay(const char* dir, const Shot* shot) {
   else if (!headless::open(&why))
     bad("EGL: %s", why);
   else
-    ok = run(s, data, index, shot, &frames, &stop);
+    ok = run(s, ahead, data, index, shot, &frames, &stop);
   if (data != nullptr) fclose(data);
   if (index != nullptr) fclose(index);
   // The end of the replay is the last reader of VRAM: what a flush left is written now.
@@ -835,6 +845,16 @@ bool session_shot(Session* session, const Shot* shot) {
 const char* session_line(const Session*) { return g_line; }
 
 const once::Counts& session_once_counts(const Session* session) { return session->s.once.counts(); }
+
+void session_plan_thread(Session* session) { session->s.once.thread(); }
+
+void session_plan_ahead(Session* session, const uint8_t* frame, uint32_t size, uint32_t k) {
+  State& s = session->s;
+  // A record that fails the check is left to session_frame(), which names what is wrong with it.
+  if (session->over || k < session->next || !check_frame(frame, size, k)) return;
+  s.once.plan_ahead(frame, size, k, session->next, s.gpu, s.vram, s.linear, kLinearSize,
+                    (pipeline::levers & pipeline::kLeverBothEyes) != 0);
+}
 
 void session_leave_out_draws(Session* session) {
   session->pipeline.leave_out(&leave_out_draw, &session->s);

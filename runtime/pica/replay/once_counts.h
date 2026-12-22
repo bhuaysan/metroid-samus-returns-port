@@ -17,7 +17,8 @@ struct Counts {
   uint64_t redirects = 0; // copies and transfers taken from the first buffer
   uint64_t owed = 0;      // second buffers left stale at a frame's end
   uint64_t differ = 0;    // frames the check planned otherwise (once_run.h, plan_check)
-  uint64_t ns = 0;        // numbering and planning
+  uint64_t ns = 0;        // numbering and planning, on whichever thread
+  uint64_t wait_ns = 0;   // the replay waited for the planner's thread (once_ahead.h)
 };
 
 }  // namespace once

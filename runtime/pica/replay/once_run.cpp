@@ -9,9 +9,10 @@
 namespace once {
 
 bool plan_check = false;
+bool plan_thread = false;
 
-void Run::check(const uint8_t* frame, uint32_t size, const pica::Gpu& gpu, const uint8_t* vram,
-                const uint8_t* linear, const char* refusal) {
+void Run::check(const uint8_t* frame, uint32_t size, uint32_t k, const pica::Gpu& gpu,
+                const uint8_t* vram, const uint8_t* linear, const char* refusal) {
   content::Memory memory;
   memory.vram = vram;
   memory.linear = linear;
@@ -20,7 +21,7 @@ void Run::check(const uint8_t* frame, uint32_t size, const pica::Gpu& gpu, const
     return static_cast<targets::Targets*>(ctx)->pending(addr, bytes);
   };
   check_planner_.plan(frame, size, gpu, memory, targets_->save_refusal() != nullptr,
-                      feed_.owed_before(), &check_plan_);
+                      made_.owed_before, &check_plan_);
   const Plan &a = check_plan_, &b = plan_;
   const auto skipped = [](const Plan& p) {
     std::vector<uint32_t> at;
@@ -56,30 +57,43 @@ void Run::check(const uint8_t* frame, uint32_t size, const pica::Gpu& gpu, const
     if (a.one_word[i] != 2 && a.one_word[i] != b.one_word[i]) what = "a record's one word";
   if (what == nullptr) return;
   ++counts_.differ;
-  printf("pica: PLAN frame %u differs: %s (live %s, fed %s)\n", fed_, what,
+  printf("pica: PLAN frame %u differs: %s (live %s, fed %s)\n", k, what,
          check_planner_.refusal() != nullptr ? check_planner_.refusal() : "planned",
          refusal != nullptr ? refusal : "planned");
 }
 
-void Run::start(const uint8_t* frame, uint32_t size, pica::Gpu* gpu, pica::Renderer* to,
-                targets::Targets* targets, const uint8_t* vram, const uint8_t* linear,
-                uint32_t linear_bytes, bool off, bool never) {
+bool Run::open(const pica::Gpu& gpu, const uint8_t* vram, const uint8_t* linear,
+               uint32_t linear_bytes, uint32_t first, bool never) {
+  if (ahead_.opened()) return true;
+  never_ = never_ || never || !ahead_.open(gpu, vram, linear, linear_bytes, first);
+  return !never_;
+}
+
+void Run::plan_ahead(const uint8_t* frame, uint32_t size, uint32_t k, uint32_t next,
+                     const pica::Gpu& gpu, const uint8_t* vram, const uint8_t* linear,
+                     uint32_t linear_bytes, bool never) {
+  if (ahead_.threaded() && open(gpu, vram, linear, linear_bytes, next, never))
+    ahead_.submit(frame, size, k);
+}
+
+void Run::start(const uint8_t* frame, uint32_t size, uint32_t k, pica::Gpu* gpu,
+                pica::Renderer* to, targets::Targets* targets, const uint8_t* vram,
+                const uint8_t* linear, uint32_t linear_bytes, bool off, bool never) {
   to_ = to, targets_ = targets;
   next_ = restore_ = redirect_ = word_ = 0;
   active_ = planned_ = false;
   failure_ = nullptr;
-  if (!feed_.opened() &&
-      (never_ || never || !feed_.open(*gpu, vram, linear, linear_bytes))) {
-    never_ = true;
+  if (!open(*gpu, vram, linear, linear_bytes, k, never)) {
     plan_.clear();
     settle();  // its failure stays for the next event() or finish()
     return;
   }
-  const uint64_t t0 = profile::now_ns();
-  const char* refusal = feed_.plan(frame, size, &plan_);
-  counts_.ns += profile::now_ns() - t0;
-  if (plan_check) check(frame, size, *gpu, vram, linear, refusal);
-  ++fed_;
+  ahead_.take(frame, size, k, &made_);
+  std::swap(plan_, made_.plan);
+  const char* refusal = made_.refusal;
+  counts_.ns += made_.plan_ns;
+  counts_.wait_ns += made_.wait_ns;
+  if (plan_check) check(frame, size, k, *gpu, vram, linear, refusal);
   if (off) {
     settle();
     return;
