@@ -66,7 +66,7 @@ if printf '%s\n' "$out" | grep -q '^vkgl: eglInitialize:'; then
 fi
 
 W=$FIX/vkgl/gl; rm -rf "$W"; mkdir -p "$W"
-for src in tests/pica/g_*.cpp tests/app/g_blit.cpp; do basename "$src" .cpp; done >"$W/names"
+for src in tests/pica/g_*.cpp tests/app/g_blit.cpp tests/vkgl/g_*.cpp; do basename "$src" .cpp; done >"$W/names"
 # Each in a directory of its own: g_once writes g_once.state where it runs, and tests/pica runs the
 # same program on GL at the same time from the repository's root.
 # shellcheck disable=SC2016

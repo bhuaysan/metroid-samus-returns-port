@@ -1,6 +1,7 @@
 // The draws: pipelines, descriptor sets, uniforms into the ring, the command buffer's bound state,
 // occlusion queries and transform feedback. The common path of a draw allocates nothing, looks no
 // name up by its string and writes no descriptor.
+#include <time.h>
 #include <string.h>
 
 #include <unordered_map>
@@ -254,8 +255,12 @@ VkPipeline make_pipeline(const Linkage& l, const Program& v, const Key& k) {
   ci.pColorBlendState = &cb, ci.pDynamicState = &dy;
   ci.layout = dev.layout;
   VkPipeline p;
+  timespec t0, t1;
+  clock_gettime(CLOCK_MONOTONIC, &t0);
   check(vk.vkCreateGraphicsPipelines(dev.device, dev.cache, 1, &ci, nullptr, &p),
         "vkCreateGraphicsPipelines");
+  clock_gettime(CLOCK_MONOTONIC, &t1);
+  count_pipeline(uint64_t((t1.tv_sec - t0.tv_sec) * 1000000000ll + (t1.tv_nsec - t0.tv_nsec)));
   ++g_stats.pipelines;
   return p;
 }
@@ -600,10 +605,12 @@ void draw(const Draw& d, const char* call) {
                                nullptr);
     has.set[1] = set1;
   }
+  // A window's rows are top down: its viewport is turned over, by a negative height.
+  const float vh = float(ctx.viewport[3] > 0 ? ctx.viewport[3] : 1);
   const VkViewport viewport = {float(ctx.viewport[0]),
-                               float(ctx.viewport[1]),
+                               t.flip ? float(t.height) - float(ctx.viewport[1]) : float(ctx.viewport[1]),
                                float(ctx.viewport[2] > 0 ? ctx.viewport[2] : 1),
-                               float(ctx.viewport[3] > 0 ? ctx.viewport[3] : 1),
+                               t.flip ? -vh : vh,
                                0.0f,
                                1.0f};
   if (fresh || memcmp(&has.viewport, &viewport, sizeof viewport) != 0) {
@@ -617,8 +624,9 @@ void draw(const Draw& d, const char* call) {
     int64_t x1 = int64_t(s[0]) + s[2], y1 = int64_t(s[1]) + s[3];
     if (x1 > t.width) x1 = t.width;
     if (y1 > t.height) y1 = t.height;
-    scissor = {{int32_t(x0), int32_t(y0)},
-               {uint32_t(x1 > x0 ? x1 - x0 : 0), uint32_t(y1 > y0 ? y1 - y0 : 0)}};
+    const bool some = x1 > x0 && y1 > y0;
+    scissor = {{int32_t(x0), int32_t(!some ? 0 : t.flip ? int64_t(t.height) - y1 : y0)},
+               {uint32_t(some ? x1 - x0 : 0), uint32_t(some ? y1 - y0 : 0)}};
   }
   if (fresh || memcmp(&has.scissor, &scissor, sizeof scissor) != 0) {
     vk.vkCmdSetScissor(c, 0, 1, &scissor);
@@ -633,9 +641,11 @@ void draw(const Draw& d, const char* call) {
     vk.vkCmdSetCullMode(c, cull);
     has.cull = cull;
   }
-  // Rows are not flipped (docs/vulkan.md), so the winding is the other way round here.
-  const VkFrontFace front =
-      ctx.front_face == GL_CCW ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE;
+  // Rows are not flipped offscreen (docs/vulkan.md), so the winding is the other way round there;
+  // on a window they are.
+  const VkFrontFace front = (ctx.front_face == GL_CCW) != t.flip
+                                ? VK_FRONT_FACE_CLOCKWISE
+                                : VK_FRONT_FACE_COUNTER_CLOCKWISE;
   if (fresh || has.front != front) {
     vk.vkCmdSetFrontFace(c, front);
     has.front = front;
@@ -820,17 +830,34 @@ void glDeleteQueries(GLsizei n, const GLuint* ids) {
 }
 void glBeginQuery(GLenum target, GLuint id) {
   VKGL_CTX();
+  if (target == GL_TIME_ELAPSED_EXT) {
+    Query* q = query_of(ctx, id);
+    if (q == nullptr) return;
+    if (ctx.time_query != 0 || dev.timestamp_bits == 0)
+      return ctx.set_error(GL_INVALID_OPERATION);
+    q->timer = true, q->pair = time_begin(), q->serial = 0, q->result = 0;
+    ctx.time_query = id;
+    return;
+  }
   if (target != GL_ANY_SAMPLES_PASSED) stop("glBeginQuery", "target 0x%x", target);
   Query* q = query_of(ctx, id);
   if (q == nullptr) return;
   if (ctx.query != 0) return ctx.set_error(GL_INVALID_OPERATION);
   if (q->open != 0) wait_serial(q->serial);  // nothing of the last use may arrive in this one
-  q->result = 0, q->serial = 0;
+  q->result = 0, q->serial = 0, q->timer = false;
   ctx.query = id;
   if (pass_running()) query_pass_begin();
 }
 void glEndQuery(GLenum target) {
   VKGL_CTX();
+  if (target == GL_TIME_ELAPSED_EXT) {
+    Query* q = objects.queries.get(ctx.time_query);
+    if (q == nullptr) return ctx.set_error(GL_INVALID_OPERATION);
+    time_end(q->pair);
+    q->serial = serial();
+    ctx.time_query = 0;
+    return;
+  }
   if (target != GL_ANY_SAMPLES_PASSED || ctx.query == 0)
     return ctx.set_error(GL_INVALID_OPERATION);
   query_pass_end();
@@ -840,7 +867,13 @@ void glGetQueryObjectuiv(GLuint id, GLenum pname, GLuint* params) {
   VKGL_CTX();
   Query* q = query_of(ctx, id);
   if (q == nullptr) return;
-  if (ctx.query == id) return ctx.set_error(GL_INVALID_OPERATION);
+  if (ctx.query == id || ctx.time_query == id) return ctx.set_error(GL_INVALID_OPERATION);
+  if (q->timer) {
+    uint64_t ns = 0;
+    glGetQueryObjectui64vEXT(id, pname, &ns);
+    *params = ns > UINT32_MAX ? UINT32_MAX : GLuint(ns);
+    return;
+  }
   if (pname == GL_QUERY_RESULT_AVAILABLE) {
     // A result that is only recorded is handed over, so that asking again ends.
     if (q->open != 0 && q->serial == serial()) submit();
@@ -851,6 +884,23 @@ void glGetQueryObjectuiv(GLuint id, GLenum pname, GLuint* params) {
       ++g_stats.finishes;
     }
     *params = q->result != 0;
+  } else {
+    ctx.set_error(GL_INVALID_ENUM);
+  }
+}
+
+// GL_EXT_disjoint_timer_query's result: asking whether it is there never waits for the GPU.
+void glGetQueryObjectui64vEXT(GLuint id, GLenum pname, GLuint64* params) {
+  VKGL_CTX();
+  Query* q = query_of(ctx, id);
+  if (q == nullptr) return;
+  if (!q->timer || ctx.time_query == id) return ctx.set_error(GL_INVALID_OPERATION);
+  if (pname == GL_QUERY_RESULT_AVAILABLE) {
+    if (q->serial == serial()) submit();  // handed over, so that asking again ends
+    *params = serial_done(q->serial);
+  } else if (pname == GL_QUERY_RESULT) {
+    wait_serial(q->serial);
+    *params = time_result(q->pair);
   } else {
     ctx.set_error(GL_INVALID_ENUM);
   }

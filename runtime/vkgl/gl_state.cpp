@@ -5,6 +5,10 @@
 
 #include "state.h"
 
+#ifndef VKGL_BUILD
+#define VKGL_BUILD "host"
+#endif
+
 namespace vkgl {
 
 Objects objects;
@@ -84,6 +88,7 @@ int get(Context& ctx, GLenum pname, double* v) {
     case GL_DRAW_FRAMEBUFFER_BINDING: return one(ctx.draw_fbo);
     case GL_READ_FRAMEBUFFER_BINDING: return one(ctx.read_fbo);
     case GL_RENDERBUFFER_BINDING: return one(ctx.renderbuffer);
+    case GL_GPU_DISJOINT_EXT: return one(0);  // a queue's timestamps have no such event
     case GL_MAJOR_VERSION: return one(3);
     case GL_MINOR_VERSION: return one(2);
     case GL_MAX_UNIFORM_BLOCK_SIZE:
@@ -281,7 +286,9 @@ const GLubyte* glGetString(GLenum name) {
   VKGL_CTX();
   static char version[128];
   static const bool made = [] {
-    int n = snprintf(version, sizeof version, "OpenGL ES 3.2 vkgl driver %08x ",
+    // VKGL_BUILD names the shader translator's sources (app/build.sh): a program binary made by
+    // another one is not loaded, and none of the GLES driver's is.
+    int n = snprintf(version, sizeof version, "OpenGL ES 3.2 vkgl " VKGL_BUILD " driver %08x ",
                      dev.props.driverVersion);
     for (int i = 0; i < 8; ++i)
       n += snprintf(version + n, sizeof version - size_t(n), "%02x", dev.props.pipelineCacheUUID[i]);
@@ -294,7 +301,10 @@ const GLubyte* glGetString(GLenum name) {
     case GL_VENDOR: return reinterpret_cast<const GLubyte*>("vkgl");
     case GL_EXTENSIONS:
       return reinterpret_cast<const GLubyte*>(
-          "GL_EXT_copy_image GL_EXT_draw_buffers_indexed GL_EXT_texture_border_clamp");
+          dev.timestamp_bits != 0
+              ? "GL_EXT_copy_image GL_EXT_draw_buffers_indexed GL_EXT_texture_border_clamp "
+                "GL_EXT_disjoint_timer_query"
+              : "GL_EXT_copy_image GL_EXT_draw_buffers_indexed GL_EXT_texture_border_clamp");
     default: ctx.set_error(GL_INVALID_ENUM); return nullptr;
   }
 }

@@ -190,6 +190,8 @@ struct Query {
   uint32_t open = 0;   // Vulkan queries of it not yet read
   uint64_t serial = 0;  // the last submission that counts for it
   bool active = false;
+  bool timer = false;  // of GL_TIME_ELAPSED: `pair` (vk.h time_begin)
+  uint32_t pair = 0;
 };
 
 // --- the context ---------------------------------------------------------------------------------
@@ -238,7 +240,12 @@ struct Objects {
 };
 extern Objects objects;
 
+struct Window;
+
 struct Context {
+  // The window surface that is current, and framebuffer 0: its image, GL_BACK.
+  Window* window = nullptr;
+  Framebuffer window_fb;
   GLenum error = GL_NO_ERROR;
   bool cap[kCaps] = {false, false, false, false, false, false, true, false, false};
   bool blend_on[kColours] = {false, false};
@@ -265,11 +272,13 @@ struct Context {
   GLuint program = 0, pipeline = 0;
   Program* program_held = nullptr;  // the reference behind `program`
 
-  GLuint query = 0;
+  GLuint query = 0, time_query = 0;
   bool tf_active = false;
   uint32_t tf_offset = 0;
 
   Context() {
+    window_fb.colour[0].kind = GL_BACK;
+    window_fb.draw[0] = window_fb.read = GL_BACK;
     for (auto& a : attrib) a[0] = a[1] = a[2] = 0, a[3] = 1;
   }
   void set_error(GLenum e) {
@@ -305,6 +314,7 @@ struct Target {  // the images a framebuffer draws into, by its draw buffers
   Image* depth = nullptr;
   VkImageView colour_view[kColours] = {}, depth_view = VK_NULL_HANDLE;
   uint32_t width = 0, height = 0, colours = 0;
+  bool flip = false;  // a window's image: rows top down, GL's row 0 the last
 };
 Framebuffer* framebuffer_of(GLuint name, const char* call);
 Image* attachment_image(const Attachment& a);
