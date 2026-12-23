@@ -175,6 +175,54 @@ to 10 KB, fragment 2 to 6 KB), no guest running, 2026-12-23, ticket #297
 What the Okarina port learned about this order of things on the same GPU family is in its
 document on Vulkan frame pacing; numbers here are only ever this game's on the RG DS.
 
+## Vertex stages ahead of play: taken in part, not built (#307)
+
+The idea: at the first start, translate the game's vertex programs and make each pipeline with a
+stand-in fragment stage, so that the draw's pipeline finds its vertex stage in the cache. With a
+simple stand-in it never does, with a generated one in 50 of 80 pipelines. It would help only the
+first play on a device, and which stand-ins to make is not known ahead: not in the code.
+
+The vertex programs are known ahead:
+
+- The RomFS holds 55 `.bshdat` files, each with one SHBIN at byte 0x80: 29 distinct programs, all
+  of which `vertex_from_shbin` translates (host).
+- The 45 game vertex shaders in the RG DS's pipeline list (24 of this translation, 21 of the one
+  before #297) are all a file's program, seen 14 of the 29. They differ from it only in loop
+  bounds and `aL` starts, which come from integer uniforms the game sets at the draw: 5 of the 29
+  programs loop, the 4 seen in play in 2 to 5 variants each. One program also has an instanced
+  variant.
+
+The fragment stages are not: the program list's walk (`shaderlist.cpp`) reads the materials of
+`.zar`, `.zsi` and `.cmb` files, and this RomFS has none among its 810 files. And the driver's
+vertex stage depends on them. RG DS, the listed
+pipelines, a stand-in's pipeline made into an empty cache and then the draw's from the same cache,
+2026-12-23; the vertex stage of the draw's pipeline by creation feedback, median:
+
+| Made first | Pipelines | Vertex stage then, ms |
+| --- | --- | --- |
+| nothing (cold) | 40 | 337 |
+| a constant colour; reads all, none, or the outputs the draw's reads; with and without its depth write and `discard`; other attribute formats | 40 | 336 to 339 |
+| reads exactly the components the draw's reads, with and without its depth write and `discard` | 70 | 345 to 349 |
+| the same with the draw's two outputs, depth formula and state | 69 | 347 |
+| the draw's own fragment shader with one product added | 63 | 86 |
+| the draw's own two shaders with another state | 137 | whole pipeline found, 0 to 1 |
+| `combiner_glsl()`'s text of a hand-written combiner that reads the draw's inputs, same components in the same order: units, lighting and W-depth switched as in the draw's | 80 | 111 (37 at 100 or less) |
+| the same with the draw's fog, alpha test and lighting tables switched on too | 80 | 110 (38 at 100 or less) |
+
+Between two of the game's fragment shaders a seen vertex stage cost 54 ms (median of 25, 7 of them
+200 ms or more). What a fragment stage must share with the draw's for this is not known.
+
+The generated stand-ins (the last two rows) are bimodal: in 50 of the 80 pipelines the vertex
+stage cost what it did after the draw's own shader with one product added (median 78 ms), in the
+other 30 as much as cold (median 442 ms), and the two stand-ins agreed in all 80. They were taken
+in 5 of 20 pipelines whose draw samples unit 1 or 2, and in 45 of 60 of the others. That is short
+of the aim (100 ms or less for most pipelines), and the switches would have to be guessed for
+programs not met: the 15 programs of the list needed 21 and 31 distinct stand-ins (1 to 3 and 1
+to 6 each).
+
+The driver offers neither `VK_EXT_graphics_pipeline_library` nor `VK_KHR_pipeline_library` nor
+`VK_EXT_shader_object`.
+
 ## Early depth for the W-buffer: tried, no gain (#294)
 
 The scene's programs write `gl_FragDepth`, so a hidden fragment is shaded before the depth test
