@@ -28,17 +28,22 @@ final class Settings {
         }
     }
 
-    // name, default (today's constant; -1: the native side decides, resolve_lever/resolve_native),
-    // the file's smallest and largest value.
+    // name, default (today's constant; -1: the native side decides, resolve_lever), the file's
+    // smallest and largest value. native is 1, the panels' size: in play on the RG DS on Vulkan
+    // 57.6 to 57.7 guest frames a second against 54.0 to 54.1 at 2x (15 s windows, 2026-12-23).
+    // msr-linux passes -1 and keeps 2x (app.cpp resolve_native).
     // lang (not "language", which is the start's string extra for the guest's --language, Main.java):
     // 0 the device's (Locale.getLanguage()), then the game's language byte (runtime/guest/title.cpp):
     // 1 English, 2 French, 3 German, 4 Italian, 5 Spanish, 8 Dutch; title.cpp offers 6 and 7 for
     // no language. The in-game menu's choice (app/jni/menu.h, files/settings.txt) wins over it.
     private static final String[] KEYS = {"native", "lever", "audio", "gyro", "gyrosens",
                                           "gyroinvert", "counter", "lang"};
-    private static final int[] DEFAULT = {-1, -1, 1, 1, 100, 0, 0, 0};
+    private static final int[] DEFAULT = {1, -1, 1, 1, 100, 0, 0, 0};
     private static final int[] MIN = {0, 0, 0, 0, 1, 0, 0, 0};
     private static final int[] MAX = {2, 255, 1, 1, 1000, 3, 1, 8};
+    // native's built-in default before it was 1. An override file written then records it as the
+    // default it overrode: such a choice still counts while no defaults file sets the key.
+    private static final int NATIVE_WAS = -1;
     // The language setting's values the screen offers: 0 the device's, then the title's languages.
     static final int[] LANGUAGES = {0, 1, 2, 3, 4, 5, 8};
 
@@ -126,7 +131,8 @@ final class Settings {
                                                                     : KEYS[i] + " without " + KEYS[i] + BASE));
             }
             o.value[i] = parse(OVERRIDE_FILE, KEYS[i], v, MIN[i], MAX[i]);
-            o.base[i] = parse(OVERRIDE_FILE, KEYS[i] + BASE, b, Math.min(MIN[i], DEFAULT[i]), MAX[i]);
+            final int low = KEYS[i].equals("native") ? NATIVE_WAS : Math.min(MIN[i], DEFAULT[i]);
+            o.base[i] = parse(OVERRIDE_FILE, KEYS[i] + BASE, b, low, MAX[i]);
             o.set[i] = true;
         }
         return o;
@@ -184,7 +190,8 @@ final class Settings {
             final String f = file == null ? null : file.getProperty(k);
             final int base = f != null ? parse("settings.properties", k, f, MIN[i], MAX[i]) : DEFAULT[i];
             final boolean over = overrides != null && overrides.set[i];
-            s.stale[i] = over && overrides.base[i] != base;
+            s.stale[i] = over && overrides.base[i] != base
+                    && !(f == null && k.equals("native") && overrides.base[i] == NATIVE_WAS);
             if (e != null) continue;
             if (over && !s.stale[i]) {
                 s.value[i] = overrides.value[i];
@@ -247,8 +254,8 @@ final class Settings {
     // The lever with 4:3 on (the top on the whole panel, its 2D draws at 1:1) and off.
     static final int LEVER_ASPECT = 24, LEVER_LETTERBOX = 0;
 
-    // The resolution the screen shows: native 2 (2x) or 1 (Panel); -1 (the native side's default)
-    // is 2x; anything else is 1x (0, as app.cpp resolve_native reads it).
+    // The resolution the screen shows: native 2 (2x) or 1 (Panel); -1 (only an extra gives it: the
+    // native side's own default) is 2x; anything else is 1x (0, as app.cpp resolve_native reads it).
     int resolution() {
         final int n = get("native");
         return n < 0 ? 2 : (n == 1 || n == 2) ? n : 0;

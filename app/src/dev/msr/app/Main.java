@@ -54,7 +54,7 @@
 //   native   1: the screens rendered at the panels' own size, 640x384 and 640x480, and presented
 //            1:1 (runtime/pica/replay/targets.h); 2: each at twice its 3DS size, 800x480 and
 //            640x480, the top box-filtered to its 640x384 place (app/jni/blit.h); any other
-//            value, 0 included: 1x (default 2: 2x with the top on the whole panel)
+//            value, 0 included: 1x (default 1: the panels' size, Settings.java)
 //   gyro     1 aims by motion, the gyroscope's turn given to the game
 //            (app/jni/motion.cpp); 0 off, the angles stay 0 (default 1)
 //   gyrosens the turn given per turn of the device in percent, 1-1000; out of range: off for the
