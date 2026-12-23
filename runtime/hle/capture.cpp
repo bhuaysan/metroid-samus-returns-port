@@ -137,6 +137,8 @@ constexpr uint32_t kPages = (kLinearEnd - kLinear) / kPage;
 bool g_flushed = false;   // a flush inside the linear heap since the last record_changes()
 uint32_t g_dirty[kPages / 32];     // bit i: page i may differ from the shadow (compare it)
 uint32_t g_guarded[kPages / 32];   // bit i: page i is read-only here and equals the shadow
+uint8_t g_history[kPages];         // page i's last 8 compares: bit k set if it was written then
+uint32_t g_faulted[kPages / 32];   // bit i: a write to page i faulted since its last compare
 uint32_t g_seen_end = kLinear;     // the pages below were handed to the tracking, dirty at first
 struct sigaction g_old_segv;       // the action before ours, for a fault that is not ours
 volatile uint32_t g_fault_count = 0;   // tracked writes let through (--measure)
@@ -172,26 +174,34 @@ bool bit(const uint32_t* set, uint32_t i) { return ((set[i >> 5] >> (i & 31)) & 
 void bit_set(uint32_t* set, uint32_t i) { set[i >> 5] |= 1u << (i & 31); }
 void bit_clear(uint32_t* set, uint32_t i) { set[i >> 5] &= ~(1u << (i & 31)); }
 
-// The write-fault path, the records unchanged. A fault costs a trap and return, while comparing a
-// 4 KiB page is cheaper; mprotect costs about the same for one page or eight.
-// (a) Fault ahead: the handler unguards the faulting page and up to kAhead pages after it in the
-//     same mprotect call, each guarded and writable guest memory (the run stops at the first that
-//     is not), and marks them all dirty: a page unguarded ahead is compared at the next command
-//     like a written one, and one the game did not write compares equal and makes no record.
+// The write-fault path, the records unchanged. Measured on the RG DS in play (issue #295, --lever
+// 16): a write fault costs about 50 us (the trap and the signal about 20, the mprotect that lets
+// the write through about 30), comparing a 4 KiB page about 4 to 6 us, and an mprotect costs about
+// the same for one page or thirty. So a fault opens the pages that are likely to be written soon,
+// and no others: a page opened and not written costs a compare.
+// (a) Fault ahead: the handler unguards the faulting page and, in the same mprotect call, the
+//     pages after it up to the last one, at most kAhead pages on, that was written at one of its
+//     last 8 compares (g_history), each guarded and writable guest memory; it stops at kGap pages
+//     in a row that were not, and marks all it unguards dirty: a page unguarded ahead is compared
+//     at the next command like a written one, and one the game did not write compares equal and
+//     makes no record. A page was written at a compare if it differed from the shadow or a write
+//     to it faulted (a game that writes the same bytes again is found by the fault only).
 // (b) Bridged re-guard: the compare's guard() call covers the gap between two runs, however wide,
 //     when every page of the gap is guarded, not dirty and writable guest memory:
 //     mprotect(PROT_READ) of a page that is already read-only changes nothing for it (the kernel
 //     skips a mapping whose protection is already that), so one call replaces two. A freed page
 //     (PROT_NONE, svc_memory.cpp) keeps a stale guard bit, hence the writable check: a bridge never
-//     makes a freed or a dirty page read-only. Measured on the RG DS in play (issue #295, --lever
-//     16): an mprotect to read-only costs 37-45 us a call, and bridging only gaps of up to 8 pages
-//     made 43 such calls a guest frame.
+//     makes a freed or a dirty page read-only. Measured as above: an mprotect to read-only costs
+//     37-45 us a call, and bridging only gaps of up to 8 pages made 43 such calls a guest frame.
 // Both keep the invariant of the write tracking (below): every page below g_seen_end is guarded,
 // dirty or freed.
-// ASSUMPTION: the game fills linear-heap buffers upwards, so the pages after a faulting one are
-// written soon after; flips if the faults a VBlank do not fall with the fault-ahead; a page
-// unguarded ahead that is not written compares equal to the shadow and writes no record.
-constexpr uint32_t kAhead = 8;
+// ASSUMPTION: the game writes the pages it wrote before again, in buffers it fills upwards; flips
+// if the pages compared a frame grow far beyond the pages changed, or the faults rise.
+// kAhead and kGap, on the host from a savestate in play (issue #295), guest frames 4907-5506, the
+// faults and pages compared a frame: 8 ahead whatever was written 83 and 607; history with 8/0
+// 107 and 185, 16/2 91 and 234, 16/8 80 and 306, 32/8 78 and 322, 32/16 74 and 372, 64/16 72
+// and 394.
+constexpr uint32_t kAhead = 32, kGap = 8;
 
 // Pages [i, i + n) (all guarded) become writable and dirty in one call; false if mprotect refused.
 bool unguard_run(uint32_t i, uint32_t n) {
@@ -208,13 +218,17 @@ bool unguard_run(uint32_t i, uint32_t n) {
 // A guarded page becomes writable and dirty; false if mprotect refused.
 bool unguard(uint32_t i) { return unguard_run(i, 1); }
 
-// (a): the number of pages to unguard for a fault on guarded page i, 1 + those after it that are
-// guarded and writable guest memory, at most kAhead of them.
+// (a): the number of pages to unguard for a fault on guarded page i.
 uint32_t ahead_run(uint32_t i) {
   uint32_t n = 1;
-  while (n <= kAhead && i + n < kPages && bit(g_guarded, i + n) &&
-         guest_range_writable(kLinear + (i + n) * kPage, kPage))
-    ++n;
+  for (uint32_t k = 1; k <= kAhead && i + k < kPages && bit(g_guarded, i + k) &&
+                       guest_range_writable(kLinear + (i + k) * kPage, kPage);
+       ++k) {
+    if (g_history[i + k] != 0)
+      n = k + 1;
+    else if (k - (n - 1) >= kGap)
+      break;
+  }
   return n;
 }
 
@@ -241,6 +255,7 @@ void on_sigsegv(int, siginfo_t* info, void*) {
     const uint32_t i = (addr - kLinear) / kPage;
     if (bit(g_guarded, i) && guest_range_writable(kLinear + i * kPage, kPage) &&
         unguard_run(i, ahead_run(i))) {
+      bit_set(g_faulted, i);
       g_fault_count = g_fault_count + 1;
       if (g_track) capture_shape::fault(i, now_ns() - t0);
       if (g_measure != 0) {
@@ -677,6 +692,8 @@ void record_changes() {
         }
       }
       if (!guest_range_writable(page, kPage)) continue;
+      g_history[i] = uint8_t(g_history[i] << 1 | (differs || bit(g_faulted, i) ? 1 : 0));
+      bit_clear(g_faulted, i);
       bit_clear(g_dirty, i);
       if (i != guard_to && !bridgeable(guard_from, guard_to, i))
         guard(guard_from, guard_to), guard_from = i;

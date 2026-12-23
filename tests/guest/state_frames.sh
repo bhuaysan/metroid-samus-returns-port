@@ -81,7 +81,7 @@ done
 # screen): f_capture writes the heap after its last command before a pair, so its states hold
 # SHADOW records (pages of the shadow that differ from the heap), which at least one must.
 shadows=0
-for pf in f_capture:3 f_capture_heap:3 f_capture_track:4; do
+for pf in f_capture:3 f_capture_heap:3 f_capture_track:4 f_fault_history:15; do
   p=${pf%%:*} n=${pf#*:}
   IMG=$FX/$p.elf
   guest "$p.a" "$n" --capture "$T/$p.a.cap" >"$T/$p.a.log" 2>&1

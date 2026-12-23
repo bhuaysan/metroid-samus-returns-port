@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""The recording of tests/guest/f_fault_history.c: every write reaches it, whichever pages the write
+tracking opens ahead of a fault.
+
+  capture-history-check.py DIR    replays the MEMORY records onto a model of the linear heap and
+                                  compares the model, at each of the program's 15 RequestDMAs, with
+                                  the heap the program held then
+
+Prints "CAPTURE HISTORY: PASS ..." (exit 0) or "CAPTURE HISTORY: FAIL <reason>" (exit 1).
+"""
+import importlib.util
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+spec = importlib.util.spec_from_file_location('capture_check', os.path.join(HERE, 'capture-check.py'))
+cc = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(cc)
+
+LINEAR, HEAP_SIZE, COMMANDS = 0x30000000, 0x10000, 15
+
+
+def expected_heaps():
+    """The heap f_fault_history.c holds at its RequestDMAs."""
+    heap = bytearray(HEAP_SIZE)
+    for n in range(16):
+        heap[n * 0x1000] = n + 1
+    out = [bytes(heap)]
+    writes = {10: (0, 5), 11: (0,), 12: (0, 5), 13: (), 14: (8,)}
+    for f in range(1, COMMANDS):
+        for n in writes.get(f, (0,)):
+            heap[n * 0x1000 + 1] = f
+        out.append(bytes(heap))
+    return out
+
+
+def check(directory):
+    frames = cc.parse(directory)
+    want = expected_heaps()
+    model = bytearray(HEAP_SIZE)
+    seen = 0
+    for frame, records in frames:
+        for k, r in enumerate(records):
+            if r[0] == cc.MEMORY and LINEAR <= r[1] < LINEAR + HEAP_SIZE:
+                a = r[1] - LINEAR
+                model[a:a + len(r[2])] = r[2]
+                if frame == 13:
+                    raise cc.Bad('frame 13 record %d: a heap record, though nothing changed' % k)
+            elif r[0] == cc.GX and r[1][0] == 0x01000100:
+                if seen == COMMANDS or bytes(model) != want[seen]:
+                    raise cc.Bad('frame %d record %d: the model heap differs from the guest heap' % (frame, k))
+                seen += 1
+    if seen != COMMANDS:
+        raise cc.Bad('%d RequestDMAs recorded, want %d' % (seen, COMMANDS))
+    return 'CAPTURE HISTORY: PASS the model equals the guest heap at %d commands' % COMMANDS
+
+
+def main(argv):
+    if len(argv) != 2:
+        print('usage: capture-history-check.py DIR', file=sys.stderr)
+        return 2
+    try:
+        print(check(argv[1]))
+    except (cc.Bad, OSError) as e:
+        print('CAPTURE HISTORY: FAIL %s' % e)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv))
