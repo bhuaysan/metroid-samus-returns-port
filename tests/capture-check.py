@@ -102,8 +102,9 @@ def synthetic():
     fb_b = words(*[0xFB100000 | i for i in range(32)])
     dim = 16 << 16 | 64
     # The linear heap (0x2000 bytes) at the first GX command that reads memory: none of it is
-    # recorded yet but the flushed 0x80-0xA0, and byte 0x80 changed after that flush, so every
-    # 32-byte block differs from what the recording holds and the whole heap is one record.
+    # recorded yet (the FlushDataCache of 0x80+0x21 before it records nothing by itself), so
+    # every 32-byte block differs from what the recording holds and the whole heap is one record,
+    # with byte 0x80 as it was changed after that flush.
     heap = bytearray(mem(0, 0x2000))
     heap[0x80] = 0
     heap[0x100:0x110] = list_a
@@ -114,8 +115,7 @@ def synthetic():
     later[0x100:0x104] = words(0xDEAD)
     later[0x400:0x43C] = bytes(0xC0 + i for i in range(0x3C))
     return [
-        (0, [(MEMORY, L + 0x80, mem(0x80, 0xA1)),                       # FlushDataCache
-             (MEMORY, L, bytes(heap)),                                  # changed since recorded
+        (0, [(MEMORY, L, bytes(heap)),                                  # changed since recorded
              (GX, (0x01000100, L, V + 0x100, 0x40, 0, 0, 0, 1)),         # RequestDMA
              (MEMORY, V + 0x100, mem(0, 0x40)),                         #   what landed in VRAM
              (GX, (0x01000105, L + 0x100, 0x10, L + 0x40, 6, 0, 0, 0)),  # FlushCacheRegions

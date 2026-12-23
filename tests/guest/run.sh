@@ -27,6 +27,16 @@ fi
 GUEST_NDK=${ANDROID_NDK:-$HOME/Tools/android-sdk/ndk/27.2.12479018}
 if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
    command -v qemu-arm >/dev/null 2>&1 && unshare -Urpf true 2>/dev/null; then
+  # The capture's NEON compare against its scalar reference; run-guest.sh only runs the program.
+  if "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi34-clang++" \
+       -std=c++20 -O2 -marm -static -fno-exceptions -fno-rtti -Wall -Wextra -Werror \
+       -o "$FIX/capture_blocks" tests/guest/capture_blocks.cpp >"$FIX/capture_blocks.txt" 2>&1 &&
+     sh tools/run-guest.sh none 60 "$FIX/capture_blocks" >"$FIX/capture_blocks.txt" 2>&1 &&
+     [ "$(cat "$FIX/capture_blocks.txt")" = "PASS capture_blocks" ]; then
+    echo "ok:   the capture's NEON page compare finds the blocks the block-by-block compare finds"
+  else
+    echo "FAIL: tests/guest/capture_blocks.cpp:"; cat "$FIX/capture_blocks.txt"; fail=1
+  fi
   if sh tools/build-guest.sh "$FIX/guest" >"$FIX/guest-build.txt" 2>&1 &&
      sh tests/guest/build.sh "$FIX/guest" >>"$FIX/guest-build.txt" 2>&1; then
     echo "ok:   guest loader and its synthetic programs build"
@@ -753,7 +763,7 @@ PY
     python3 tests/capture-check.py "$FIX/cap-a" >"$FIX/capture-check-a.txt" 2>&1
     if [ "$(cat "$FIX/guest-cap-e.code")" -eq 4 ] && [ "$(cat "$FIX/guest-cap-f.code")" -eq 4 ] &&
        cmp -s "$FIX/cap-e/capture.bin" "$FIX/cap-f/capture.bin" && cmp -s "$FIX/cap-e/index.bin" "$FIX/cap-f/index.bin" &&
-       grep -qx 'CAPTURE CHECK: PASS 4 frames, 25 records' "$FIX/capture-check-e.txt"; then
+       grep -qx 'CAPTURE CHECK: PASS 4 frames, 24 records' "$FIX/capture-check-e.txt"; then
       echo "ok:   the capture holds what f_capture sent, field by field, the same in two runs"
     else
       echo "FAIL: the capture of f_capture (exit $(cat "$FIX/guest-cap-e.code")):"; cat "$FIX/capture-check-e.txt"; fail=1
@@ -794,7 +804,7 @@ PY
     sh tools/run-guest.sh "$FIX/guest/f_capture_heap_edge.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 3 --capture "$FIX/cap-he" >"$FIX/guest-cap-he.txt" 2>&1; che=$?
     python3 tests/capture-heap-edge-check.py "$FIX/cap-he" >"$FIX/capture-heap-edge.txt" 2>&1
     rm -rf "$FIX/cap-fl"
-    sh tools/run-guest.sh "$FIX/guest/f_capture_flush.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 2 --capture "$FIX/cap-fl" >"$FIX/guest-cap-fl.txt" 2>&1; cfl=$?
+    sh tools/run-guest.sh "$FIX/guest/f_capture_flush.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 4 --capture "$FIX/cap-fl" >"$FIX/guest-cap-fl.txt" 2>&1; cfl=$?
     python3 tests/capture-flush-check.py "$FIX/cap-fl" >"$FIX/capture-flush.txt" 2>&1
     rm -rf "$FIX/cap-fs"
     sh tools/run-guest.sh "$FIX/guest/f_capture_flush_skip.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 3 --capture "$FIX/cap-fs" --measure 1 >"$FIX/guest-cap-fs.txt" 2>&1; cfs=$?
@@ -810,13 +820,13 @@ PY
     else
       echo "FAIL: the capture of f_capture_heap_edge (exit $che):"; cat "$FIX/capture-heap-edge.txt"; fail=1
     fi
-    if [ "$cfl" -eq 4 ] && grep -qx 'CAPTURE FLUSH: PASS 3 frames, 7 heap records, the model equals the guest heap at 2 commands' "$FIX/capture-flush.txt"; then
-      echo "ok:   a flush outside a GX command records only the changed blocks, cut to its range"
+    if [ "$cfl" -eq 4 ] && grep -qx 'CAPTURE FLUSH: PASS 5 frames, 3 heap records, the model equals the guest heap at 2 commands' "$FIX/capture-flush.txt"; then
+      echo "ok:   a flush outside a GX command records nothing itself: the next command or the frame's end does"
     else
       echo "FAIL: the capture of f_capture_flush (exit $cfl):"; cat "$FIX/capture-flush.txt"; fail=1
     fi
     if [ "$cfs" -eq 4 ] && grep -q '^CAPTURE FLUSH SKIP: PASS ' "$FIX/capture-flush-skip.txt"; then
-      echo "ok:   a flush skips the pages the write tracking holds unchanged, with a full compare's records"
+      echo "ok:   flushes compare no page, and the commands' compares make a full compare's records"
     else
       echo "FAIL: the capture of f_capture_flush_skip (exit $cfs):"; cat "$FIX/capture-flush-skip.txt"; fail=1
     fi

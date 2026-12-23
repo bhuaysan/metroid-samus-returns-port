@@ -486,8 +486,8 @@ bool act(State& s, const uint8_t* r, uint32_t k, uint32_t index, bool* stop) {
   }
   // Every MEMORY record is applied where it stands, in recording order, whatever caused it: the
   // next one the last GX command announced is checked off, any other is memory the GPU sees from
-  // now on (FlushDataCache; bytes written without a flush, recorded before the GX command that
-  // reads them; anything else the recorder may add).
+  // now on (bytes of the linear heap that changed, recorded before the GX command that reads them
+  // or at the end of a frame with a flush; anything else the recorder may add).
   // A LIST must be the one ProcessCommandList announced; only MEMORY records may come before it.
   const bool matches =
       want != nullptr && want->type == type && want->addr == addr && want->size == size;
