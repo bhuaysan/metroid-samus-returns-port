@@ -2922,15 +2922,22 @@ int main(int argc, char** argv) {
     }
     const int64_t P = 16666667;
     const int n = fake::presentation_times(t, 4096);
-    int off = 0, close = 0;
+    int off = 0, close = 0, caught_up = 0;
     for (int i = 0; i < n && i < 4096; ++i) {
       if ((t[i] + P / 2) % P != 0) ++off;
-      // The pictures that pile up while the guest catches up after a resume may be one refresh
-      // apart (picture_refresh: at most one waits); never the same or an earlier refresh.
-      if (i >= 2 && t[i] - t[i - 2] < (again && i >= before && i < before + 20 ? 1 : 2) * P) ++close;
+      if (i < 2 || t[i] - t[i - 2] >= 2 * P) continue;
+      // One refresh apart is right only for pictures that pile up behind a late one
+      // (picture_refresh: at most one waits): after a resume, or when the host held the run up,
+      // which shows as a gap of more than two refreshes among the screen's last few pictures.
+      // Never the same or an earlier refresh.
+      bool late = again && i >= before && i < before + 20;
+      for (int k = i - 2; k >= 2 && k >= i - 8; k -= 2) late |= t[k] - t[k - 2] > 2 * P;
+      if (late && t[i] - t[i - 2] >= P) ++caught_up;
+      else ++close;
     }
     printf("%s: %d presentation times (%d before the resume), %d off the refreshes, %d less than "
-           "2 apart\n", g_case, n, before, off, close);
+           "2 apart, %d one apart behind a late one\n", g_case, n, before, off, close, caught_up);
+    check(again || caught_up <= n / 20, "too many pictures one refresh apart");
     check(n >= 100 && off == 0 && close == 0,
           "not queued on the refreshes, two apart, half a period before");
     if (again) check(before > 0 && n - before >= 50, "not queued again after the resume");
