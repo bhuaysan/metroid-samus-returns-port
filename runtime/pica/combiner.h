@@ -74,9 +74,9 @@ struct Combiner {
   // Lighting on and source 1 or 2 read (lighting_check() passed): source 1 is the fragment
   // primary colour, `lit_primary` (its ambient part, the same for every fragment, R, G, B, A in
   // 0..1) plus the diffuse terms of the lights in `lit_light`, its alpha the Fresnel value where
-  // lit_shape has kLitFresnel; source 2 the secondary colour, the specular terms of the lights
-  // in `lit_light` and `lit_spec` with the D0 table `lit_lut` and, for Fresnel, the FR table
-  // `lit_fr_lut`; what the program computes `lit_shape`; all as lighting_setup() gives them.
+  // lit_shape has kLitFresnel; source 2 the secondary colour, the specular terms of the lights in
+  // `lit_light` and `lit_spec` with the D0 table `lit_lut`, its alpha the Fresnel value where
+  // kLitFrSecondary; for Fresnel the FR table `lit_fr_lut`; what the program computes `lit_shape`; all as lighting_setup() gives them.
   // Uniforms in the GLSL (`uniform vec4 pica_lit`, `pica_light[16]`, `pica_spec[16]`,
   // `pica_lut_d0[64]`, `pica_lut_fr[64]`, and where kLitPoint `pica_atten[16]`, `pica_lut_da[64]`,
   // from `lit_atten` and `lit_da_lut`), inputs of lighting_colours(). Else false and sources 1
@@ -114,8 +114,9 @@ uint32_t combiner_config(const Gpu& gpu, Combiner* c);
 // vec4 pica_lit` and, when combiner_lit_mapped(), the diffuse terms of `uniform vec4
 // pica_light[16]` (lighting.h, kMaxLights) over the interpolated quaternion; source 2 with c.lit
 // the specular terms of the same lights, `uniform vec4 pica_spec[16]` and the D0 table `uniform
-// vec4 pica_lut_d0[64]` (where c.lit_shape uses it); source 1's alpha with kLitFresnel from
-// `uniform vec4 pica_lut_fr[64]`, the FR table, at its input and scale; with kLitPoint each
+// vec4 pica_lut_d0[64]` (where c.lit_shape uses it); source 1's alpha with kLitFresnel and source
+// 2's with kLitFrSecondary from `uniform vec4 pica_lut_fr[64]`, the FR table, at its input and
+// scale; with kLitPoint each
 // positional light's terms scaled by its distance attenuation from `uniform vec4 pica_atten[16]`
 // and the table `uniform vec4 pica_lut_da[64]`; the result to `out vec4
 // pica_colour`. The text depends on `v`, `c` and c.lit_shape but not on the lights' values:
