@@ -28,7 +28,8 @@
 //            2^24 depths on this GPU and log the result (default 0)
 //   profile  1: log the measured frames' time per stage (app/jni/app.cpp), and the
 //            intervals over one refresh by cause and the sound over the window; 2: the same with
-//            glFinish before each read-back and before the swaps (default 0)
+//            glFinish before each read-back and before the swaps; 4: as 1, and each second a
+//            BLOCKED line, what the replay waited for (runtime/shared/blocked.h) (default 0)
 //   audio    1: play the guest's audio through an AAudio stream, which then paces the guest
 //            (app/jni/audio.cpp); 0: no sound, the guest unpaced (default 1)
 //   audiohw  the audio ring's high-water mark in audio frames of 4.9 ms, 1-32 (default 8)

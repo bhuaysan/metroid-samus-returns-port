@@ -7,6 +7,8 @@
 
 #include <chrono>
 
+#include "../../shared/blocked.h"
+
 namespace once {
 namespace {
 
@@ -67,6 +69,7 @@ void Ahead::submit(const uint8_t* frame, uint32_t size, uint32_t k) {
   if (!thread_.joinable() || !feed_.opened()) return;
   follow_nice();
   if (k != next_) return;
+  const blocked::Scope mark(blocked::kPlanGive);
   {
     std::lock_guard<std::mutex> lock(mutex_);
     if (given_n_ - taken_n_ >= kSlots) return;
@@ -91,6 +94,7 @@ void Ahead::take(const uint8_t* frame, uint32_t size, uint32_t k, Made* out) {
   if (!thread_.joinable()) return make(frame, size, out);
   submit(frame, size, k);  // not given ahead: now
   const uint64_t t0 = now_ns();
+  const blocked::Scope mark(blocked::kPlanWait);
   std::unique_lock<std::mutex> lock(mutex_);
   ready_.wait(lock, [this] { return ready_n_ != taken_n_; });
   Made& made = jobs_[taken_n_ % kSlots].made;
