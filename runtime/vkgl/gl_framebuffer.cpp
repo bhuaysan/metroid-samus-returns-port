@@ -2,6 +2,8 @@
 // read-backs.
 #include <string.h>
 
+#include <utility>
+
 #include "state.h"
 #include "trace.h"
 #include "window.h"
@@ -20,7 +22,14 @@ struct Pass {
   VkClearColorValue colour[kColours];
   float depth = 0;
   uint32_t stencil = 0;
-} g_pass;
+} g_pass,
+    // The pass set aside, begun and not ended, while draws go into g_pass's images: the two share
+    // no image, so which draws first does not matter. Draws that move between two pairs of
+    // buffers, two at a time, would else end and begin a pass each time: a load and a store of
+    // both images on the GPU, and on the RG DS a quarter of the render thread's time in the driver
+    // (#308). It is recorded in a command buffer of its own (vk.h, park_buffer), so a GL call
+    // that records anything but a draw or a clear into it ends both first (end_pass()).
+    g_parked;
 
 // The draws recorded before a submission is handed over, at the next change of pass, without being
 // asked: the GPU starts early and the last submission of a picture stays short.
@@ -108,10 +117,41 @@ void begin_rendering() {
   query_pass_begin();
 }
 
+// Whether neither of the two draws into an image of the other. A window's image is left out: it
+// waits for its acquire in a part of the submission of its own.
+bool apart(const Target& a, const Target& b) {
+  if (a.flip || b.flip) return false;
+  const Image* const of_a[3] = {a.colour[0], a.colour[1], a.depth};
+  const Image* const of_b[3] = {b.colour[0], b.colour[1], b.depth};
+  for (const Image* x : of_a)
+    for (const Image* y : of_b)
+      if (x != nullptr && x == y) return false;
+  return true;
+}
+
+// Whether a pass may be set aside: an occlusion query and the timed passes belong to one command
+// buffer.
+bool may_park() {
+  return !dev.timestamps && !trace::on && (t_context == nullptr || t_context->query == 0);
+}
+
 // Makes `t` the pass's images, without beginning it.
 void select(const Target& t) {
   Pass& p = g_pass;
   if (p.current && same_target(p.t, t)) return;
+  if (p.current && p.begun && may_park()) {
+    if (g_parked.current && same_target(g_parked.t, t)) {
+      std::swap(p, g_parked);
+      swap_buffers();
+      return;
+    }
+    if (!g_parked.current && apart(p.t, t)) {
+      g_parked = p;
+      park_buffer();
+      p.begun = false, p.clears = 0, p.t = t;
+      return;
+    }
+  }
   end_pass();
   p.current = true, p.begun = false, p.clears = 0, p.t = t;
 }
@@ -129,10 +169,17 @@ void end_pass() {
     timestamp_end();
   }
   p.current = p.begun = false;
+  if (g_parked.current) {
+    swap_buffers();
+    vk.vkCmdEndRendering(cmd());
+    join_buffers();
+    g_parked.current = g_parked.begun = false;
+  }
 }
 
 void maybe_submit(const Target& t) {
   if (g_pass.current && same_target(g_pass.t, t)) return;
+  if (g_parked.current && same_target(g_parked.t, t)) return;
   // A submission now would wait for the pipelines the draws after may be made beside.
   if (late_pending()) return;
   if (g_stats.draws - g_submitted_draws < kSubmitDraws) return;
@@ -156,9 +203,13 @@ void pass_detach() { g_pass.current = g_pass.begun = false; }
 
 bool pass_running() { return g_pass.current && g_pass.begun; }
 
+bool pass_parked() { return g_parked.current; }
+
 bool pass_uses(const Image* im) {
-  const Pass& p = g_pass;
-  return p.current && (p.t.colour[0] == im || p.t.colour[1] == im || p.t.depth == im);
+  for (const Pass* p : {&g_pass, &g_parked})
+    if (p->current && (p->t.colour[0] == im || p->t.colour[1] == im || p->t.depth == im))
+      return true;
+  return false;
 }
 
 void flush_image(const Image* im) {

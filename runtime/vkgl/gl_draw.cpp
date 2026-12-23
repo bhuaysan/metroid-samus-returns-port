@@ -512,7 +512,7 @@ void draw(const Draw& d, const char* call) {
     flush_image(im);
     if (im->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL ||
         !(im->read_stages & VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT)) {
-      if (pass_running()) end_pass();
+      if (pass_running() || pass_parked()) end_pass();
       transition(cmd(), im, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                  VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
                  false);
