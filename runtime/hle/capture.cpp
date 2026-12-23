@@ -2,7 +2,8 @@
 // capture.bin ("PICACAP", version 1) holds frame records ("FRAM"); index.bin ("PICAIDX",
 // version 1) holds one entry per frame. --boundary PATH publishes each finished frame record
 // into the frame queue of the boundary file the app created (runtime/shared/boundary.h); the
-// record is built by the same code whether it goes to capture.bin, to a slot, or to both.
+// record is built by the same code whether it goes to capture.bin, to a slot, or to both, and
+// where it can, straight in its slot (boundary.h, "a record built in its slot").
 // While the ring is full the guest waits for the app (back-pressure). The app asking to stop
 // ends the run with "guest: END the app asked to stop after <n> frames" (exit 5); the app found
 // gone at a wait's timeout (its lock released) ends it with "guest: END the app is gone after
@@ -58,20 +59,23 @@ bool g_frame_ended = false;  // the boundary ended the run after the last frame 
 int g_exit_code = -1;      // the code the process exits with, once capture_exit_code() named it
 uint64_t g_offset = 0;       // where the next frame record starts in capture.bin
 uint32_t g_frame = 0;        // the frame being recorded: VBlank pairs raised before it
-uint8_t* g_buf = nullptr;    // the frame record being built: header, then its records
-uint32_t g_used = 0, g_size = 0, g_records = 0;
+// The frame record being built, header then its records: with --boundary in the ring's next slot
+// when that is free, else in a buffer (boundary.h, Record). --capture writes it from there.
+boundary::Record g_record;
+uint32_t g_records = 0;
 
 // --measure N: the guest's own frame time split into stages, as a mean per frame over each N
 // frames, on one line "guest: MEASURE ..." (stderr). Off (0) by default: the times differ run to
 // run and every other line of the log must not. The stages (ns, summed over the window): the
 // compare of the linear heap with what the recording holds (record_changes without the copies it
 // makes), the copies into the frame record (lists, memory ranges, framebuffer info), the writes
-// of capture.bin, the wait for a free frame slot of the ring and the copy into it (the boundary
-// stages, zero without --boundary). The rest of the frame's
-// wall time is the game's code and every other service call. Two parts of that rest are named on
-// the line's end, "in the game": the DSP's audio frames, as ms per frame, and the write
-// tracking's fault handler (on_sigsegv), as the faults it let through and their time in us, both
-// summed over the block ("over the block": the per-frame "write faults" before is their mean).
+// of capture.bin, the wait for a free frame slot of the ring and the publish into it (the boundary
+// stages, zero without --boundary; the publish copies nothing when the record was built in the
+// slot, whose writes are then the copies'). The rest of the frame's wall time is the game's code
+// and every other service call. Two parts of that rest are named on the line's end, "in the
+// game": the DSP's audio frames, as ms per frame, and the write tracking's fault handler
+// (on_sigsegv), as the faults it let through and their time in us, both summed over the block
+// ("over the block": the per-frame "write faults" before is their mean).
 uint32_t g_measure = 0;       // N, 0 while off
 uint64_t g_measure_at = 0;    // when the window began (0: at the next frame boundary)
 uint32_t g_measure_from = 0;  // its first frame
@@ -274,19 +278,8 @@ void tracking_start() {
 
 void put(const void* bytes, uint32_t size) {
   const uint64_t t0 = stage_start();
-  if (size > g_size - g_used) {
-    uint32_t want = g_size == 0 ? 0x10000 : g_size;
-    while (want - g_used < size) {
-      if (want > 0x80000000u) fail("a frame record is larger than 2 GiB");
-      want *= 2;
-    }
-    uint8_t* grown = static_cast<uint8_t*>(realloc(g_buf, want));
-    if (grown == nullptr) fail("out of memory");
-    g_buf = grown;
-    g_size = want;
-  }
-  memcpy(g_buf + g_used, bytes, size);
-  g_used += size;
+  const char* why = boundary::record_put(g_record, bytes, size);
+  if (why != nullptr) fail(why);
   stage_add(kCopy, t0);
 }
 
@@ -300,7 +293,7 @@ void record(uint32_t type, uint32_t payload) {
 }
 
 void frame_begin() {
-  g_used = 0;
+  boundary::record_begin(g_boundary, g_record);
   g_records = 0;
   put_u32(kFrameMagic);
   put_u32(g_frame);
@@ -329,7 +322,8 @@ void boundary_end(int code, const char* line, bool ended = true) {
   if (!g_exiting) exit(code);
 }
 
-// --boundary: the finished frame record into the next slot (boundary.h, publish()).
+// --boundary: the finished frame record published (boundary.h, record_publish()): in place when it
+// was built in its slot, else copied into the next one.
 void publish() {
   if (g_boundary.control == nullptr) return;
   char line[160];
@@ -348,7 +342,7 @@ void publish() {
     }
     t0 = stage_add(kWait, t0);
   }
-  const boundary::Publish published = boundary::publish(g_boundary, g_frame, g_buf, g_used);
+  const boundary::Publish published = boundary::record_publish(g_boundary, g_frame, g_record);
   stage_add(kSlot, t0);
   switch (published) {
     case boundary::Publish::kOk:
@@ -371,16 +365,17 @@ void record_changes();
 void frame_end() {
   if (g_flushed) record_changes();
   fbinfo();
-  memcpy(g_buf + 8, &g_used, 4);
-  memcpy(g_buf + 12, &g_records, 4);
-  g_bytes += g_used;
+  const uint32_t used = g_record.used;
+  memcpy(g_record.data + 8, &used, 4);
+  memcpy(g_record.data + 12, &g_records, 4);
+  g_bytes += used;
   if (g_data != nullptr) {
     const uint64_t t0 = stage_start();
-    const uint32_t entry[4] = {g_frame, g_used, uint32_t(g_offset), uint32_t(g_offset >> 32)};
-    if (fwrite(g_buf, 1, g_used, g_data) != g_used || fwrite(entry, 4, 4, g_index) != 4 ||
+    const uint32_t entry[4] = {g_frame, used, uint32_t(g_offset), uint32_t(g_offset >> 32)};
+    if (fwrite(g_record.data, 1, used, g_data) != used || fwrite(entry, 4, 4, g_index) != 4 ||
         fflush(g_data) != 0 || fflush(g_index) != 0)
       fail("cannot write the recording");
-    g_offset += g_used;
+    g_offset += used;
     stage_add(kFile, t0);
   }
   publish();
