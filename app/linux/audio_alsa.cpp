@@ -366,6 +366,9 @@ Counts counts() {
   return c;
 }
 
+// msr-linux's sink has no time stretcher (audio.cpp's, stretch.h): a slow guest's sound has gaps.
+void set_stretch(bool) {}
+
 void callback_times(uint32_t* out) { g_times.copy(out); }
 uint32_t callback_max_take() { return g_times.take_max(); }
 

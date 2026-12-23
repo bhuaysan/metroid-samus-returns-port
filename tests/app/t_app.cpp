@@ -55,7 +55,8 @@
 extern "C" jlong Java_dev_msr_app_Main_start(
     JNIEnv* env, jclass, jobject top, jobject bottom, jint top_display, jint bottom_display,
     jstring files, jstring libs, jint frames, jint interval, jint warmup_s, jint measure_s,
-    jint wait_ms, jint depthcheck, jint profile, jint audio, jint audio_hw, jstring image,
+    jint wait_ms, jint depthcheck, jint profile, jint audio, jint audio_hw, jint stretch,
+    jstring image,
     jstring romfs, jstring save, jstring input, jstring fault, jint quiet_ms, jint skip,
     jint counter, jint place, jint lever, jint native_res, jstring state, jint gyro,
     jint gyro_sens, jint gyro_invert, jstring apk_romfs, jstring source_dir, jstring shared_save,
@@ -129,6 +130,7 @@ struct Args {
   int place = 0;
   int lever = 0;
   int native = 0;
+  int stretch = 1;
   const char* state = "";
   int gyro = 1, gyrosens = 100, gyroinvert = 0;
   const char* romfs = "";
@@ -150,7 +152,7 @@ jlong start(const Args& a) {
   g_run = Java_dev_msr_app_Main_start(
       &g_env, nullptr, reinterpret_cast<jobject>(&g_surface[0]),
       reinterpret_cast<jobject>(&g_surface[1]), 2, 0, js(g_files), js(g_libs), a.frames,
-      a.interval, a.warmup, a.measure, 100, a.depthcheck, a.profile, a.audio, 8, js(a.image),
+      a.interval, a.warmup, a.measure, 100, a.depthcheck, a.profile, a.audio, 8, a.stretch, js(a.image),
       js(a.romfs), js("save"), js(a.input), js(a.fault), a.quiet, a.skip, a.counter, a.place,
       a.lever, a.native, js(a.state), a.gyro, a.gyrosens, a.gyroinvert, js(a.apk_romfs),
       js(a.source_dir), js(a.shared_save), js(a.game_romfs), js(a.language), a.stop_frame,

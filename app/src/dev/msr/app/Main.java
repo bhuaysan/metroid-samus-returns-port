@@ -33,6 +33,8 @@
 //   audio    1: play the guest's audio through an AAudio stream, which then paces the guest
 //            (app/jni/audio.cpp); 0: no sound, the guest unpaced (default 1)
 //   audiohw  the audio ring's high-water mark in audio frames of 4.9 ms, 1-32 (default 8)
+//   stretch  1: a guest below full speed is played slower at the same pitch, without gaps
+//            (app/jni/stretch.h); 0: gaps, for comparison (default 1)
 //   quiet    ms the app waits for the guest's next frame before it ends the run and the guest
 //            (0 never; default 5000)
 //   counter  1: R3's counter of new pictures a second (app/jni/counter.h) is shown from the start,
@@ -182,6 +184,7 @@ public final class Main extends Activity {
                                      int bottomDisplay, String files, String libs,
                                      int frames, int interval, int warmup, int measure, int wait,
                                      int depthcheck, int profile, int audio, int audioHw,
+                                     int stretch,
                                      String image, String romfs, String save, String input,
                                      String fault, int quiet, int skip, int counter,
                                      int place, int lever, int nativeRes, String state,
@@ -1084,7 +1087,7 @@ public final class Main extends Activity {
               i.getIntExtra("interval", 1), i.getIntExtra("warmup", 0),
               i.getIntExtra("measure", 0), i.getIntExtra("wait", WAIT_MS),
               i.getIntExtra("depthcheck", 0), i.getIntExtra("profile", 0),
-              cfg.get("audio"), i.getIntExtra("audiohw", 8),
+              cfg.get("audio"), i.getIntExtra("audiohw", 8), i.getIntExtra("stretch", 1),
               image, romfs, text(i, "save", "save"), text(i, "input", ""),
               text(i, "fault", ""), i.getIntExtra("quiet", 5000), i.getIntExtra("skip", SKIP),
               cfg.get("counter"), i.getIntExtra("place", PLACE),

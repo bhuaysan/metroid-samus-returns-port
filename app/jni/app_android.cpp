@@ -184,7 +184,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_msr_app_Main_start(
     JNIEnv* env, jclass, jobject top, jobject bottom, jint top_display, jint bottom_display,
     jstring files, jstring libs, jint frames,
     jint interval, jint warmup_s, jint measure_s, jint wait_ms, jint depthcheck, jint profile,
-    jint audio, jint audio_hw,
+    jint audio, jint audio_hw, jint stretch,
     jstring image,
     jstring romfs,
     jstring save,
@@ -207,7 +207,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_msr_app_Main_start(
   a.files = text[0], a.libs = text[1];
   a.frames = frames, a.interval = interval, a.warmup_s = warmup_s, a.measure_s = measure_s;
   a.wait_ms = wait_ms, a.depthcheck = depthcheck, a.profile = profile;
-  a.audio = audio, a.audio_hw = audio_hw;
+  a.audio = audio, a.audio_hw = audio_hw, a.stretch = stretch;
   a.image = text[2], a.romfs = text[3], a.save = text[4], a.input = text[5], a.fault = text[6];
   a.quiet_ms = quiet_ms, a.skip = skip, a.counter_on = counter_on, a.place = place;
   a.lever = lever, a.native_res = native_res;
