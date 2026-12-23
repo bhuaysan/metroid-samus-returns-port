@@ -28,8 +28,10 @@ struct Pass {
     // buffers, two at a time, would else end and begin a pass each time: a load and a store of
     // both images on the GPU, and on the RG DS a quarter of the render thread's time in the driver
     // (#308). It is recorded in a command buffer of its own (vk.h, park_buffer), so a GL call
-    // that records anything but a draw or a clear into it ends both first (end_pass()); one that only
-    // reads an image of the waiting one ends that one alone (flush_image()).
+    // that records anything but a draw or a clear into it ends both first (end_pass()). With the
+    // current pass not yet begun, ending the one set aside is enough (leave_passes(),
+    // flush_image()): nothing may be recorded into cmd() while a pass waits, for its later draws
+    // run before it.
     g_parked;
 
 // The draws recorded before a submission is handed over, at the next change of pass, without being
@@ -184,6 +186,13 @@ void end_pass() {
   }
   p.current = p.begun = false;
   if (g_parked.current) end_parked();
+}
+
+void leave_passes() {
+  if (pass_running())
+    end_pass();
+  else if (g_parked.current)
+    end_parked();
 }
 
 void maybe_submit(const Target& t) {

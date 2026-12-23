@@ -163,6 +163,19 @@ int main() {
     EXPECT(a, 3);
   }
 
+  // As round 0, and then the waiting pass samples that image too: it was moved to be sampled after
+  // the waiting pass, which must not run on before that.
+  clear(c, 9), draw(c, 1);
+  clear(a, 0), clear(b, 0);
+  draw(a, 3);
+  const uint64_t passes_then = vkgl::stats().passes;
+  clear(b, 0);
+  draw(b, 0, c.colour);
+  draw(a, 0, c.colour);
+  CHECK(vkgl::stats().passes == passes_then + 2);  // b's, and a's once more
+  EXPECT(a, 13);
+  EXPECT(b, 10);
+
   // A clear of one while the other waits, before and after its pass began.
   clear(a, 0), clear(b, 0);
   draw(a, 1), draw(b, 1), draw(a, 1);
