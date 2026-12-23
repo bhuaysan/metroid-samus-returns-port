@@ -364,6 +364,7 @@ uint8_t* Pipeline::stream(int w, uint32_t target, uint32_t bytes, uint32_t* at) 
 }
 
 bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
+  if (poll_ != nullptr) poll_(poll_ctx_);
   profile::Scope scope(profile::kDraw);
   stop_case_ = nullptr;
   // kLeverDirect (pipeline.h): this draw's GL calls listed, made at the next flush point.

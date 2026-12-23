@@ -111,6 +111,8 @@ class Pipeline final : public pica::Renderer {
   // next draw starts from what GL holds.
   using LeftOut = bool (*)(void* ctx, const pica::Gpu& gpu, uint32_t stop);
   void leave_out(LeftOut fn, void* ctx) { left_out_ = fn, left_out_ctx_ = ctx; }
+  // fn(ctx) before each draw (replay.h, session_poll).
+  void poll(void (*fn)(void*), void* ctx) { poll_ = fn, poll_ctx_ = ctx; }
   bool left_out(const pica::Gpu& gpu, uint32_t stop) override {
     return left_out_ != nullptr && left_out_(left_out_ctx_, gpu, stop);
   }
@@ -405,6 +407,8 @@ class Pipeline final : public pica::Renderer {
   char stop_line_[192] = {};
   const char* stop_case_ = nullptr;
   LeftOut left_out_ = nullptr;
+  void (*poll_)(void*) = nullptr;
+  void* poll_ctx_ = nullptr;
   void* left_out_ctx_ = nullptr;
   targets::Targets& targets_;
   const uint8_t* vram_;

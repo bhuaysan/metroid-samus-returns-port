@@ -2758,6 +2758,25 @@ void plan_ahead(Session* session, const boundary::Map& m, uint32_t k, const uint
   }
 }
 
+// The same for the frames published while frame `k` is replayed (replay.h, session_poll): a
+// record is given as soon as the guest has published it, not only between frames, so that its
+// plan is made while the frame before is drawn (#302). Unchanged part_seq: one load.
+struct PlanPoll {
+  Session* session;
+  const boundary::Map* m;
+  uint32_t k;
+  const uint8_t* record;
+  uint32_t size;
+  uint32_t seen;  // part_seq at the last look
+  static void call(void* ctx) {
+    PlanPoll& p = *static_cast<PlanPoll*>(ctx);
+    const uint32_t seq = boundary::load(p.m->control->part_seq);
+    if (seq == p.seen) return;
+    p.seen = seq;
+    plan_ahead(p.session, *p.m, p.k, p.record, p.size);
+  }
+};
+
 void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint program,
           GLuint vao, GpuTimer& gpu_timer, DisplayClock& clock) {
   char path[1200], guest[1200], image[1300], frames[32], save[1300], log[1200], romfs[1300];
@@ -3399,9 +3418,13 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     int rc;
     {
       const blocked::Section section;  // --ei profile 4: what the replay waits for (#302)
+      // What is published after this load is given by the poll or below.
+      PlanPoll poll = {session, &m, k, record, size, boundary::load(c.part_seq)};
       plan_ahead(session, m, k, record, size);
+      session_poll(session, &PlanPoll::call, &poll);
       rc = session_frame(session, record, size, k, nullptr);
-      // Frames published while this one was replayed: planned while it is presented. The frame
+      session_poll(session, nullptr, nullptr);
+      // Frames published after the last look: planned while this one is presented. The frame
       // itself is taken already, so only those after it are given.
       if (rc == 0) plan_ahead(session, m, k, record, size);
     }

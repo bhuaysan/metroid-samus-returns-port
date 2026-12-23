@@ -855,6 +855,7 @@ int session_frame(Session* s, const uint8_t*, uint32_t, uint32_t, const Shot*) {
 const char* session_line(const Session*) { return g_session_why; }
 void session_plan_thread(Session*) {}
 void session_plan_ahead(Session*, const uint8_t*, uint32_t, uint32_t) {}
+void session_poll(Session*, void (*)(void*), void*) {}
 void session_leave_out_draws(Session* s) { s->leave = true; }
 uint32_t session_left_out_kinds(const Session* s) { return s->kinds; }
 const char* session_left_out_line(const Session* s, uint32_t i) {
