@@ -171,7 +171,15 @@ keep() { (cd "$O" && find 0123abcd mesa-cache app-shader-cache logs/msr-1.log -t
 keep >"$T/keep0"
 printf '#!/bin/sh\necho "restart $*" >>"%s/restart"\n' "$W" >"$W/bin/setsid"; chmod +x "$W/bin/setsid"
 printf '#!/bin/sh\nprintf "%%s\\n---\\n" "$2" >>"%s/said"\necho "key=${STUB_KEY:-a}"\n' "$W" >"$W/say"; chmod +x "$W/say"
-start() { rm -f "$W/said" "$W/restart"; (cd / && MSR_DIR="$O" MSR_CONF="$WC" MSR_SAY="$W/say" PATH="$W/bin:$PATH" bash "$1" >"$W/out" 2>&1); }
+# MSR.sh starts setsid in the background, so the stand-in can still run after MSR.sh has returned.
+# Whatever MSR.sh starts inherits fd 9 and so holds its lock: card waits for the last one (2 s),
+# so that a restart is counted and "no restart" means that none is still coming.
+card() {  # card SAY PATH-PREFIX SCRIPT: one start of SCRIPT, its output in $W/out; SCRIPT's exit
+  (flock -s 9 && cd / && MSR_DIR="$O" MSR_CONF="$WC" MSR_SAY="$1" PATH="$2:$PATH" bash "$3" >"$W/out" 2>&1) 9>"$W/busy"; st=$?
+  flock -w 2 "$W/busy" true || no "no menu restart to count: what MSR.sh left in the background still runs after 2 s"
+  return $st
+}
+start() { rm -f "$W/said" "$W/restart"; card "$W/say" "$W/bin" "$1"; }
 is() {  # is REL VERSION: the card's programs are release REL's
   for f in msr-linux msr-import libguest.so; do cmp -s "$T/$1/$f" "$O/$f" || return 1; done
   for f in run.sh pick.sh install.sh README.txt; do cmp -s "tools/linux/banana/$f" "$O/$f" || return 1; done
@@ -187,10 +195,10 @@ cp "$WC" "$T/conf1"; cp "$WC.msr-state" "$T/state1"; touch -d '2001-02-03 04:05:
 STUB_KEY=a start "$T/A.sh"; rc=$?
 [ "$rc" = 0 ] && cmp -s "$WC" "$T/conf1" && cmp -s "$WC.msr-state" "$T/state1" && [ "$(nres)" = 0 ] && grep -q "^A: back to the menu" "$W/said" &&
   [ -z "$(find "$O/msr-linux" "$O/VERSION" "$O/pick.sh" -newer "$T/conf0")" ] && is relA "$VA" \
-  && ok "a second start of the same version unpacks nothing, changes nothing in systems.conf, asks A or Y and, on A, restarts nothing" || no "second start: rc $rc $(cat "$W/out")"
+  && ok "a second start of the same version unpacks nothing, changes nothing in systems.conf, asks A or Y and, on A, restarts nothing" || no "second start: rc $rc $(cat "$W/out") restart $(nres)"
 start "$T/B.sh"; rc=$?
 [ "$rc" = 0 ] && is relB "$VB" && cmp -s "$WC" "$T/conf1" && [ "$(nres)" = 0 ] && grep -q "is installed" "$W/said" && keep | cmp -s - "$T/keep0" \
-  && ok "a newer MSR.sh replaces the programs, keeps saves and caches, and leaves systems.conf (no menu restart)" || no "update: rc $rc $(cat "$W/out")"
+  && ok "a newer MSR.sh replaces the programs, keeps saves and caches, and leaves systems.conf (no menu restart)" || no "update: rc $rc $(cat "$W/out") restart $(nres)"
 start "$T/A.sh"; rc=$?
 [ "$rc" = 0 ] && is relA "$VA" && keep | cmp -s - "$T/keep0" && ok "an older MSR.sh after a newer one installs its own programs; saves and caches stay" || no "older after newer: rc $rc"
 rm -f "$O/VERSION" "$O/pick.sh"; mkdir -p "$O/.msr-part"
@@ -201,7 +209,7 @@ start "$T/A.sh"; rc=$?
 # unplugged card or a full one would) leaves no VERSION and no pick.sh: the shelf starts nothing of
 # the half-new set, and the next start unpacks it whole.
 mkdir -p "$W/mvbin"; printf '#!/bin/sh\ncase "$*" in *libguest.so*) exit 1 ;; esac\nexec %s "$@"\n' "$(command -v mv)" >"$W/mvbin/mv"; chmod +x "$W/mvbin/mv"
-(cd / && MSR_DIR="$O" MSR_CONF="$WC" MSR_SAY="$W/say" PATH="$W/mvbin:$W/bin:$PATH" bash "$T/B.sh" >"$W/out" 2>&1); rc=$?
+card "$W/say" "$W/mvbin:$W/bin" "$T/B.sh"; rc=$?
 st1=$(ls "$O/VERSION" "$O/pick.sh" 2>/dev/null | wc -l); cmp -s "$T/relB/msr-linux" "$O/msr-linux"; half=$?
 start "$T/A.sh"; rc2=$?
 [ "$rc" = 1 ] && [ "$st1" = 0 ] && [ "$half" = 0 ] && [ "$rc2" = 0 ] && is relA "$VA" && keep | cmp -s - "$T/keep0" \
@@ -215,21 +223,21 @@ printf '[gba]\nperf = balanced\n\n[3ds]\n' >"$T/conf2"
 gone=1; for f in msr-linux msr-import libguest.so run.sh pick.sh install.sh README.txt VERSION; do [ -e "$O/$f" ] && gone=0; done
 [ "$rc" = 0 ] && [ "$gone" = 1 ] && cmp -s "$WC" "$T/conf2" && [ ! -e "$WC.msr-state" ] && [ "$(nres)" = 1 ] && grep -q "^MSR is uninstalled" "$W/said" &&
   keep | cmp -s - "$T/keep0" && tail -n 1 "$O/logs/install.log" | grep -q "uninstalled: install: MSR's lines taken out" \
-  && ok "Y uninstalls: MSR's lines out of systems.conf, its programs gone, saves, caches and logs kept, the menu restarted" || no "uninstall: rc $rc $(cat "$W/out") $(tr '\n' '|' <"$WC")"
+  && ok "Y uninstalls: MSR's lines out of systems.conf, its programs gone, saves, caches and logs kept, the menu restarted" || no "uninstall: rc $rc $(cat "$W/out") $(tr '\n' '|' <"$WC") restart $(nres)"
 start "$T/A.sh"; rc=$?
-[ "$rc" = 0 ] && is relA "$VA" && grep -q "^pick = $O/pick.sh %ROM%" "$WC" && [ "$(nres)" = 1 ] && ok "a start after the uninstall installs again" || no "reinstall: rc $rc"
+[ "$rc" = 0 ] && is relA "$VA" && grep -q "^pick = $O/pick.sh %ROM%" "$WC" && [ "$(nres)" = 1 ] && ok "a start after the uninstall installs again" || no "reinstall: rc $rc restart $(nres)"
 # The uninstall question answered by no key, the home key or a failing
 # uninstall; a program missing beside a right VERSION; a head whose VERSION is not its payload's.
 cp "$WC" "$T/conf3"
 for k in none home; do
   STUB_KEY=$k start "$T/A.sh"; rc=$?
-  [ "$rc" = 0 ] && is relA "$VA" && cmp -s "$WC" "$T/conf3" && [ "$(nres)" = 0 ] || { no "the A/Y question answered '$k' uninstalled or changed something: rc $rc $(cat "$W/out")"; nk=1; }
+  [ "$rc" = 0 ] && is relA "$VA" && cmp -s "$WC" "$T/conf3" && [ "$(nres)" = 0 ] || { no "the A/Y question answered '$k' uninstalled or changed something: rc $rc $(cat "$W/out") restart $(nres)"; nk=1; }
 done
 [ -z "${nk:-}" ] && ok "the A/Y question timed out (none) or left by the home key uninstalls nothing"
 # (A read-only banana/ stands for a card that refuses the write; root writes anyway, so not as root.)
 if [ "$(id -u)" = 0 ]; then ok "a failing uninstall keeps the programs (not checked as root)"; else
 printf '#!/bin/sh\ncase "$2" in *"Y: uninstall"*) chmod 555 "%s/banana"; echo key=y ;; *) echo key=a ;; esac\n' "$W" >"$W/sayro"; chmod +x "$W/sayro"
-(cd / && MSR_DIR="$O" MSR_CONF="$WC" MSR_SAY="$W/sayro" PATH="$W/bin:$PATH" bash "$T/A.sh" >"$W/out" 2>&1); rc=$?
+card "$W/sayro" "$W/bin" "$T/A.sh"; rc=$?
 chmod 755 "$W/banana"
 [ "$rc" = 1 ] && is relA "$VA" && [ -f "$O/pick.sh" ] && cmp -s "$WC" "$T/conf3" && tail -n 1 "$O/logs/install.log" | grep -q "not uninstalled" && keep | cmp -s - "$T/keep0" \
   && ok "an uninstall that cannot take MSR's lines out of systems.conf keeps the programs the shelf line still points at" || no "failing uninstall: rc $rc $(cat "$W/out")"
