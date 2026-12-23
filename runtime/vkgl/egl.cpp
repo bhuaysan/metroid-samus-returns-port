@@ -107,7 +107,9 @@ const char* eglQueryString(EGLDisplay display, EGLint name) {
   if (name == EGL_EXTENSIONS)
     return dev.display_timing
                ? "EGL_KHR_create_context EGL_KHR_surfaceless_context "
-                 "EGL_ANDROID_presentation_time EGL_ANDROID_get_frame_timestamps"
+                 "EGL_ANDROID_presentation_time EGL_ANDROID_get_frame_timestamps "
+                 // The driver tells a picture's time only after later presents (window.h).
+                 "EGL_VKGL_late_present_times"
                : "EGL_KHR_create_context EGL_KHR_surfaceless_context";
   if (name == EGL_VERSION) return "1.5 vkgl";
   return "vkgl";

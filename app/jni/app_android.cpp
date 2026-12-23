@@ -103,7 +103,9 @@ DisplayTimes display_times(const char* egl_ext) {
   if (pt)
     g_presentation_time =
         reinterpret_cast<PresentationTime>(eglGetProcAddress("eglPresentationTimeANDROID"));
-  return DisplayTimes{usable, g_compositor != nullptr, g_presentation_time != nullptr};
+  // vkgl (VK_GOOGLE_display_timing) tells the times only after later presents.
+  const bool late = egl_ext != nullptr && strstr(egl_ext, "EGL_VKGL_late_present_times") != nullptr;
+  return DisplayTimes{usable, g_compositor != nullptr, g_presentation_time != nullptr, late};
 }
 bool frame_times_on(EGLDisplay display, EGLSurface s) {
   return eglSurfaceAttrib(display, s, kTimestamps, EGL_TRUE) == EGL_TRUE;

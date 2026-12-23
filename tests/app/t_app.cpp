@@ -920,6 +920,46 @@ int main(int argc, char** argv) {
     const char* end = fake::log_wait("END ", 5000);
     check(end != nullptr && strncmp(end, "END ok: frames read ", 20) == 0, "the run did not end ok");
     check(reaped(guest_pid(0)), "the guest was not reaped");
+  } else if (strcmp(g_case, "wake-held-lazy") == 0) {
+// A display whose present times are told only after four later presents (fake::late_times, as the
+// RG DS with Vulkan): after a resume the last two pictures are always pending, which is not a
+// display that holds them - the presents go on, or their times would never come.
+    fake::frame_timestamps(1);
+    fake::late_times(4);
+    Args a;
+    a.image = "sound";
+    a.frames = 1000;
+    a.quiet = 3000;
+    g_playing = true;
+    pthread_t t;
+    pthread_create(&t, nullptr, player, nullptr);
+    start(a);
+    check(fake::log_wait("first frame shown", 5000) != nullptr, "no first frame");
+    check(fake::log_lines("display clock: present times come only after later presents") == 1,
+          "the run does not say its present times come late");
+    usleep(300000);
+    int at = 0;
+    pause_run();
+    check(fake::log_wait("PAUSE after frame ", 1000, at, &at) != nullptr, "the run did not pause");
+    usleep(200000);
+    resume();
+    check(fake::log_wait("RESUME after ", 1000, at, &at) != nullptr, "the run did not resume");
+    usleep(150000);
+    const int h0 = fake::swaps();
+    usleep(500000);
+    char what[200];
+    snprintf(what, sizeof what, "only %d swaps in the half second after the resume",
+             fake::swaps() - h0);
+    check(fake::swaps() - h0 >= 16, what);
+    const char* n = fake::log_wait("AUDIO after the pause: in the 3 s after the resume", 4000, at);
+    check(n != nullptr && strstr(n, " 0 while a display held its pictures") != nullptr,
+          "presents were held back for times not told yet");
+    g_playing = false;
+    pthread_join(t, nullptr);
+    stop();
+    const char* end = fake::log_wait("END ", 5000);
+    check(end != nullptr && strncmp(end, "END ok: frames read ", 20) == 0, "the run did not end ok");
+    check(reaped(guest_pid(0)), "the guest was not reaped");
   } else if (strcmp(g_case, "wake-nice") == 0) {
     Args a;
     a.image = "sound";

@@ -27,7 +27,10 @@ void window_interval(Window* w, int interval);
 void window_leave(Window* w);
 
 // VK_GOOGLE_display_timing: the id the next swap's picture gets, the time it is asked for, and
-// the time a swapped one was shown (CLOCK_MONOTONIC ns).
+// the time a swapped one was shown (CLOCK_MONOTONIC ns). The driver tells that time late: on the
+// RG DS only once four later pictures were presented (900 of 906 pictures; 5 to 7 for the others),
+// 120 to 230 ms after the swap. So a time pending says nothing about the display, and with no
+// further present it may stay pending.
 uint64_t window_next_frame(const Window* w);
 void window_present_at(Window* w, int64_t time);
 enum class Shown { kKnown, kPending, kGone };

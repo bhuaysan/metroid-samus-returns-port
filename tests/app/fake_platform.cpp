@@ -119,6 +119,7 @@ struct FakeTimes {
 // Every presentation time given, in order (g_requested, under g_egl_mu).
 constexpr int64_t kLatency = 8000000;
 std::atomic<int> g_present_queue{0};
+std::atomic<int> g_late_times{0}; // fake::late_times
 std::atomic<int> g_names_asked{0}; // fake::timestamp_names_asked
 std::vector<int64_t> g_requested;
 std::vector<int64_t> g_leads; // each swap's presentation time less the swap's time (under g_egl_mu)
@@ -245,6 +246,7 @@ void display_hold_screen(const void* surface, int ms) {
 }
 void nice_default(int value) { g_nice_default.store(value); }
 void present_queue(int mode) { g_present_queue.store(mode); }
+void late_times(int presents) { g_late_times.store(presents); }
 int timestamp_names_asked() { return g_names_asked.load(); }
 int egl_ext_calls() {
   std::lock_guard<std::mutex> l(g_egl_mu);
@@ -457,6 +459,12 @@ EGLBoolean eglMakeCurrent(EGLDisplay, EGLSurface draw, EGLSurface, EGLContext ct
 }
 const char* eglQueryString(EGLDisplay, EGLint name) {
   if (name != EGL_EXTENSIONS) return nullptr;
+  if (g_late_times.load() != 0)
+    return g_present_queue.load() != 0
+               ? "EGL_KHR_surfaceless_context EGL_ANDROID_get_frame_timestamps "
+                 "EGL_ANDROID_presentation_time EGL_VKGL_late_present_times"
+               : "EGL_KHR_surfaceless_context EGL_ANDROID_get_frame_timestamps "
+                 "EGL_VKGL_late_present_times";
   if (g_frame_timestamps.load() != 0 && g_present_queue.load() != 0)
     return "EGL_KHR_fence_sync EGL_KHR_surfaceless_context EGL_ANDROID_get_frame_timestamps "
            "EGL_ANDROID_presentation_time";
@@ -576,7 +584,10 @@ EGLBoolean fake_frame_timestamps(EGLDisplay, EGLSurface s, uint64_t id, EGLint n
       continue;
     }
     if (names[i] != 0x343A) return EGL_FALSE;
-    values[i] = t.shown[id - 1] <= mono_ns() ? t.shown[id - 1] : -2; // PENDING until shown
+    values[i] = t.shown[id - 1] <= mono_ns() &&
+                        t.shown.size() >= id + uint64_t(g_late_times.load())
+                    ? t.shown[id - 1]
+                    : -2; // PENDING until shown, and until told (late_times)
   }
   return EGL_TRUE;
 }

@@ -583,6 +583,7 @@ struct DisplayClock {
   static constexpr int kDoneBins = 1000;
   static constexpr int64_t kDoneBin = 100000;
   bool usable = false; // the platform's per-picture times (platform::display_times)
+  bool late = false; // they are told only after later presents (platform::DisplayTimes::late)
   // New pictures are queued (picture_refresh) when the compositor's timing and the platform's
   // presentation time are there and the swap interval is 1. The time given to the presentation
   // time is half a period before the refresh chosen, so the picture is not shown at the refresh
@@ -691,6 +692,10 @@ struct DisplayClock {
   void open(const char* egl_ext) {
     const platform::DisplayTimes times = platform::display_times(egl_ext);
     usable = times.frames;
+    late = times.late;
+    if (usable && late)
+      LOG("display clock: present times come only after later presents: no picture is held back "
+          "for one that is pending");
     queue = usable && times.compositor && times.presentation && g_opt.interval == 1;
     LOG("present: new pictures %s",
         !queue ? "shown as soon as they are ready (no EGL_ANDROID_presentation_time, compositor "
@@ -813,10 +818,12 @@ struct DisplayClock {
   // ASSUMPTION: a surface whose two last frames both still wait for the display has no free
   // buffer, so a present into it would wait; flips if a window surface has more than three
   // buffers (the rule then leaves out a present that would not have waited). False when the
-  // present times are not collected.
+  // present times are not collected, and when they are told late (`late`): the last two swapped
+  // then have no time however the display does, and holding them back would keep the presents from
+  // coming that bring the times (on the RG DS 2 pictures in the 3 s after a resume).
   bool backed_up(int i, EGLDisplay display, EGLSurface s) {
     const Screen& c = screen[i];
-    if (!c.on || c.recents < 2) return false;
+    if (late || !c.on || c.recents < 2) return false;
     const platform::Stamp name = kDisplayPresentTime;
     int64_t newer = 0, older = 0;
     return platform::frame_times(display, s, c.recent[1], 1, &name, &newer) && newer == kPending &&
@@ -1423,7 +1430,8 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, ui
 // before the first second is complete. A present time comes a few refreshes after its swap:
 // seconds are closed 200 ms behind now, so that a second's last pictures are in it.
   if (index == 0 && g_counter.load(std::memory_order_relaxed)) {
-    clock.rate.advance(int64_t(now_ns()) - 200000000);
+    // Times told late come up to four presents after their swap (DisplayClock::late).
+    clock.rate.advance(int64_t(now_ns()) - (clock.late ? 500000000 : 200000000));
     if (clock.rate.last >= 0) {
       int r[21][4];
       const int n = counter::rects(uint32_t(clock.rate.last), 12, 11, s.height, r);

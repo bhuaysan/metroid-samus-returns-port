@@ -226,6 +226,7 @@ int main() {
   const char* extensions = eglQueryString(display, EGL_EXTENSIONS);
   const bool timing = strstr(extensions, "EGL_ANDROID_get_frame_timestamps") != nullptr;
   CHECK(eglGetProcAddress("eglGetCompositorTimingANDROID") == nullptr);
+  CHECK((strstr(extensions, "EGL_VKGL_late_present_times") != nullptr) == timing);
   CHECK((eglGetProcAddress("eglGetNextFrameIdANDROID") != nullptr) == timing);
   CHECK((eglSurfaceAttrib(display, sa, EGL_TIMESTAMPS_ANDROID, EGL_TRUE) == EGL_TRUE) == timing);
   eglGetError();
