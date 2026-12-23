@@ -138,6 +138,7 @@ bool Targets::mirror(bool depth, uint32_t from, uint32_t to, uint32_t width, uin
     std::swap(s.value, d.value);
     std::swap(s.content, d.content);
     std::swap(s.due, d.due);
+    std::swap(s.stencil, d.stencil);
     // The framebuffer objects attach them again at their next bind.
     for (Set& p : set_)
       if (p.surf[0] == a || p.surf[1] == a || p.surf[0] == b || p.surf[1] == b) {
@@ -148,6 +149,7 @@ bool Targets::mirror(bool depth, uint32_t from, uint32_t to, uint32_t width, uin
   } else {
     d.one_value = s.one_value, d.value = s.value;
     d.content = s.content;
+    d.stencil = s.stencil;
     d.due = s.due;  // a buffer that is due a clear: so is its mirror, and nothing is copied
     if (!s.due) {
       glcompat::copy_image_sub_data(s.texture, GL_TEXTURE_2D, 0, 0, 0, 0, d.texture, GL_TEXTURE_2D,

@@ -86,6 +86,8 @@ constexpr uint32_t kVramPhysical = 0x18000000, kVramBytes = 0x00600000;
 struct Framebuffer {
   uint32_t colour_addr, depth_addr, width, height;
   bool colour_write, depth_write, stencil_write;
+  // STENCIL_TEST (0x105) bit 0: only with it does a draw change stencil values.
+  bool stencil_test;
 };
 // Decodes the registers into `fb`. Returns kNumRegs when they select what runtime/pica
 // implements, else the id of the first register that selects anything else, for its STOP line:

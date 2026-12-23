@@ -434,6 +434,7 @@ uint32_t framebuffer(const Gpu& g, Framebuffer* fb) {
   fb->colour_write = g.reg(0x113) == 0xF;
   fb->depth_write = (g.reg(0x115) & 2) != 0;
   fb->stencil_write = (g.reg(0x115) & 1) != 0;
+  fb->stencil_test = (g.reg(0x105) & 1) != 0;
   const uint64_t bytes = uint64_t(fb->width) * fb->height * 4;
   auto in_vram = [bytes](uint32_t loc) {
     const uint64_t a = uint64_t(loc) << 3;
