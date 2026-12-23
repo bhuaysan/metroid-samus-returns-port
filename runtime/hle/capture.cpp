@@ -39,6 +39,7 @@
 #include "../guest/ranges.h"
 #include "../shared/boundary.h"
 #include "capture_blocks.h"
+#include "capture_predict.h"
 #include "capture_shape.h"
 #include "ipc.h"
 #include "svc_handlers.h"
@@ -193,7 +194,18 @@ void bit_clear(uint32_t* set, uint32_t i) { set[i >> 5] &= ~(1u << (i & 31)); }
 //     (PROT_NONE, svc_memory.cpp) keeps a stale guard bit, hence the writable check: a bridge never
 //     makes a freed or a dirty page read-only. Measured as above: an mprotect to read-only costs
 //     37-45 us a call, and bridging only gaps of up to 8 pages made 43 such calls a guest frame.
-// Both keep the invariant of the write tracking (below): every page below g_seen_end is guarded,
+// (c) and (d), issue #309: a fault that does not happen is worth more than a cheap one. A frame's
+// faults are on pages of 2 frames before, so (a) and (b), which look back 8 compares of a page,
+// cannot foresee the first of a run. On the RG DS in play before this (frames 10001-11600): 82 to
+// 88 faults a frame, about 40 us each in the handler, 65 to 72 distinct pages, 17 re-faults.
+// (c) Predicted pages (capture_predict.h) are opened right after a compare, in one call for
+//     each run of them; a run goes over up to kJoin pages not on the list, since a page opened
+//     and not written costs a compare (5-7 us) and a call of its own about 30 us.
+// (d) A page written at kOften of its last 8 compares is not guarded again: it stays dirty and
+//     is compared at every command. These are the pages that fault again and again in a frame.
+// kJoin, kOften and the predictor's kCredit: chosen by a model of these costs run over traces of
+// a recorded play on the host (issue #309); by the model they save about 3 ms a guest frame.
+// (a) to (d) keep the invariant of the write tracking (below): every page below g_seen_end is guarded,
 // dirty or freed.
 // ASSUMPTION: the game writes the pages it wrote before again, in buffers it fills upwards; flips
 // if the pages compared a frame grow far beyond the pages changed, or the faults rise.
@@ -202,6 +214,11 @@ void bit_clear(uint32_t* set, uint32_t i) { set[i >> 5] &= ~(1u << (i & 31)); }
 // 107 and 185, 16/2 91 and 234, 16/8 80 and 306, 32/8 78 and 322, 32/16 74 and 372, 64/16 72
 // and 394.
 constexpr uint32_t kAhead = 32, kGap = 8;
+constexpr uint32_t kJoin = 4, kOften = 7;
+capture_predict::Predictor g_predict;
+// GUEST_TEST_CAPTURE_PREDICT=off: neither (c) nor (d), for the tests that count the faults and
+// calls of (a) and (b) alone.
+bool g_no_predict = false;
 
 // Pages [i, i + n) (all guarded) become writable and dirty in one call; false if mprotect refused.
 bool unguard_run(uint32_t i, uint32_t n) {
@@ -528,6 +545,10 @@ void start() {
   g_track = (lever_mask() & kLeverTrack) != 0;
   if (g_track) capture_shape::start(kLinear, kPages);
   tracking_start();
+  if (const char* predict = getenv("GUEST_TEST_CAPTURE_PREDICT")) {
+    if (strcmp(predict, "off") != 0) fail("GUEST_TEST_CAPTURE_PREDICT: only off");
+    g_no_predict = true;
+  }
   frame_begin();
   atexit(at_exit);
 }
@@ -615,6 +636,29 @@ bool bridgeable(uint32_t from, uint32_t to, uint32_t at) {
   return writable_pages(to, at);
 }
 
+// (c): opens the listed pages that are guarded and writable guest memory (a freed page's guard
+// bit may be stale), runs of them in one call each.
+void open_predicted(const capture_predict::List& list) {
+  const auto closed = [](uint32_t i) {
+    return bit(g_guarded, i) && !bit(g_dirty, i) && guest_range_writable(kLinear + i * kPage, kPage);
+  };
+  uint32_t from = 0, to = 0;   // the run being joined, [from, to), empty at first
+  for (uint32_t k = 0; k <= list.n; ++k) {
+    const bool take = k < list.n && closed(list.page[k]);
+    if (k < list.n && !take) continue;
+    if (take && from != to && list.page[k] - to <= kJoin) {
+      uint32_t i = to;
+      while (i < list.page[k] && closed(i)) ++i;
+      if (i == list.page[k]) {
+        to = list.page[k] + 1u;
+        continue;
+      }
+    }
+    if (from != to) unguard_run(from, to - from);   // refused: it faults as any page
+    if (take) from = list.page[k], to = from + 1;
+  }
+}
+
 // One MEMORY record of the guest's bytes at [addr, addr + size); the part inside the linear heap
 // is copied into the shadow too: what a replay holds there from now on.
 void memory_record(uint32_t addr, uint32_t size) {
@@ -662,6 +706,9 @@ void record_changes() {
   const uint32_t pages = (end - kLinear) / kPage;
   uint32_t next = 0;                  // the page after the last one compared
   uint32_t guard_from = 0, guard_to = 0;   // the pages to guard, a run of indices
+  // The pages this compare found written, for the prediction (ascending, as the loop goes).
+  uint16_t written[capture_predict::kPagesPerSlot];
+  uint32_t written_n = 0;
   g_guard_last_to = 0;
   if (g_track) capture_shape::pass();
   for (uint32_t w = 0; w < (pages + 31) / 32; ++w) {
@@ -692,8 +739,11 @@ void record_changes() {
         }
       }
       if (!guest_range_writable(page, kPage)) continue;
-      g_history[i] = uint8_t(g_history[i] << 1 | (differs || bit(g_faulted, i) ? 1 : 0));
+      const bool wrote = differs || bit(g_faulted, i);
+      g_history[i] = uint8_t(g_history[i] << 1 | (wrote ? 1 : 0));
       bit_clear(g_faulted, i);
+      if (!g_no_predict && uint32_t(__builtin_popcount(g_history[i])) >= kOften) continue;   // (d): stays open
+      if (wrote && written_n < capture_predict::kPagesPerSlot) written[written_n++] = uint16_t(i);
       bit_clear(g_dirty, i);
       if (i != guard_to && !bridgeable(guard_from, guard_to, i))
         guard(guard_from, guard_to), guard_from = i;
@@ -703,6 +753,8 @@ void record_changes() {
   close(kLinear + next * kPage);
   // After the compare and its records (which read the pages): nothing has written since.
   guard(guard_from, guard_to);
+  if (const capture_predict::List* list = g_predict.next(written, written_n); list != nullptr && !g_no_predict)
+    open_predicted(*list);
   if (g_measure != 0) g_stage[kCompare] += now_ns() - t0 - (g_stage[kCopy] - copied);
 }
 
@@ -952,6 +1004,7 @@ void capture_frame(uint32_t frame) {
   if (!g_on) return;
   frame_end();
   g_frame = frame;
+  g_predict.frame(frame);
   frame_begin();
   if (g_track) capture_shape::frame(frame - 1);
   measure_frame(frame);

@@ -861,8 +861,8 @@ at the root" ] && [ "$(cd "$savedata" && find . | LC_ALL=C sort | tr '\n' ' ')" 
     # 0 and within the game's figure.
     rm -rf "$FIX/cap-mf" "$FIX/cap-mf2" "$FIX/cap-md"
     set +e
-    sh tools/run-guest.sh "$FIX/guest/f_measure_fault.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 4 --capture "$FIX/cap-mf" --measure 1 >"$FIX/guest-measure-fault.txt" 2>&1; mfr=$?
-    sh tools/run-guest.sh "$FIX/guest/f_measure_fault.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 4 --capture "$FIX/cap-mf2" --measure 2 >"$FIX/guest-measure-fault2.txt" 2>&1; mfr2=$?
+    GUEST_TEST_CAPTURE_PREDICT=off sh tools/run-guest.sh "$FIX/guest/f_measure_fault.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 4 --capture "$FIX/cap-mf" --measure 1 >"$FIX/guest-measure-fault.txt" 2>&1; mfr=$?
+    GUEST_TEST_CAPTURE_PREDICT=off sh tools/run-guest.sh "$FIX/guest/f_measure_fault.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 4 --capture "$FIX/cap-mf2" --measure 2 >"$FIX/guest-measure-fault2.txt" 2>&1; mfr2=$?
     sh tools/run-guest.sh "$FIX/guest/f_dsp_frame_count.elf" 60 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 400 --capture "$FIX/cap-md" --measure 100 >"$FIX/guest-measure-dsp.txt" 2>&1; mdr=$?
     set -e
     mf_ok=$(python3 - "$FIX/guest-measure-fault.txt" <<'PY'
@@ -899,7 +899,7 @@ PY
     # MEASURE line is printed at all.
     rm -rf "$FIX/cap-ms" "$FIX/cap-ms0"
     set +e
-    sh tools/run-guest.sh "$FIX/guest/f_measure_shape.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 4 --capture "$FIX/cap-ms" --measure 1 >"$FIX/guest-measure-shape.txt" 2>&1; msr=$?
+    GUEST_TEST_CAPTURE_PREDICT=off sh tools/run-guest.sh "$FIX/guest/f_measure_shape.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 4 --capture "$FIX/cap-ms" --measure 1 >"$FIX/guest-measure-shape.txt" 2>&1; msr=$?
     sh tools/run-guest.sh "$FIX/guest/f_measure_shape.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 4 --capture "$FIX/cap-ms0" >"$FIX/guest-measure-shape0.txt" 2>&1; ms0r=$?
     set -e
     ms_ok=$(python3 - "$FIX/guest-measure-shape.txt" <<'PY'
@@ -943,12 +943,15 @@ PY
     else
       echo "FAIL: --lever 256 (exit $trr):"; grep -a '^guest: ' "$FIX/guest-track.txt" | cut -c1-160 | tail -n 6; fail=1
     fi
+    # The programs below that count faults and re-guard calls run with the prediction of written
+    # pages off (GUEST_TEST_CAPTURE_PREDICT, capture.cpp): their counts are those of the fault
+    # ahead and the bridged re-guard alone.
     # A write fault unguards pages ahead of it and the re-guard bridges the guarded pages between
     # two runs, and stops at a freed or read-only page.
     rm -rf "$FIX/cap-fa" "$FIX/cap-fbl" "$FIX/cap-fca" "$FIX/cap-fcb"
     set +e
-    sh tools/run-guest.sh "$FIX/guest/f_fault_ahead.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 5 --capture "$FIX/cap-fa" --measure 1 >"$FIX/guest-fa.txt" 2>&1; echo "$?" >"$FIX/guest-fa.rc"
-    sh tools/run-guest.sh "$FIX/guest/f_bridge_limit.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 4 --capture "$FIX/cap-fbl" --measure 1 >"$FIX/guest-fbl.txt" 2>&1; echo "$?" >"$FIX/guest-fbl.rc"
+    GUEST_TEST_CAPTURE_PREDICT=off sh tools/run-guest.sh "$FIX/guest/f_fault_ahead.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 5 --capture "$FIX/cap-fa" --measure 1 >"$FIX/guest-fa.txt" 2>&1; echo "$?" >"$FIX/guest-fa.rc"
+    GUEST_TEST_CAPTURE_PREDICT=off sh tools/run-guest.sh "$FIX/guest/f_bridge_limit.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 4 --capture "$FIX/cap-fbl" --measure 1 >"$FIX/guest-fbl.txt" 2>&1; echo "$?" >"$FIX/guest-fbl.rc"
     (ulimit -c 0; sh tools/run-guest.sh "$FIX/guest/c_ahead_freed.elf" 30 "$FIX/guest/guest" --save-dir "$(mktemp -d)" --capture "$FIX/cap-fca" >"$FIX/guest-fa-a.txt" 2>&1); far=$?
     (ulimit -c 0; sh tools/run-guest.sh "$FIX/guest/c_bridge_freed.elf" 30 "$FIX/guest/guest" --save-dir "$(mktemp -d)" --capture "$FIX/cap-fcb" >"$FIX/guest-fa-b.txt" 2>&1); fbr=$?
     set -e
@@ -977,7 +980,7 @@ PY
     # is recorded.
     rm -rf "$FIX/cap-fhi"
     set +e
-    sh tools/run-guest.sh "$FIX/guest/f_fault_history.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 15 --capture "$FIX/cap-fhi" --measure 1 >"$FIX/guest-fhi.txt" 2>&1; fhr=$?
+    GUEST_TEST_CAPTURE_PREDICT=off sh tools/run-guest.sh "$FIX/guest/f_fault_history.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 15 --capture "$FIX/cap-fhi" --measure 1 >"$FIX/guest-fhi.txt" 2>&1; fhr=$?
     set -e
     python3 tests/capture-history-check.py "$FIX/cap-fhi" >"$FIX/capture-history.txt" 2>&1
     fh_ok=$(python3 - "$FIX/guest-fhi.txt" <<'PY'
@@ -1006,6 +1009,37 @@ PY
         echo "FAIL: c_ahead_freed / c_bridge_freed ($c) under --capture was not killed (exit $rc):"; tail -n 3 "$FIX/guest-fa-$c.txt"; fail=1
       fi
     done
+    # The prediction (f_fault_predict): every write is recorded, a page of a list is open before
+    # its write (frames 4 to 18: no fault), a page written at 7 of its last 8 compares is left
+    # open and guarded again when it rests (frame 19 faults), and a freed page on a list is not
+    # opened.
+    rm -rf "$FIX/cap-fp" "$FIX/cap-fpf"
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/f_fault_predict.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 20 --capture "$FIX/cap-fp" --measure 1 >"$FIX/guest-fp.txt" 2>&1; fpr=$?
+    (ulimit -c 0; sh tools/run-guest.sh "$FIX/guest/c_predict_freed.elf" 30 "$FIX/guest/guest" --save-dir "$(mktemp -d)" --capture "$FIX/cap-fpf" >"$FIX/guest-fpf.txt" 2>&1); fpf=$?
+    set -e
+    python3 tests/capture-history-check.py "$FIX/cap-fp" predict >"$FIX/capture-predict.txt" 2>&1
+    fp_ok=$(python3 - "$FIX/guest-fp.txt" <<'PY'
+import re, sys
+pat = re.compile(r"per frame: ([0-9.]+) faults, ")
+got = [pat.search(l) for l in open(sys.argv[1], errors="replace") if l.startswith("guest: MEASURE faults ")]
+want = [1, 2] + [0] * 16 + [1]
+print(1 if len(got) >= len(want) and all(got) and [float(m.group(1)) for m in got[:len(want)]] == want else 0)
+PY
+)
+    if [ "$fpr" -eq 4 ] && grep -aqx 'debug: PASS fault_predict' "$FIX/guest-fp.txt" && [ "$fp_ok" = 1 ] &&
+       grep -qx 'CAPTURE HISTORY: PASS the model equals the guest heap at 20 commands' "$FIX/capture-predict.txt"; then
+      echo "ok:   predicted pages are open before their write, and every write is recorded"
+    else
+      echo "FAIL: the prediction (exit $fpr, counts $fp_ok):"; cat "$FIX/capture-predict.txt"; grep -a '^guest: MEASURE faults\|^debug:' "$FIX/guest-fp.txt" | cut -c1-200 | tail -n 22; fail=1
+    fi
+    if [ "$fpf" -eq 139 ] && grep -aq '^debug: VRAM read$' "$FIX/guest-fpf.txt" &&
+       ! grep -aq '^debug: PASS\|^debug: FAIL' "$FIX/guest-fpf.txt" &&
+       grep -a '^guest: STOP ' "$FIX/guest-fpf.txt" | head -n 1 | grep -aq "$abort_re"; then
+      echo "ok:   under --capture a predicted page that was freed still kills the process"
+    else
+      echo "FAIL: c_predict_freed under --capture was not killed (exit $fpf):"; tail -n 3 "$FIX/guest-fpf.txt"; fail=1
+    fi
     # Every writer of the linear heap reaches the recording: the program's own store, FSFile
     # Read's pread, a service's memcpy, a page committed after the tracking began, and a second
     # store after the page was protected again.
