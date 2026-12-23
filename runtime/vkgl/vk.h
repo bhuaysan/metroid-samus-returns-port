@@ -157,6 +157,7 @@ struct Device {
   VkPhysicalDeviceMemoryProperties memory;
   bool custom_border, border_without_format, transform_feedback;
   bool surface, swapchain, display_timing;  // window surfaces (window.cpp)
+  bool load_none;  // VK_EXT_load_store_op_none: an attachment a pass neither loads nor stores
   VkPipelineCache cache;
   VkDescriptorSetLayout set_layout[2];
   VkPipelineLayout layout;

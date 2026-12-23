@@ -271,6 +271,7 @@ bool open_once(const char** why) {
   dev.border_without_format = dev.custom_border && border.customBorderColorWithoutFormat;
   dev.transform_feedback = has_xfb && xfb.transformFeedback;
   dev.swapchain = dev.surface && has_extension(ext, VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+  dev.load_none = has_extension(ext, VK_EXT_LOAD_STORE_OP_NONE_EXTENSION_NAME);
   dev.display_timing =
       dev.swapchain && has_extension(ext, VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME);
 
@@ -296,6 +297,7 @@ bool open_once(const char** why) {
     enabled.push_back(VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME);
     *tail = &on_border, tail = &on_border.pNext;
   }
+  if (dev.load_none) enabled.push_back(VK_EXT_LOAD_STORE_OP_NONE_EXTENSION_NAME);
   if (dev.swapchain) enabled.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
   if (dev.display_timing) enabled.push_back(VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME);
   if (dev.transform_feedback) {

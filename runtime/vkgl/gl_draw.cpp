@@ -466,6 +466,7 @@ void draw(const Draw& d, const char* call) {
   if (capturing && (d.indexed || d.mode != GL_POINTS))
     stop(call, "with transform feedback other than of points");
 
+  mark_depth_idle(ctx, &t);
   maybe_submit(t);
 
   // What is sampled is made ready outside of a pass.

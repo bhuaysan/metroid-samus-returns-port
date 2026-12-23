@@ -75,7 +75,8 @@ const char* format_name(VkFormat f) {
 const char* load_name(VkAttachmentLoadOp op) {
   return op == VK_ATTACHMENT_LOAD_OP_LOAD    ? "load"
          : op == VK_ATTACHMENT_LOAD_OP_CLEAR ? "clear"
-                                             : "-";
+         : op == VK_ATTACHMENT_LOAD_OP_NONE_EXT ? "none"
+                                                : "-";
 }
 
 void report() {
@@ -108,7 +109,10 @@ void report() {
                     i == 2 ? "depth" : i == 1 ? "colour1" : "colour", format_name(a.format),
                     a.width, a.height,
                     load_name(a.load),
-                    a.store == VK_ATTACHMENT_STORE_OP_STORE ? "store" : "drop", a.next);
+                    a.store == VK_ATTACHMENT_STORE_OP_STORE  ? "store"
+                    : a.store == VK_ATTACHMENT_STORE_OP_NONE ? "none"
+                                                             : "drop",
+                    a.next);
     }
     Sum& s = sums[key];
     s.ms += took, ++s.n, s.r = &r;
