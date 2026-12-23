@@ -33,6 +33,13 @@ dynamic state, custom border colour, transform feedback, dual source blend, inde
 
 The host's tests run on lavapipe (Mesa's software Vulkan).
 
+llvmpipe draws the right pixels also where a barrier is missing or late (#308), so
+`tests/vkgl/run.sh` runs the GL tests a second time under the Khronos validation layer with its
+synchronisation checks, and fails on any message. It takes the layer of `VKGL_VALIDATION=<dir>`
+(an unpacked package or SDK) or the installed one, and first makes two known hazards to prove that
+it is loaded and checks: the loader says nothing about a layer it cannot load. Without a layer the
+run is a skip line. It added 15 s on a 16-core host with `MSR_JOBS=4` (layer 1.4.363, 2026-12-23).
+
 ## Parts
 
 | File | What |

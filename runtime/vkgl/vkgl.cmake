@@ -78,6 +78,14 @@ foreach(src ${VKGL_GL_TESTS})
                         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/pica-vk")
 endforeach()
 
+# The proof that the validation layer is loaded and checks synchronisation (tests/vkgl/run.sh).
+add_executable(vkgl_hazard tests/vkgl/hazard.cpp)
+target_link_libraries(vkgl_hazard PRIVATE vkgl)
+target_compile_options(vkgl_hazard PRIVATE -Wall -Wextra -Werror -Wno-missing-field-initializers
+                       -fno-exceptions -fno-rtti)
+set_target_properties(vkgl_hazard PROPERTIES OUTPUT_NAME hazard
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/vkgl")
+
 add_executable(app_g_blit_vk tests/app/g_blit.cpp)
 target_include_directories(app_g_blit_vk PRIVATE app/jni)
 target_compile_options(app_g_blit_vk PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
