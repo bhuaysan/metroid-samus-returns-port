@@ -2287,6 +2287,10 @@ void guest_cores(Run& r) {
   const int e = sched_setaffinity(r.child, sizeof g, &g) == 0 ? 0 : errno;
   LOG("PLACE cores: the render thread on core %d, the guest on cores 0-%d%s%s", kRenderCore,
       kCores - 2, e != 0 ? ", failed for the guest: " : "", e != 0 ? strerror(e) : "");
+  // Draw-once's plan thread on the guest's cores too: woken on the render thread's core it ran
+  // in that thread's place, up to 10 ms at a time (#302).
+  session_plan_cpus(r.session, (1u << kRenderCore) - 1);
+  static_assert(kRenderCore == kCores - 1);
 }
 
 // one step of the sound after a resume (wake_audio), at the top of the frame loop and

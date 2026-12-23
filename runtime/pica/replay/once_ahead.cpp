@@ -1,6 +1,7 @@
 // Draw-once's plans made ahead (once_ahead.h).
 #include "once_ahead.h"
 
+#include <sched.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -46,12 +47,21 @@ void Ahead::make(const uint8_t* frame, uint32_t size, Made* out) {
 
 void Ahead::run() {
   tid_.store(int(syscall(SYS_gettid)));
+  uint32_t on = 0;  // the CPUs asked for that are set
   std::unique_lock<std::mutex> lock(mutex_);
   for (;;) {
     given_.wait(lock, [this] { return quit_ || ready_n_ != given_n_; });
     if (quit_) return;
     Job& j = jobs_[ready_n_ % kSlots];
     lock.unlock();
+    if (const uint32_t want = cpus_.load(std::memory_order_relaxed); want != on) {
+      cpu_set_t set;
+      CPU_ZERO(&set);
+      for (int c = 0; c < 32; ++c)
+        if (want >> c & 1) CPU_SET(c, &set);
+      sched_setaffinity(0, sizeof set, &set);
+      on = want;
+    }
     make(j.frame, j.size, &j.made);
     lock.lock();
     ++ready_n_;

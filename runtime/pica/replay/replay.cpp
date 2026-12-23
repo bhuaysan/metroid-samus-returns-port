@@ -852,6 +852,7 @@ const char* session_line(const Session*) { return g_line; }
 const once::Counts& session_once_counts(const Session* session) { return session->s.once.counts(); }
 
 void session_plan_thread(Session* session) { session->s.once.thread(); }
+void session_plan_cpus(Session* session, uint32_t cpus) { session->s.once.thread_cpus(cpus); }
 
 void session_plan_ahead(Session* session, const uint8_t* frame, uint32_t size, uint32_t k) {
   State& s = session->s;

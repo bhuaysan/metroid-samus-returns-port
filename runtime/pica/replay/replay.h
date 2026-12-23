@@ -48,6 +48,9 @@ const char* session_line(const Session* session);
 // Draw-once's plans (#262) are made on a thread of their own from now on (#272); before the
 // first frame.
 void session_plan_thread(Session* session);
+// That thread runs on the CPUs of `cpus` (bit n: CPU n, not 0) from its next record on: the app
+// keeps it off the render thread's core (#302).
+void session_plan_cpus(Session* session, uint32_t cpus);
 // Frame record k, which session_frame() will be given later: its plan is made meanwhile. Call
 // in order, each record as soon as it is there; one too many ahead is ignored. The bytes must
 // stay as they are until session_frame() of frame k has returned, or session_close().
