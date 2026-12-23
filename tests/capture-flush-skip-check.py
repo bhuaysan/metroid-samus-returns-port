@@ -3,11 +3,11 @@
 
   capture-flush-skip-check.py DIR LOG
 
-The program's writes, flushes and commands are replayed on a model of its linear heap, and every
-record a compare of the whole flushed range (or, at a RequestDMA, of the whole heap) would make
-is computed: the 32-byte blocks that differ from what the recording holds, one record per run,
-cut to the range. The recording's heap records must be exactly those, in order. LOG is the run
-with --measure 1: its flushes must have compared only the pages not guarded. Prints "CAPTURE
+The program's writes and commands are replayed on a model of its linear heap, and every record a
+compare of the whole heap at each RequestDMA would make is computed: the 32-byte blocks that
+differ from what the recording holds, one record per run. A flush records nothing and, with a
+command after each, adds no compare. The recording's heap records must be exactly those, in
+order. LOG is the run with --measure 1: its flushes must have compared no page. Prints "CAPTURE
 FLUSH SKIP: PASS ..." (exit 0) or "... FAIL <reason>" (exit 1). The format is
 tests/capture-check.py's; it holds no game data.
 """
@@ -60,27 +60,17 @@ def expected():
     for i in range(B_SIZE):
         guest[B + i] = (i * 7 + 1) & 0xFF
     guest[F + 5] = 0x55
-    compare(B, B_SIZE)
     dma((0, C))                 # the heap ends at F's end
-    compare(B + 0x13, B_SIZE - 0x13 - 0x1F)
     flip(B + 0x2000)
     flip(B + 0x16005)
-    compare(B + 0x13, B_SIZE - 0x13 - 0x1F)
     flip(B + 0x2001)
-    compare(B + 0x0FF0, 0x20)
-    compare(B + 0x1FF0, 0x41)
     flip(B + 0xAFFF)
-    compare(B + 0xAFF0, 0x25)
     guest[C + 0x20] = 1
     guest[C + 0x1FE1] = 2
-    compare(C + 0x11, 0x2000 - 0x22)
     flip(B + 0x18007)
     dma((0, F), (C, 0x2000))    # F is freed
-    compare(B, B_SIZE)
     flip(B + 0x21)
     guest[C + 0x40] = 3
-    compare(B + 1, B_SIZE - 2)
-    compare(C, 0x2000)
     dma((0, F), (C, 0x2000))
     return frames
 
@@ -101,8 +91,8 @@ def check(directory, log):
         total += len(heap)
     with open(log, errors='replace') as f:
         pages = re.findall(r'^guest: MEASURE frames (\d+)-.* ([0-9]+) flush pages compared', f.read(), re.M)
-    if pages != [('1', '22'), ('2', '11')]:
-        raise cc.Bad('flush pages compared per frame %s, want frame 1: 22, frame 2: 11' % pages)
+    if pages != [('1', '0'), ('2', '0')]:
+        raise cc.Bad('flush pages compared per frame %s, want frames 1 and 2: 0' % pages)
     return 'CAPTURE FLUSH SKIP: PASS %d heap records as a full compare makes them' % total
 
 

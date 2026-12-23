@@ -1,22 +1,20 @@
-// frames: 2
+// frames: 4
 #include "dma_test.h"
 
-// What --capture records for a flush outside a GX command (FlushDataCache, StoreDataCache):
-// inside the linear heap only the 32-byte blocks whose bytes differ from what the recording
-// holds, one MEMORY record per run of them, cut to the flushed range (issue #185).
-// tests/capture-flush-check.py checks the records of frame 0 one by one and compares the
-// recording's model heap with this program's heap at both RequestDMAs:
+// What --capture records for a flush outside a GX command (FlushDataCache, StoreDataCache) inside
+// the linear heap: nothing at the flush (issue #283). The blocks that differ from what the
+// recording holds are recorded before the next GX command that reads memory, and at the end of a
+// frame whose last flush no command followed. tests/capture-flush-check.py checks the records of
+// every frame and compares the recording's model heap with this program's heap at both
+// RequestDMAs:
 //   1. FlushDataCache of the whole heap, one flush for each of its two commits (a flushed range
-//      lies in one): every block differs from the zeros a replay starts with, so one record of
-//      0x2000 bytes for each;
-//   2. the same flushes again: nothing;
-//   3. three bytes changed, StoreDataCache of 0x10-0x2000 and of 0x2000-0x3000: the last block of
-//      page 0 and the first of page 1 are one run over the page boundary (0xFE0+0x40), 0x2040 its
-//      own block;
-//   4. two bytes changed, FlushDataCache of 0x11+0x3 and of 0x3FF0+0x10: each record is cut to
-//      the flushed range, not widened to its block;
-//   5. the RequestDMA's compare then finds nothing changed: the flushes kept the recording's copy
-//      of the heap; frame 1 records no heap byte.
+//      lies in one), then the same flushes again;
+//   2. bytes changed between StoreDataCache and FlushDataCache calls of parts of the heap;
+//   3. the RequestDMA's compare records all of it, one record of 0x4000 bytes (every block
+//      differs from the zeros a replay starts with); frame 1 records no heap byte;
+//   4. frame 2 has no command: two bytes changed, one of them flushed. At the frame's end both
+//      blocks are recorded, the last records before the FBINFO;
+//   5. frame 3 writes without a flush and has no command: no heap byte.
 // The program itself only has to run to its end; the checker is what can fail.
 #define HEAP ((volatile uint8_t*)DT_LINEAR)
 
@@ -60,8 +58,14 @@ void test_main(void) {
   HEAP[0x3FFF] ^= 0xFF;
   FLUSH(DT_LINEAR + 0x11, 0x3);
   FLUSH(DT_LINEAR + 0x3FF0, 0x10);
-  dma_and_two_idles();                                // 5, frame 0 ends
+  dma_and_two_idles();                                // 3, frame 0 ends
   dma_and_two_idles();                                // frame 1 ends
+  HEAP[0x1005] ^= 0xFF;                               // 4
+  HEAP[0x3000] ^= 0xFF;
+  FLUSH(DT_LINEAR + 0x1000, 0x20);
+  CHECK(vb_wait(vb_done) == 0);                       // frame 2 ends
+  HEAP[0x0800] ^= 0xFF;                               // 5
+  CHECK(vb_wait(vb_done) == 0);                       // frame 3 ends
   PASS("capture_flush");
   for (;;) vb_wait(vb_done);                          // the next idle is the END
 }

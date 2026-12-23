@@ -11,17 +11,17 @@
 // --boundary every function here returns at once and nothing else in the process changes.
 //
 // What the GPU can read is VRAM and the linear heap. VRAM is written only by GSP's RequestDMA
-// and MemoryFill (both recorded), so its records rebuild it from zeros. The bytes of every range
-// the game flushes from the CPU's data cache are recorded at the flush: FlushDataCache calls
-// svcFlushProcessDataCache with the given handle, address and size (3dbrew
-// "GSPGPU:FlushDataCache", https://www.3dbrew.org/wiki/GSPGPU:FlushDataCache, listed in
-// docs/reference/SOURCES.md); FlushCacheRegions calls svcFlushProcessDataCache for each buffer
-// (3dbrew "GSP Shared Memory", https://www.3dbrew.org/wiki/GSP_Shared_Memory). Linear-heap
-// buffers that a draw reads may have been rewritten without a flush, so before every GX command
-// that reads memory the linear-heap bytes that changed since they were last recorded are
-// recorded too, found by comparing the heap with a copy of what the recording holds; only the
-// pages written since their last compare are compared (write tracking, below). Nothing here
-// decodes a PICA200 register.
+// and MemoryFill (both recorded), so its records rebuild it from zeros. Linear-heap bytes are
+// recorded by comparing the heap with a copy of what the recording holds: the 32-byte blocks that
+// differ, before every GX command that reads memory, and at the end of a frame in which the game
+// flushed from the CPU's data cache (FlushDataCache calls svcFlushProcessDataCache with the given
+// handle, address and size, 3dbrew "GSPGPU:FlushDataCache",
+// https://www.3dbrew.org/wiki/GSPGPU:FlushDataCache, listed in docs/reference/SOURCES.md), since
+// a screen may be shown from what it flushed (capture_flush). Only the pages written since their
+// last compare are compared (write tracking, below). The buffers of GX FlushCacheRegions, which
+// calls svcFlushProcessDataCache for each (3dbrew "GSP Shared Memory",
+// https://www.3dbrew.org/wiki/GSP_Shared_Memory), are recorded whole, and so is a flushed range
+// outside the linear heap. Nothing here decodes a PICA200 register.
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -78,7 +78,7 @@ uint32_t g_measure_from = 0;  // its first frame
 enum Stage { kCompare, kCopy, kFile, kWait, kSlot, kStages };
 uint64_t g_stage[kStages] = {};
 uint64_t g_pages = 0, g_commands = 0, g_bytes = 0, g_faults = 0;   // summed over the window (faults: at its start)
-uint64_t g_flush_pages = 0;            // pages (whole or cut) a flush compared in the window
+uint64_t g_flush_pages = 0;            // 0 since a flush compares nothing (the line keeps the field)
 uint64_t g_dsp_ns = 0;                 // the audio frames' time in the window
 uint64_t g_dsp_t0 = 0, g_dsp_wait0 = 0;  // the audio frame running: its start, the wait stage then
 uint64_t g_fault_ns_from = 0;          // g_fault_ns at the window's start
@@ -127,6 +127,7 @@ uint32_t g_shadow_size = 0;
 // freed or not-writable page is never unguarded, and a bridged re-guard never makes a dirty or a
 // freed page read-only. The store runs again after the handler returns.
 constexpr uint32_t kPages = (kLinearEnd - kLinear) / kPage;
+bool g_flushed = false;   // a flush inside the linear heap since the last record_changes()
 uint32_t g_dirty[kPages / 32];     // bit i: page i may differ from the shadow (compare it)
 uint32_t g_guarded[kPages / 32];   // bit i: page i is read-only here and equals the shadow
 uint32_t g_seen_end = kLinear;     // the pages below were handed to the tracking, dirty at first
@@ -161,22 +162,6 @@ constexpr uint32_t kBridge = 8;
 bool bit(const uint32_t* set, uint32_t i) { return ((set[i >> 5] >> (i & 31)) & 1u) != 0; }
 void bit_set(uint32_t* set, uint32_t i) { set[i >> 5] |= 1u << (i & 31); }
 void bit_clear(uint32_t* set, uint32_t i) { set[i >> 5] &= ~(1u << (i & 31)); }
-
-// The first page at or after i (an index, below kPages) that the tracking does not hold as
-// guarded and clean, or `end` if there is none before it: every page skipped equals the shadow.
-// A word of 32 pages at a time, so a heap of guarded pages costs next to nothing to pass over.
-uint32_t next_unguarded(uint32_t i, uint32_t end) {
-  while (i < end) {
-    const uint32_t w = i >> 5;
-    const uint32_t need = ~(g_guarded[w] & ~g_dirty[w]) & (~0u << (i & 31));
-    if (need != 0) {
-      const uint32_t at = w * 32 + uint32_t(__builtin_ctz(need));
-      return at < end ? at : end;
-    }
-    i = (w + 1) * 32;
-  }
-  return end;
-}
 
 // The write-fault path, the records unchanged. A fault costs a trap and return, while comparing a
 // 4 KiB page is cheaper; mprotect costs about the same for one page or eight.
@@ -376,9 +361,14 @@ void publish() {
   }
 }
 
+void record_changes();
+
 // The frame record ends with the framebuffer info as it is now; it goes to capture.bin and its
-// entry to index.bin, and both are flushed, so a run that is killed leaves whole frames.
+// entry to index.bin, and both are flushed, so a run that is killed leaves whole frames. In front
+// of the framebuffer info: what changed, if the game flushed after the frame's last compare
+// (capture_flush).
 void frame_end() {
+  if (g_flushed) record_changes();
   fbinfo();
   memcpy(g_buf + 8, &g_used, 4);
   memcpy(g_buf + 12, &g_records, 4);
@@ -607,6 +597,7 @@ void memory_record(uint32_t addr, uint32_t size) {
 // skipped: nothing may read it. A compared page that is writable guest memory is guarded again;
 // one that is not writable (a read-only commit) stays dirty and is compared at every command.
 void record_changes() {
+  g_flushed = false;
   const uint64_t t0 = stage_start();
   const uint64_t copied = g_stage[kCopy];
   const uint32_t end = linear_heap_end();
@@ -853,58 +844,37 @@ void capture_memory(uint32_t addr, uint32_t size) {
   memory_record(addr, size);
 }
 
-// A flush outside a GX command (FlushDataCache, StoreDataCache): no replay expects its records,
-// so inside the linear heap only the 32-byte blocks (on record_changes' grid) whose bytes differ
-// from what the recording holds are recorded, one record per run of them. A replay then holds
-// the same bytes as with a record of the whole range, and a flush of bytes the recording holds
-// adds nothing. This title flushes its whole linear heap, 58,458,112 bytes, twice in frame 99
-// (measured on the host, milestone/5 at ba71a67, --frames 1800 --capture): recorded whole that
-// frame was 116,916,408 bytes, its changed blocks 16.8 MB (issue #185). The records a GX command
-// causes stay whole (capture_memory): pica-replay checks them against the command.
-// A page the write tracking holds as guarded equals the shadow, so it is not compared at all
-// (issue #260); dirty pages and pages no compare has seen yet are. The dirty bits stay as they
-// are: the next GX command compares those pages again and guards them. A freed page keeps a
-// stale guard bit, but no flush reaches it: GSP refuses a range that is not guest memory.
+// A flush outside a GX command (FlushDataCache, StoreDataCache). Outside the linear heap its
+// range is recorded here. Inside it nothing is compared or recorded (issue #283). A replay reads
+// memory at a GX command, before which record_changes() records every block that differs from
+// what the recording holds, and to show a screen, after a frame's records: frame_end() runs
+// record_changes() before the FBINFO record when a flush came after the frame's last one. So at
+// each GX command a replay holds the bytes it held when the flush made a record of its own,
+// including a write after the flush, which the command's compare recorded then as well. At a
+// frame's end it holds the guest's bytes as they are then: what was written after the flush, or
+// without one, is there already (this title does that in every other frame: a 700-frame run on
+// the host, both ways recorded, differed at frame ends only, before no GX command, and in no
+// picture). FBLOAD (at a VBlank, so in front of those records) only names the framebuffers: the
+// replay reads their bytes after the frame's last record. GX FlushCacheRegions and
+// capture_memory keep whole records. A savestate is made after frame_end(), so no flush is
+// pending in it.
+// ASSUMPTION: no screen's framebuffer is written again between its flush and the frame's end; a
+// replay would show the newer bytes where a record at the flush showed the flushed ones; flips
+// if a picture is seen torn or ahead of the game's.
+// ASSUMPTION: the game does not write bytes, flush them and write the recorded bytes back with no
+// GX command between over memory the replay holds its own GPU output in (a transfer, a copy, a
+// flushed render target): the compare finds nothing and the replay keeps its output, where a
+// record at the flush and one at the command put the old bytes over it; flips if a frame's
+// picture differs from the one a record at each flush gives.
+// ASSUMPTION: nothing reads linear memory that was written, flushed and freed before the next GX
+// command and the frame's end: a freed page is not compared, so those bytes are never recorded;
+// flips if a draw or a screen is seen to read freed memory.
 void capture_flush(uint32_t addr, uint32_t size) {
   if (!g_on) return;
   if (addr < kLinear || addr >= kLinearEnd) return memory_record(addr, size);
-  const uint64_t t0 = stage_start();
-  const uint64_t copied = g_stage[kCopy];
+  g_flushed = true;
   const uint32_t n = size < kLinearEnd - addr ? size : kLinearEnd - addr;
-  shadow_grow(addr + n);
-  const uint32_t end = addr + n;
-  uint32_t run = 0;   // the start of the open run, 0 while none is open
-  const uint32_t pages_end = (end - kLinear + ::kPage - 1) / ::kPage;
-  uint32_t counted = kPages;   // the last page counted for --measure, none yet
-  for (uint32_t at = addr; at < end;) {
-    const uint32_t i = (at - kLinear) / ::kPage;
-    if (bit(g_guarded, i) && !bit(g_dirty, i)) {
-      if (run != 0) memory_record(run, at - run), run = 0;
-      const uint32_t j = next_unguarded(i, pages_end);
-      const uint32_t to = kLinear + j * ::kPage;
-      at = j < pages_end ? to : end;
-      continue;
-    }
-    if (i != counted) counted = i, ++g_flush_pages;
-    const uint8_t* now = reinterpret_cast<const uint8_t*>(at);
-    const uint8_t* had = g_shadow + (at - kLinear);
-    if ((at - kLinear) % ::kPage == 0 && end - at >= ::kPage && memcmp(now, had, ::kPage) == 0) {
-      if (run != 0) memory_record(run, at - run), run = 0;
-      at += ::kPage;
-      continue;
-    }
-    const uint32_t next = (at - kLinear + kBlock) / kBlock * kBlock + kLinear;   // the next block
-    const uint32_t to = next < end ? next : end;
-    if (memcmp(now, had, to - at) != 0) {
-      if (run == 0) run = at;
-    } else if (run != 0) {
-      memory_record(run, at - run), run = 0;
-    }
-    at = to;
-  }
-  if (run != 0) memory_record(run, end - run);
-  if (g_measure != 0) g_stage[kCompare] += now_ns() - t0 - (g_stage[kCopy] - copied);
-  if (n < size) memory_record(end, size - n);   // past the heap's end: as outside it
+  if (n < size) memory_record(addr + n, size - n);   // past the heap's end: as outside it
 }
 
 void capture_framebuffer_info() {
