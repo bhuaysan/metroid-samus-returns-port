@@ -208,6 +208,9 @@ void capture_boundary_audio(const int16_t* frame);
 // MEASURE line names its time inside the game's; capture.cpp. Nothing without --measure.
 void capture_dsp_begin();
 void capture_dsp_end();
+// --measure: the clock (0 while off), and an FSFile Read timed with it (capture.cpp).
+uint64_t capture_measure_clock();
+void capture_measure_read(uint32_t bytes, uint64_t t0, uint64_t t1);
 // --boundary: the input sample the app wrote last into the boundary's input block
 // (runtime/shared/boundary.h, "Input"), read without waiting for the app; false, and nothing
 // set, without --boundary. *pad is this frame's buttons with the latch applied (boundary.h
