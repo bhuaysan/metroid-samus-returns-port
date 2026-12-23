@@ -62,7 +62,10 @@ struct Bound {
   VkRect2D scissor;
   VkCullModeFlags cull;
   VkFrontFace front;
-  VkBool32 depth_test, depth_write, discard;
+  VkBool32 depth_test, depth_write, discard, stencil_test;
+  // Set while the stencil test is on; stencil_set: they have been in this command buffer.
+  bool stencil_set;
+  uint32_t stencil[7];  // fail, zfail, zpass, compare op, compare mask, write mask, reference
   VkCompareOp depth_op;
   VkPrimitiveTopology topology;
   float blend[4];
@@ -242,7 +245,9 @@ VkPipeline make_pipeline(VkShaderModule vertex, VkShaderModule fragment,
       VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE,  VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE,
       VK_DYNAMIC_STATE_DEPTH_COMPARE_OP,   VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY,
       VK_DYNAMIC_STATE_BLEND_CONSTANTS,    VK_DYNAMIC_STATE_RASTERIZER_DISCARD_ENABLE,
-      VK_DYNAMIC_STATE_VERTEX_INPUT_BINDING_STRIDE};
+      VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE, VK_DYNAMIC_STATE_STENCIL_OP,
+      VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK, VK_DYNAMIC_STATE_STENCIL_WRITE_MASK,
+      VK_DYNAMIC_STATE_STENCIL_REFERENCE,  VK_DYNAMIC_STATE_VERTEX_INPUT_BINDING_STRIDE};
   VkPipelineDynamicStateCreateInfo dy = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
   // The stride (the last) only with vertex inputs: without, no draw binds buffers to set it.
   dy.dynamicStateCount = sizeof dynamic / sizeof *dynamic - (n == 0 ? 1 : 0);
@@ -456,8 +461,6 @@ void draw(const Draw& d, const char* call) {
   }
   if (v == nullptr || f == nullptr || !v->stage[0].present || !f->stage[1].present)
     stop(call, "without a vertex or a fragment shader");
-  // No pipeline has a stencil test: drawn without it the picture would be wrong.
-  if (ctx.cap[kCapStencil]) stop(call, "with GL_STENCIL_TEST enabled");
   Target t;
   if (!resolve_target(*framebuffer_of(ctx.draw_fbo, call), &t))
     return ctx.set_error(GL_INVALID_FRAMEBUFFER_OPERATION);
@@ -691,6 +694,44 @@ void draw(const Draw& d, const char* call) {
   if (fresh || has.depth_op != depth_op) {
     vk.vkCmdSetDepthCompareOp(c, depth_op);
     has.depth_op = depth_op;
+  }
+  const VkBool32 stencil_test = ctx.cap[kCapStencil] && t.depth != nullptr;
+  if (fresh || has.stencil_test != stencil_test) {
+    vk.vkCmdSetStencilTestEnable(c, stencil_test);
+    has.stencil_test = stencil_test;
+  }
+  if (fresh) has.stencil_set = false;
+  if (stencil_test) {
+    const auto op = [](GLenum o) -> uint32_t {
+      switch (o) {
+        case GL_ZERO: return VK_STENCIL_OP_ZERO;
+        case GL_REPLACE: return VK_STENCIL_OP_REPLACE;
+        case GL_INCR: return VK_STENCIL_OP_INCREMENT_AND_CLAMP;
+        case GL_DECR: return VK_STENCIL_OP_DECREMENT_AND_CLAMP;
+        case GL_INVERT: return VK_STENCIL_OP_INVERT;
+        case GL_INCR_WRAP: return VK_STENCIL_OP_INCREMENT_AND_WRAP;
+        case GL_DECR_WRAP: return VK_STENCIL_OP_DECREMENT_AND_WRAP;
+        default: return VK_STENCIL_OP_KEEP;
+      }
+    };
+    const int32_t ref = ctx.stencil_ref < 0 ? 0 : ctx.stencil_ref > 255 ? 255 : ctx.stencil_ref;
+    const uint32_t want[7] = {op(ctx.stencil_fail),
+                              op(ctx.stencil_zfail),
+                              op(ctx.stencil_zpass),
+                              uint32_t(ctx.stencil_func - GL_NEVER),
+                              ctx.stencil_value_mask & 0xFF,
+                              ctx.stencil_mask & 0xFF,
+                              uint32_t(ref)};
+    if (!has.stencil_set || memcmp(has.stencil, want, sizeof want) != 0) {
+      const VkStencilFaceFlags both = VK_STENCIL_FACE_FRONT_AND_BACK;
+      vk.vkCmdSetStencilOp(c, both, VkStencilOp(want[0]), VkStencilOp(want[2]),
+                           VkStencilOp(want[1]), VkCompareOp(want[3]));
+      vk.vkCmdSetStencilCompareMask(c, both, want[4]);
+      vk.vkCmdSetStencilWriteMask(c, both, want[5]);
+      vk.vkCmdSetStencilReference(c, both, want[6]);
+      memcpy(has.stencil, want, sizeof want);
+      has.stencil_set = true;
+    }
   }
   if (fresh || has.topology != topology) {
     vk.vkCmdSetPrimitiveTopology(c, topology);

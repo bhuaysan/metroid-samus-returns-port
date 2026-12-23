@@ -83,7 +83,8 @@ uint64_t tally(Tally t) { return g_tally[t].total; }
 
 void format_tally(char* buf, unsigned long size, Tally t) {
   static const char* const kName[kTallies] = {"read-backs", "cpu transfers", "screen loads",
-                                              "loads cleared in GL", "copies in GL"};
+                                              "loads cleared in GL", "copies in GL",
+                                              "loads uploaded from memory"};
   const TallyList& l = g_tally[t];
   int at = snprintf(buf, size, "%s: %llu", kName[t], (unsigned long long)l.total);
   for (int i = 0; i < l.used && at > 0 && size_t(at) < size; ++i)
@@ -278,13 +279,17 @@ void reset() {
   g_seen_n = g_seen_cap = 0;
 }
 
-void format_loads(char* buf, unsigned long size) {
+const char* load_cause_name(LoadCause cause) {
   static const char* const kName[kLoadCauses] = {"first", "evict", "overlap", "write",
                                                  "invalidate", "aside"};
+  return kName[cause];
+}
+
+void format_loads(char* buf, unsigned long size) {
   int at = snprintf(buf, size, "loads:");
   for (int i = 0; i < kLoadCauses && at > 0 && size_t(at) < size; ++i)
     at += snprintf(buf + at, size - size_t(at),
-                   "%s %s %llu (%llu colour, %llu depth bytes)", i == 0 ? "" : ",", kName[i],
+                   "%s %s %llu (%llu colour, %llu depth bytes)", i == 0 ? "" : ",", load_cause_name(static_cast<LoadCause>(i)),
                    (unsigned long long)loads[i].count,
                    (unsigned long long)loads[i].colour_bytes,
                    (unsigned long long)loads[i].depth_bytes);

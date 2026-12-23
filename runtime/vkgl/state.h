@@ -255,6 +255,11 @@ struct Context {
   GLenum depth_func = GL_LESS;
   bool depth_mask = true;
   GLuint stencil_mask = 0xFFFFFFFF;
+  // glStencilFunc and glStencilOp, both faces the same.
+  GLenum stencil_func = GL_ALWAYS, stencil_fail = GL_KEEP, stencil_zfail = GL_KEEP,
+         stencil_zpass = GL_KEEP;
+  GLint stencil_ref = 0;
+  GLuint stencil_value_mask = 0xFFFFFFFF;
   GLenum cull_face = GL_BACK, front_face = GL_CCW;
   GLint viewport[4] = {0, 0, 0, 0}, scissor[4] = {0, 0, 0, 0};
   float clear_colour[4] = {0, 0, 0, 0}, clear_depth = 1.0f;

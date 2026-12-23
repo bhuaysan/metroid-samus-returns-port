@@ -207,6 +207,61 @@ const char* const kDownFragment =
     "  down_out = texelFetch(down_in, at, 0);\n"
     "}\n";
 
+// A buffer resampled to another scale (Targets::resample): the 1x pixel `one` a fragment's GL
+// pixel holds after a load (upscale()), its rows offset by resample_off to the source buffer's,
+// and the source texel that holds that 1x pixel's centre (kPackFragment's and kDownFragment's).
+#define RESAMPLE_AT                                                                              \
+  "#version 310 es\n"                                                                            \
+  "precision highp float;\n"                                                                     \
+  "precision highp int;\n"                                                                       \
+  "uniform ivec4 resample_from;\n"                                                               \
+  "uniform ivec4 resample_to;\n"                                                                 \
+  "uniform int resample_off;\n"                                                                  \
+  "ivec2 resample_at() {\n"                                                                      \
+  "  ivec2 c = 2 * ivec2(gl_FragCoord.xy) + 1;\n"                                                \
+  "  ivec2 one = ivec2(c.x * resample_to.y / (2 * resample_to.x),\n"                             \
+  "                    c.y * resample_to.w / (2 * resample_to.z) + resample_off);\n"             \
+  "  ivec2 d = 2 * one + 1;\n"                                                                   \
+  "  return ivec2(d.x * resample_from.x / (2 * resample_from.y),\n"                              \
+  "               d.y * resample_from.z / (2 * resample_from.w));\n"                             \
+  "}\n"
+// Colour: the texel's bytes unchanged. Depth: the 24 bits n the read-back reads (kPackFragment's
+// models), written as the float resample_write names. Stencil: one bit a pass, the fragments
+// without it discarded.
+const char* const kResampleFragment[3] = {
+    RESAMPLE_AT
+    "uniform highp sampler2D resample_in;\n"
+    "out vec4 resample_out;\n"
+    "void main() { resample_out = texelFetch(resample_in, resample_at(), 0); }\n",
+    RESAMPLE_AT
+    "uniform highp sampler2D resample_in;\n"
+    "uniform int pack_model;\n"
+    "uniform int resample_write;\n"
+    "void main() {\n"
+    "  float d = texelFetch(resample_in, resample_at(), 0).r;\n"
+    "  int n0 = int(round(clamp(d, 0.0, 1.0) * 16777215.0)), n = n0;\n"
+    "  bool found = pack_model == 0;\n"
+    "  for (int i = 0; i < 5 && !found; ++i) {\n"
+    "    int c = clamp(n0 + ((i & 1) == 1 ? (i + 1) / 2 : -(i / 2)), 0, 16777215);\n"
+    "    if (float(c) * (1.0 / 16777215.0) == d) { n = c; found = true; }\n"
+    "  }\n"
+    // 0: n / (2^24 - 1) correctly rounded, made without a division (Mali-G52's is not): n x 2^-24
+    // is exact, and the quotient lies between half a float step and one step above it, for every
+    // n > 0. 1: n x 2^-24 itself. 2: the shader's division. On the RG DS (Mali-G52, 2026-12-23) 0
+    // gives all 2^24 depths back; the division alone changed 24,480 of a sample of 65,536.
+    "  uint bits = floatBitsToUint(float(n) * (1.0 / 16777216.0));\n"
+    "  if (resample_write == 0 && n > 0) bits += 1u;\n"
+    "  if (resample_write == 2) bits = floatBitsToUint(float(n) / 16777215.0);\n"
+    "  gl_FragDepth = uintBitsToFloat(bits);\n"
+    "}\n",
+    RESAMPLE_AT
+    "uniform highp usampler2D resample_in;\n"
+    "uniform int resample_bit;\n"
+    "void main() {\n"
+    "  if ((texelFetch(resample_in, resample_at(), 0).r & uint(resample_bit)) == 0u) discard;\n"
+    "}\n"};
+#undef RESAMPLE_AT
+
 // The load into a buffer held at `s` (up nearest): GL pixel (X, Y) of
 // the gw x gh `big` is pixel (floor((X + 0.5) den / num), same for Y) of the w x h `linear`. With
 // the read-back's choice (floor((x + 0.5) num / den)) a pixel loaded and read back unchanged is
@@ -348,8 +403,10 @@ bool Targets::passes() {
   transfer_copy_program_ = pack_program(kTransferCopyFragment);
   transfer_down2_program_ = pack_program(kTransferDown2Fragment);
   down_program_ = pack_program(kDownFragment);
+  for (int i = 0; i < 3; ++i) resample_program_[i] = pack_program(kResampleFragment[i]);
   if (pack_program_[0] == 0 || pack_program_[1] == 0 || transfer_program_ == 0 ||
-      transfer_copy_program_ == 0 || transfer_down2_program_ == 0 || down_program_ == 0) {
+      transfer_copy_program_ == 0 || transfer_down2_program_ == 0 || down_program_ == 0 ||
+      resample_program_[0] == 0 || resample_program_[1] == 0 || resample_program_[2] == 0) {
     gl_failure_ = "the depth/stencil read-back's or the transfer's shaders do not compile or link";
     return false;
   }
@@ -507,6 +564,170 @@ bool Targets::check(uint32_t first, uint32_t count, uint32_t step) {
   return ok;
 }
 
+bool Targets::resample_pass(bool depth, uint32_t from, Scale fs, uint32_t to, uint32_t to_w,
+                            uint32_t to_h, Scale ts, int off, uint32_t y, uint32_t rows,
+                            int stencil) {
+  if (!passes()) return false;
+  if (read_fbo_ == 0) glGenFramebuffers(1, &read_fbo_);
+  Saved saved;
+  save(&saved);  // leaves unit kPackUnit active
+  GLboolean depth_mask = GL_TRUE;
+  GLint stencil_mask = 0xFF, depth_func = GL_LESS;
+  glGetBooleanv(GL_DEPTH_WRITEMASK, &depth_mask);
+  glGetIntegerv(GL_STENCIL_WRITEMASK, &stencil_mask);
+  glGetIntegerv(GL_DEPTH_FUNC, &depth_func);
+  glBindFramebuffer(GL_FRAMEBUFFER, read_fbo_);
+  if (depth) glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, depth ? GL_DEPTH_STENCIL_ATTACHMENT : GL_COLOR_ATTACHMENT0,
+                         GL_TEXTURE_2D, to, 0);
+  bool ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+  glViewport(0, 0, GLsizei(to_w), GLsizei(to_h));
+  pass_state(pack_vao_, from);
+  if (y != 0 || rows != to_h) {
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(0, GLint(y), GLsizei(to_w), GLsizei(rows));
+  }
+  const auto use = [&](int i) {
+    const GLuint p = resample_program_[i];
+    glUseProgram(p);
+    glUniform1i(glGetUniformLocation(p, "resample_in"), GLint(kPackUnit));
+    glUniform4i(glGetUniformLocation(p, "resample_from"), GLint(fs.xn), GLint(fs.xd), GLint(fs.yn),
+                GLint(fs.yd));
+    glUniform4i(glGetUniformLocation(p, "resample_to"), GLint(ts.xn), GLint(ts.xd), GLint(ts.yn),
+                GLint(ts.yd));
+    glUniform1i(glGetUniformLocation(p, "resample_off"), off);
+    return p;
+  };
+  if (!depth) {
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    use(0);
+    if (ok) glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+  } else {
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_NONE);
+    glTexParameteri(GL_TEXTURE_2D, GL_DEPTH_STENCIL_TEXTURE_MODE, GL_DEPTH_COMPONENT);
+    glDepthMask(GL_TRUE);
+    glStencilMask(0xFF);
+    // The clear gives the stencil its one value, or 0 for the bits to be set into, and spares a
+    // tiler the load of what the depth pass overwrites.
+    if (ok) glClearBufferfi(GL_DEPTH_STENCIL, 0, 0.0f, stencil >= 0 ? stencil : 0);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_ALWAYS);
+    const GLuint p = use(1);
+    glUniform1i(glGetUniformLocation(p, "pack_model"), depth_model_);
+    glUniform1i(glGetUniformLocation(p, "resample_write"), resample_model_);
+    if (ok) glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    if (ok && stencil < 0) {
+      glDisable(GL_DEPTH_TEST);
+      glEnable(GL_STENCIL_TEST);
+      glStencilFunc(GL_ALWAYS, 0xFF, 0xFF);
+      glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+      glTexParameteri(GL_TEXTURE_2D, GL_DEPTH_STENCIL_TEXTURE_MODE, GL_STENCIL_INDEX);
+      const GLint bit = glGetUniformLocation(use(2), "resample_bit");
+      for (int i = 0; i < 8; ++i) {
+        glStencilMask(1u << i);
+        glUniform1i(bit, 1 << i);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+      }
+      glTexParameteri(GL_TEXTURE_2D, GL_DEPTH_STENCIL_TEXTURE_MODE, GL_DEPTH_COMPONENT);
+      // Nothing else here sets these: GL's initial values again.
+      glStencilFunc(GL_ALWAYS, 0, 0xFFFFFFFF);
+      glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+    }
+    // write_back() reads colour from this framebuffer object: no depth attachment left behind.
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
+  }
+  ok = gl_ok() && ok;
+  glDepthMask(depth_mask);
+  glStencilMask(GLuint(stencil_mask));
+  glDepthFunc(GLenum(depth_func));
+  restore(saved);
+  ++restores_;  // state_restores()
+  if (!ok) gl_failure_ = "resampling a buffer to another scale failed in GL";
+  return ok;
+}
+
+bool Targets::resample(const Surface& f, Surface& x, uint32_t y, uint32_t rows) {
+  profile::Scope scope(profile::kLoad);
+  return resample_pass(x.depth, f.texture, f.scale, x.texture, x.gw, x.gh, x.scale,
+                       int(f.height) - int(x.height), y, rows, f.stencil);
+}
+
+bool Targets::resample_sample(uint32_t first, uint32_t count, uint32_t step) {
+  gl_failure_ = nullptr;
+  const uint32_t w = count < 1024 ? count : 1024, h = count == 0 ? 0 : (count + w - 1) / w;
+  uint32_t* words = static_cast<uint32_t*>(malloc(size_t(w) * h * 4 + 4));
+  uint32_t* back = static_cast<uint32_t*>(malloc(size_t(w) * h * 4 + 4));
+  if (count == 0 || words == nullptr || back == nullptr) {
+    free(words);
+    free(back);
+    gl_failure_ = "no memory for the resample's check";
+    return false;
+  }
+  // As check()'s values.
+  for (uint32_t i = 0; i < w * h; ++i) {
+    const uint32_t n = (first + (i < count ? i : 0) * step) & 0xFFFFFF;
+    words[i] = n << 8 | (255 - (n & 0xFF));
+  }
+  GLuint texture[2] = {};
+  GLint before = 0;
+  glGetIntegerv(GL_TEXTURE_BINDING_2D, &before);
+  glGenTextures(2, texture);
+  for (int i = 0; i < 2; ++i) {
+    glBindTexture(GL_TEXTURE_2D, texture[i]);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH24_STENCIL8, GLsizei(w), GLsizei(h), 0, GL_DEPTH_STENCIL,
+                 GL_UNSIGNED_INT_24_8, i == 0 ? words : nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+  }
+  glBindTexture(GL_TEXTURE_2D, GLuint(before));
+  // Against what the source reads back as, which is what the way through memory would upload: a
+  // sampler that does not tell two depths apart (llvmpipe's top two, tests/pica/g_targets) gives
+  // the same for both ways.
+  bool ok = gl_ok() && read_depth_stencil(texture[0], w, h, Scale(), words) &&
+            resample_pass(true, texture[0], Scale(), texture[1], w, h, Scale(), 0, 0, h, -1) &&
+            read_depth_stencil(texture[1], w, h, Scale(), back);
+  glDeleteTextures(2, texture);
+  uint32_t changed = 0, first_changed = 0;
+  for (uint32_t i = 0; ok && i < count; ++i)
+    if (back[i] != words[i] && changed++ == 0) first_changed = i;
+  if (changed != 0) {
+    const uint32_t i = first_changed;
+    snprintf(check_line_, sizeof check_line_,
+             "the resample to another scale is not exact on this GPU: %u of %u values came back "
+             "changed, the first depth 0x%06X stencil 0x%02X as 0x%06X 0x%02X",
+             changed, count, words[i] >> 8, words[i] & 0xFF, back[i] >> 8, back[i] & 0xFF);
+    gl_failure_ = check_line_;
+    ok = false;
+  }
+  if (!ok && gl_failure_ == nullptr) gl_failure_ = "the resample's check failed in GL";
+  free(words);
+  free(back);
+  return ok;
+}
+
+bool Targets::resample_model() {
+  if (resample_model_ != -1) return resample_model_ >= 0;
+  if (!depth_model()) {
+    gl_failure_ = nullptr;  // the read-back that needs it names it
+    return false;
+  }
+  for (int m = 0; m < 3; ++m) {
+    resample_model_ = m;
+    // Depths over the whole range, the last one 0xFFFFFF.
+    if (resample_sample(0, 65536, 257) && resample_sample(0xFFFF00, 256, 1)) return true;
+    gl_failure_ = nullptr;
+  }
+  resample_model_ = -2;
+  return false;
+}
+
+bool Targets::resample_check(uint32_t first, uint32_t count, uint32_t step) {
+  held();  // the pipeline's held draw first (before_gl)
+  gl_failure_ = nullptr;
+  return depth_model() && resample_model() && resample_sample(first, count, step);
+}
+
 Targets::~Targets() {
   if (pack_vao_ != 0) {
     glDeleteProgram(pack_program_[0]);
@@ -515,6 +736,7 @@ Targets::~Targets() {
     glDeleteProgram(transfer_copy_program_);
     glDeleteProgram(transfer_down2_program_);
     glDeleteProgram(down_program_);
+    for (uint32_t p : resample_program_) glDeleteProgram(p);
     glDeleteVertexArrays(1, &pack_vao_);
     glDeleteTextures(kPacks, pack_texture_);
     glDeleteFramebuffers(kPacks, pack_fbo_);
@@ -661,6 +883,44 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
             (from[b] < 0 || x.aside))
           from[b] = u;
       }
+    // Else one of another scale, its values resampled in GL to what the way through memory would
+    // give (resample()). Not when that way has other bytes to bring to memory there first, and
+    // not where memory is current and a clear gives the whole buffer.
+    const char* refused[2] = {nullptr, nullptr};
+    for (int b = 0; apart && b < 2; ++b) {
+      if (use[b] >= 0 || from[b] >= 0) continue;
+      for (int u = 0; u < kSurfaces; ++u) {
+        const Surface& x = surf_[u];
+        if (!x.held || x.depth != (b == 1) || x.addr != new_at[b] || x.width != w || x.height == h ||
+            (x.scale.xn == scale.xn && x.scale.xd == scale.xd && x.scale.yn == scale.yn &&
+             x.scale.yd == scale.yd))
+          continue;
+        const uint32_t n = h < x.height ? h : x.height;
+        if (uint64_t(h - n) * scale.yn % scale.yd != 0 || uint64_t(n) * scale.yn % scale.yd != 0) {
+          refused[b] = "its shared rows do not end on a GL row";
+          continue;
+        }
+        bool other = false;
+        for (int k = 0; k < kSurfaces; ++k)
+          other |= k != u && surf_[k].held && surf_[k].unwritten &&
+                   overlap(surf_[k].addr, uint64_t(surf_[k].width) * surf_[k].height * 4, new_at[b],
+                           bytes);
+        for (const Output& o : output_) other |= o.owed && overlap(o.addr, o.bytes, new_at[b], bytes);
+        for (const Copy& c : copy_) other |= c.owed && overlap(c.addr, c.bytes, new_at[b], bytes);
+        if (other) {
+          refused[b] = "other bytes are owed to memory there";
+          continue;
+        }
+        if (!x.aside && !x.unwritten && clear_word(new_at[b], uint32_t(bytes), b == 1, nullptr))
+          continue;
+        if (b == 1 && !resample_model()) {
+          refused[b] = "no depth conversion for a resample";
+          continue;
+        }
+        if (from[b] < 0 || x.aside) from[b] = u;
+      }
+      if (from[b] >= 0) refused[b] = nullptr;  // what kept another candidate from it
+    }
     // Set-aside copies that stay owed to VRAM across this bind: the same buffer used again as
     // it is, or another height whose new buffer does not load its rows from VRAM (it reuses a
     // held buffer or takes the rows both have from a held or set-aside one in GL).
@@ -668,11 +928,12 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
       const Surface& x = surf_[u];
       if (!x.held || !x.aside) continue;
       for (int b = 0; apart && !keep[u] && b < 2; ++b) {
-        if (x.depth != (b == 1) || x.addr != new_at[b] || x.width != w ||
-            x.scale.xn != scale.xn || x.scale.xd != scale.xd || x.scale.yn != scale.yn ||
-            x.scale.yd != scale.yd)
-          continue;
-        if (x.height == h ? use[b] >= 0 : use[b] >= 0 || from[b] >= 0) keep[u] = true;
+        if (x.depth != (b == 1) || x.addr != new_at[b] || x.width != w) continue;
+        // One of another scale only where it is the source itself or nothing is loaded.
+        const bool same = x.scale.xn == scale.xn && x.scale.xd == scale.xd &&
+                          x.scale.yn == scale.yn && x.scale.yd == scale.yd;
+        if (x.height == h ? use[b] >= 0 : use[b] >= 0 || (same ? from[b] >= 0 : from[b] == u))
+          keep[u] = true;
       }
     }
     // Other buffers held that share a byte with the new ones go to VRAM first, and are no longer
@@ -785,14 +1046,14 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
         // of it, and the shared rows are then copied over it. Depth only at 0 or 0xFFFFFF, as for
         // a fill of a held buffer (sync()).
         bool cleared = false;
+        // The stencil value the rows taken here and from the other buffer have, -2 none yet.
+        int stencil = -2;
+        const auto also = [&stencil](int s) { stencil = stencil == -2 || stencil == s ? s : -1; };
         if (rows != 0 && rows % 8 == 0 && (h - rows) % 8 == 0) {
-          const uint8_t* from_vram =
-              vram_ + (x.addr - pica::kVramPhysical) + size_t(h - rows) * w * 4;
           const size_t n = size_t(rows) * w * 4;
           uint32_t v;
-          memcpy(&v, from_vram, 4);
-          if (memcmp(from_vram, from_vram + 4, n - 4) == 0 &&
-              (b == 0 || (v & 0xFFFFFF) == 0 || (v & 0xFFFFFF) == 0xFFFFFF)) {
+          if (clear_word(x.addr + uint32_t(size_t(h - rows) * w * 4), uint32_t(n), b == 1, &v)) {
+            if (b == 1) also(int(v >> 24));
             profile::Scope scope(profile::kLoad);
             x.due = x.one_value = true, x.value = b == 0 ? to_gl(v, true) : v;
             x.content = ++contents_;
@@ -813,6 +1074,10 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
         }
         // Counted as resized in GL however the rows came (profile.h).
         if (shared && profile::on) ++profile::gl_resizes;
+        if (shared && b == 1) {
+          const Surface& f = surf_[from[b]];
+          also(f.due || f.one_value ? int(f.value >> 24) : f.stencil);
+        }
         if (shared && !x.one_value) {
           Surface& f = surf_[from[b]];
           const uint32_t n = h < f.height ? h : f.height;
@@ -823,17 +1088,27 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
             part[b] = {f.value, below, both};
           } else {
             if (!realize(f)) return 0x111;
-            glcompat::copy_image_sub_data(
-                f.texture, GL_TEXTURE_2D, 0, 0, int32_t((f.height - n) * scale.yn / scale.yd), 0,
-                x.texture, GL_TEXTURE_2D, 0, 0, int32_t(below), 0, int32_t(gw), int32_t(both), 1);
-            profile::record(profile::kGlCopies, "%s rows of another height %ux%u",
-                            b == 0 ? "colour" : "depth", gw, both);
+            if (f.scale.xn == scale.xn && f.scale.xd == scale.xd && f.scale.yn == scale.yn &&
+                f.scale.yd == scale.yd) {
+              glcompat::copy_image_sub_data(
+                  f.texture, GL_TEXTURE_2D, 0, 0, int32_t((f.height - n) * scale.yn / scale.yd), 0,
+                  x.texture, GL_TEXTURE_2D, 0, 0, int32_t(below), 0, int32_t(gw), int32_t(both), 1);
+              profile::record(profile::kGlCopies, "%s rows of another height %ux%u",
+                              b == 0 ? "colour" : "depth", gw, both);
+            } else {
+              if (b == 1) f.stencil = f.one_value ? int(f.value >> 24) : f.stencil;
+              if (!resample(f, x, below, both)) return 0x111;
+              profile::record(profile::kGlCopies, "%s rows of another height and scale %ux%u%s",
+                              b == 0 ? "colour" : "depth", gw, both,
+                              b == 1 && f.stencil < 0 ? ", stencil bit by bit" : "");
+            }
             // A clear of the whole buffer would undo the copy: only the rows below it.
             if (cleared) part[b] = {x.value, 0, below}, x.due = false;
             x.one_value = false;
           }
         }
         if (rows == 0 || cleared) {
+          if (b == 1) x.stencil = stencil < 0 ? -1 : stencil;
           x.held = true;
           x.changed = x.unwritten = false;
           continue;
@@ -843,6 +1118,14 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
         profile::Scope scope(profile::kLoad);
         profile::record_load(cause, b == 1, uint64_t(w) * rows * 4);
         copy(vram_ + (x.addr - pica::kVramPhysical), linear, w, h, b == 0, false, rows);
+        profile::record(profile::kUploadedLoads, "%s %ux%u, %u rows: %s%s%s",
+                        b == 0 ? "colour" : "depth", w, h, rows, profile::load_cause_name(cause),
+                        refused[b] != nullptr ? ", another scale: " : "",
+                        refused[b] != nullptr ? refused[b] : "");
+        if (b == 1) {
+          for (size_t i = 0; i < size_t(w) * rows && stencil != -1; ++i) also(int(linear[i] & 0xFF));
+          x.stencil = stencil < 0 ? -1 : stencil;
+        }
         if (big != linear) upscale(linear, w, big, gw, grows, scale);
         glBindTexture(GL_TEXTURE_2D, x.texture);
         if (b == 0)
@@ -924,6 +1207,16 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
   return 0x111;
 }
 
+bool Targets::clear_word(uint32_t addr, uint32_t size, bool depth, uint32_t* word) const {
+  const uint8_t* from = vram_ + (addr - pica::kVramPhysical);
+  uint32_t v;
+  memcpy(&v, from, 4);
+  if (memcmp(from, from + 4, size - 4) != 0) return false;
+  if (depth && (v & 0xFFFFFF) != 0 && (v & 0xFFFFFF) != 0xFFFFFF) return false;
+  if (word != nullptr) *word = v;
+  return true;
+}
+
 void Targets::allocate(Surface& x, bool depth, uint32_t gw, uint32_t gh) {
   if (x.texture == 0) glGenTextures(1, &x.texture);
   if (x.gw != gw || x.gh != gh || x.depth != depth) {
@@ -947,6 +1240,7 @@ void Targets::allocate(Surface& x, bool depth, uint32_t gw, uint32_t gh) {
   x.depth = depth, x.gw = gw, x.gh = gh;
   x.content = ++contents_;  // what the caller puts there
   x.due = false;
+  x.stencil = -1;
 }
 
 bool Targets::set_aside(int u, const int keep[2], const bool* keep_surf, const char* why) {
@@ -986,6 +1280,7 @@ bool Targets::set_aside(int u, const int keep[2], const bool* keep_surf, const c
   a.changed = false;
   a.one_value = x.one_value, a.value = x.value;
   a.content = x.content;
+  a.stencil = x.stencil;
   a.used = x.used, a.pair = 0;
   x.unwritten = false;
   if (profile::on) ++profile::gl_asides;
@@ -1028,6 +1323,7 @@ void Targets::drawn(Set& s, const pica::Framebuffer& fb) {
     Surface& u = surf(s, b);
     u.changed |= write[b];
     u.one_value &= !write[b];
+    if (b == 1 && fb.stencil_write && fb.stencil_test) u.stencil = -1;
     if (write[b]) u.content = ++contents_;
   }
 }
@@ -1229,6 +1525,7 @@ bool Targets::sync_held(uint32_t addr, uint32_t size, bool write, const uint8_t*
       // Nothing in GL yet: the next fill or a new load mostly comes before any use.
       u.due = u.one_value = true, u.value = u.depth ? v : to_gl(v, true);
       u.content = ++contents_;
+      u.stencil = u.depth ? int(v >> 24) : -1;
       u.unwritten = false;
       filled[k] = true;
       if (profile::on) ++profile::gl_fills;
@@ -2091,6 +2388,7 @@ bool Targets::clear_depth(Surface& u, uint32_t word, bool loading, uint32_t in, 
   ++restores_;  // state_restores()
   ok = loading || (gl_ok() && ok);
   u.one_value = ok, u.value = word;
+  u.stencil = ok && (rows == 0 || u.stencil == int(word >> 24)) ? int(word >> 24) : -1;
   u.content = ++contents_;
   if (!ok) gl_failure_ = "clearing a depth buffer for a fill failed in GL";
   return ok;
