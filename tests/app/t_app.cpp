@@ -2803,6 +2803,33 @@ int main(int argc, char** argv) {
     check(fake::log_lines("MEASURE gpu done, top: no completion times") == 1 &&
               fake::log_lines("MEASURE gpu done, bottom: no completion times") == 1,
           "a display without completion times does not say so on the gpu done lines");
+// The latency of the queued pictures, and the panels' phase: the fake display shows both
+// screens on the same refreshes.
+    for (const char* screen : kScreens) {
+      char prefix[80];
+      snprintf(prefix, sizeof prefix, "MEASURE latency, %s: ", screen);
+      const char* l = fake::log_wait(prefix, 0);
+      unsigned m = 0, on = 0;
+      double v[4] = {}, off = 9;
+      check(l != nullptr &&
+                sscanf(l + strlen(prefix), "%u new pictures; ms to the panel from the swap: p50 "
+                       "%lf p95 %lf, from the frame's receive: p50 %lf p95 %lf; present - queued "
+                       "refresh of the pictures shown at it: mean %lf ms of %u", &m, &v[0], &v[1],
+                       &v[2], &v[3], &off, &on) == 7,
+            "no MEASURE latency line with its fields");
+      check(m >= 60 && on >= 60 && off == 0.0 && v[0] > 0 && v[2] >= v[0],
+            "the latency line's values do not fit the fake display");
+    }
+    double phase = 9, low = 9, high = 9;
+    unsigned pairs = 0;
+    const char* pl = fake::log_wait("MEASURE panels: ", 0);
+    check(pl != nullptr &&
+              sscanf(pl, "MEASURE panels: the bottom screen's presents are %lf ms after the "
+                     "top's, modulo the refresh (mean of %u; from %lf to %lf ms)", &phase, &pairs,
+                     &low, &high) == 4,
+          "no MEASURE panels line with its fields");
+    check(pairs >= 60 && phase > -0.05 && phase < 0.05 && low > -0.05 && high < 0.05,
+          "the panels' phase is not 0 on a display that shows both on the same refreshes");
   } else if (strcmp(g_case, "measure-gpu-margin") == 0 ||
              strcmp(g_case, "measure-gpu-margin-1x") == 0) {
 // A presentation time is the composition's start, at least the margin after the swap, plus

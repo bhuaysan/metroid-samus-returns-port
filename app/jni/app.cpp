@@ -674,7 +674,19 @@ struct DisplayClock {
     QueuePhase qp;
     int64_t given = 0;
     int64_t queued_at = 0; // when queue_picture chose the refresh of the picture about to be swapped
+    // In a profiled run, from a new picture's swap ([0]) and from its frame's receive by the app
+    // ([1]) to its present time, in kDoneBin steps: the latency a queue adds.
+    uint32_t latency_hist[2][kDoneBins] = {};
+    uint64_t latency_n = 0;
+    // The queued pictures shown within half a period of their queued refresh: the sum of their
+    // present time less that refresh.
+    int64_t off_sum = 0;
+    uint64_t off_n = 0;
   } screen[2];
+  // In a profiled run, the two panels' phase: each new picture's present time on the bottom less
+  // the last one's on the top, modulo the top's measured refresh, in (-half, +half] of it.
+  int64_t panel_sum = 0, panel_min = 0, panel_max = 0;
+  uint64_t panel_n = 0;
 
   void open(const char* egl_ext) {
     const platform::DisplayTimes times = platform::display_times(egl_ext);
@@ -760,7 +772,10 @@ struct DisplayClock {
       memset(c.cause_hist, 0, sizeof c.cause_hist);
       c.gpu_comp = c.device_comp = c.comp_unknown = c.again = c.comp_failed = 0;
       c.qp.clear();
+      memset(c.latency_hist, 0, sizeof c.latency_hist);
+      c.latency_n = 0, c.off_sum = 0, c.off_n = 0;
     }
+    panel_sum = panel_min = panel_max = 0, panel_n = 0;
     late_lines = 0;
     at[0] = at[1] = LateAcc();
     added[0] = added[1] = -1;
@@ -841,6 +856,7 @@ struct DisplayClock {
             late_line(i, p, t, c.last + vb * kRefresh, rr - vb);
         }
         c.last = t, c.last_frame = p.frame;
+        if (profile_has(core::kProfileOffClock)) timed(i, p, t);
         if (p.target != 0) {
           if (t < p.target - kRefresh / 2) ++c.earlier;
           else if (t > p.target + kRefresh / 2) ++c.later;
@@ -855,6 +871,39 @@ struct DisplayClock {
       }
       c.head = (c.head + 1) % kRing, --c.count;
     }
+  }
+  // Picture p of screen i was shown at t: its latency, its distance from the queued refresh, and
+  // on the bottom the panels' phase.
+  void timed(int i, const Picture& p, int64_t t) {
+    Screen& c = screen[i];
+    const int64_t from[2] = {p.swap, int64_t(p.recv)};
+    for (int k = 0; k < 2; ++k) {
+      const int64_t b = t < from[k] ? 0 : (t - from[k]) / kDoneBin;
+      ++c.latency_hist[k][b >= kDoneBins ? kDoneBins - 1 : b];
+    }
+    ++c.latency_n;
+    if (p.target != 0 && t - p.target <= kRefresh / 2 && p.target - t <= kRefresh / 2)
+      c.off_sum += t - p.target, ++c.off_n;
+    const Screen& top = screen[0];
+    if (i != 1 || top.last == 0) return;
+    const int64_t period =
+        top.period_n == 0 ? kRefresh : top.period_ns / int64_t(top.period_n);
+    int64_t d = (t - top.last) % period;
+    if (d > period / 2) d -= period;
+    else if (d <= -(period / 2)) d += period;
+    if (panel_n == 0 || d < panel_min) panel_min = d;
+    if (panel_n == 0 || d > panel_max) panel_max = d;
+    panel_sum += d, ++panel_n;
+  }
+  // The upper edge of the step that holds the share q of the n values of a kDoneBin histogram (ms).
+  static double step_at(const uint32_t* hist, uint64_t n, double q) {
+    const uint64_t want = uint64_t(q * double(n) + 0.999999);
+    uint64_t sum = 0;
+    for (int b = 0; b < kDoneBins; ++b) {
+      sum += hist[b];
+      if (sum >= want && sum > 0) return double((b + 1) * kDoneBin) / 1e6;
+    }
+    return 0;
   }
   // Picture p's GPU completion, once its present time is known (poll()).
   void done(Screen& c, EGLDisplay display, EGLSurface s, const Picture& p) {
@@ -1044,6 +1093,24 @@ struct DisplayClock {
           (unsigned long long)c.comp_failed, (unsigned long long)later, causes,
           (unsigned long long)c.cause[6], missing[0] ? missing : "none");
     }
+    // MEASURE latency, per screen, and the panels' phase (timed()).
+    for (int i = 0; i < 2; ++i) {
+      const Screen& c = screen[i];
+      LOG("MEASURE latency, %s: %llu new pictures; ms to the panel from the swap: p50 %.1f p95 "
+          "%.1f, from the frame's receive: p50 %.1f p95 %.1f; present - queued refresh of the "
+          "pictures shown at it: mean %+.3f ms of %llu",
+          i == 0 ? "top" : "bottom", (unsigned long long)c.latency_n,
+          step_at(c.latency_hist[0], c.latency_n, 0.50),
+          step_at(c.latency_hist[0], c.latency_n, 0.95),
+          step_at(c.latency_hist[1], c.latency_n, 0.50),
+          step_at(c.latency_hist[1], c.latency_n, 0.95),
+          c.off_n == 0 ? 0.0 : double(c.off_sum) / double(c.off_n) / 1e6,
+          (unsigned long long)c.off_n);
+    }
+    LOG("MEASURE panels: the bottom screen's presents are %+.3f ms after the top's, modulo the "
+        "refresh (mean of %llu; from %+.3f to %+.3f ms)",
+        panel_n == 0 ? 0.0 : double(panel_sum) / double(panel_n) / 1e6,
+        (unsigned long long)panel_n, double(panel_min) / 1e6, double(panel_max) / 1e6);
     // MEASURE phase, per screen (QueuePhase).
     for (int i = 0; i < 2; ++i) {
       const Screen& c = screen[i];
