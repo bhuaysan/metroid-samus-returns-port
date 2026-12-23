@@ -4,10 +4,13 @@
 #include <time.h>
 #include <string.h>
 
+#include <algorithm>
+
 #include <unordered_map>
 
 #include "pipelines.h"
 #include "state.h"
+#include "trace.h"
 
 namespace vkgl {
 
@@ -715,6 +718,16 @@ void draw(const Draw& d, const char* call) {
     has.index = index, has.index_at = d.index_at, has.index_type = index_type;
   }
   has.valid = true;
+  if (trace::on) {
+    // Where this draw can write: the viewport within the scissor, in the image's rows.
+    const float y0 = viewport.height < 0 ? viewport.y + viewport.height : viewport.y;
+    const float h = viewport.height < 0 ? -viewport.height : viewport.height;
+    const int32_t sx = scissor.offset.x, sy = scissor.offset.y;
+    trace::draw(uint64_t(d.count) * uint64_t(d.instances),
+                std::max(sx, int32_t(viewport.x)), std::max(sy, int32_t(y0)),
+                std::min(sx + int32_t(scissor.extent.width), int32_t(viewport.x + viewport.width)),
+                std::min(sy + int32_t(scissor.extent.height), int32_t(y0 + h)));
+  }
 
   if (capturing) {
     const vkgl::Range& r = ctx.tf[0];

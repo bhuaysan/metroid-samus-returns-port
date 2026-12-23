@@ -18,6 +18,8 @@
 #include <mutex>
 #include <thread>
 
+#include "trace.h"
+
 namespace vkgl {
 
 Functions vk;
@@ -601,6 +603,12 @@ VkImageView level_view(Image* im, uint32_t level) {
 void transition(VkCommandBuffer cmd_buffer, Image* im, VkImageLayout layout,
                 VkPipelineStageFlags2 stage, VkAccessFlags2 access, bool write) {
   const bool change = im->layout != layout;
+  if (trace::on) {
+    if (layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) trace::use(im, "then sampled");
+    else if (layout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) trace::use(im, "then copied");
+    else if (layout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL) trace::use(im, "then copied over");
+    else if (layout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR) trace::use(im, "then presented");
+  }
   VkPipelineStageFlags2 src_stage;
   VkAccessFlags2 src_access = im->write_access;
   if (write || change) {

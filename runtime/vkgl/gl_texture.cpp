@@ -5,6 +5,7 @@
 #include <unordered_map>
 
 #include "state.h"
+#include "trace.h"
 
 namespace vkgl {
 namespace {
@@ -85,8 +86,10 @@ void upload(Context& ctx, Image* im, uint32_t level, uint32_t x, uint32_t y, uin
     copy[n].imageSubresource.aspectMask = VK_IMAGE_ASPECT_STENCIL_BIT;
     ++n;
   }
+  if (trace::on) trace::copy_begin(c, "upload", im, w, h);
   vk.vkCmdCopyBufferToImage(c, at.buffer, im->handle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, n,
                             copy);
+  if (trace::on) trace::copy_end(c);
   transition(c, im, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
              VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, false);
   ++g_stats.uploads;
@@ -488,7 +491,9 @@ void glCopyImageSubData(GLuint src, GLenum src_target, GLint src_level, GLint sr
   copy.srcOffset = {src_x, src_y, 0};
   copy.dstOffset = {dst_x, dst_y, 0};
   copy.extent = {uint32_t(w), uint32_t(h), 1};
+  if (trace::on) trace::copy_begin(c, "image copy", b, uint32_t(w), uint32_t(h));
   vk.vkCmdCopyImage(c, a->handle, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, b->handle,
                     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+  if (trace::on) trace::copy_end(c);
   a->used = b->used = serial();
 }

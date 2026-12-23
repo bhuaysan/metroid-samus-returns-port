@@ -2998,6 +2998,9 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
 // through runtime/pica and the GL calls it queues, not their completion on the GPU).
   uint64_t* work = static_cast<uint64_t*>(malloc(max_times * sizeof(uint64_t)));
   size_t ntimes = 0, nwork = 0;
+#ifdef MSR_VULKAN
+  uint32_t traced = 0;  // the frames of the measured window, for the pass table
+#endif
   // The measured frames' app stages (ns): the wait for the frame, the screens' textures, the
   // present before the swaps, the swaps; the replay's own are profile::ns.
   uint64_t app_wait = 0, app_shown = 0, app_present = 0, app_swap = 0;
@@ -3294,6 +3297,15 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       sched.scan(), clock.threads = sched.n; // threads the guest started since
     }
     if (counted) app_wait += w0 - wait0, causes.wait += w0 - wait0, window.wait += w0 - wait0;
+#ifdef MSR_VULKAN
+    // --ei profile 3: profile 1, and the GPU's passes of 60 frames as a table
+    // (runtime/vkgl/trace.h).
+    // Frames 5000-5059: the same pictures in every run from the quick savestate.
+    if (g_opt.profile == 3 && k >= 5000 && traced < 2) {
+      if (traced == 0) vkgl::trace_passes(60), traced = 1;
+      else vkgl::trace_frame(), traced = k >= 5060 ? 2 : 1;
+    }
+#endif
     if (counted) gpu_timer.start();
 // this frame's publish time (boundary.h), and the replay's stages for the LATE lines.
     const uint64_t pub = boundary::published_ns(m, k);
