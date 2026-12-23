@@ -261,6 +261,50 @@ void check_late_pixels(const Scene& s) {
   CHECK(pixel[9] == 0xFFFFFFFF);
 }
 
+// Draws with no read-back and no present after some that wait for their pipelines: the
+// submission is held for those, but not past the bound (gl_framebuffer.cpp, #318). Two targets
+// that share no image are drawn into two at a time, so that a pass is set aside (#308) when it is
+// reached.
+constexpr int kBound = 4096;  // gl_framebuffer.cpp's kOpenDraws
+
+void bound_draws(const Scene& s) {
+  GLuint colour, other;
+  glGenRenderbuffers(1, &colour);
+  glBindRenderbuffer(GL_RENDERBUFFER, colour);
+  glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, 4, 4);
+  glGenFramebuffers(1, &other);
+  glBindFramebuffer(GL_FRAMEBUFFER, other);
+  glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, colour);
+  glClear(GL_COLOR_BUFFER_BIT);
+  const auto at = [&](GLuint fbo, int pixel, int program) {
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glViewport(pixel % 4, pixel / 4, 1, 1);
+    glUseProgram(s.program[program]);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+  };
+  glDisable(GL_BLEND);
+  at(s.fbo[0], 10, 0), at(other, 10, 1);  // yellow, cyan
+  const auto some = [&](int n) {
+    for (int i = 0; i < n; ++i) at(i & 2 ? other : s.fbo[0], 11, 0);
+  };
+  some(kBound / 2);
+  CHECK(vkgl::stats().submits == 0);  // held, as long as the submission is small
+  some(3 * kBound);
+  const vkgl::Stats& n = vkgl::stats();
+  CHECK(n.submits >= 3 && n.submits <= 4);
+  // Added to what was there before the submissions: both white.
+  glEnable(GL_BLEND), glBlendFunc(GL_ONE, GL_ONE);
+  at(s.fbo[0], 10, 1), at(other, 10, 0);
+  glDisable(GL_BLEND);
+  glViewport(0, 0, 4, 4);
+  for (const GLuint fbo : {s.fbo[0], other}) {
+    uint32_t pixel[2] = {};
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glReadPixels(2, 2, 2, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+    CHECK(pixel[0] == 0xFFFFFFFF && pixel[1] == 0xFF00FFFF);
+  }
+}
+
 // --- the runs ------------------------------------------------------------------------------------
 
 void open_gl() {
@@ -394,6 +438,14 @@ int phase(const std::string& name) {
     const vkgl::PipelineTimes t = vkgl::take_pipeline_times();
     CHECK(t.made == kPipelines - 1 && t.held >= 1 && t.longest_held_ns > 0 && t.waits == 0);
     CHECK(vkgl::stats().pipelines == kPipelines);
+  } else if (name == "late-bound") {
+    const Scene s = scene(true);
+    gate_threads();
+    late_draws(s);
+    while (g_entered.load() == 0) usleep(1000);
+    g_open_on_main = true;
+    bound_draws(s);
+    check_late_pixels(s);
   } else if (name == "late-off" || name == "late-query") {
     // No threads, or a query counting: each is made in its draw.
     const Scene s = scene(true);
@@ -520,6 +572,7 @@ int main(int argc, char** argv) {
   run("again");
   run("late");
   run("late-delete");
+  run("late-bound");
   run("late-off");
   run("late-query");
   run("late-exit");

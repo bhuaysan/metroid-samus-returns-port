@@ -258,6 +258,7 @@ struct LateDraw {
 void late_begin();
 void late_end(const LateDraw& draw);
 bool late_pending();  // the open submission holds such draws
+uint64_t open_draws();  // draws since the last submit()
 // Two passes recorded side by side, each in a command buffer of its own (gl_framebuffer.cpp).
 // park_buffer(): the current buffer, with its pass open, waits; cmd() is a further one, which
 // runs after it. swap_buffers(): cmd() and the waiting one change places; which runs first stays.
