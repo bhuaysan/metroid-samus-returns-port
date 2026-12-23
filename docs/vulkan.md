@@ -95,6 +95,10 @@ On the RG DS (2026-12-23):
 - GL calls record into the command buffer of the open submission. A render pass opens at the
   first draw or clear into a framebuffer and closes when the framebuffer changes, when one of its
   images is read, or at a submit. A clear at a pass's start is a load operation.
+  Draws that move to a framebuffer sharing no image with the running pass do not close it: it is
+  set aside and the two are recorded side by side, a command buffer each (#308). Anything else
+  closes both. Not while an occlusion query runs or passes are timed or traced, and not for the
+  window.
 - Each submission has a second command buffer that runs before the first, for uploads into
   images the open submission has not used yet, so an upload does not close a pass.
 - A submission is a slot of a ring. Everything it uses (memory ranges, descriptor sets, deleted
