@@ -6,26 +6,15 @@
 
 #include <unordered_map>
 
+#include "pipelines.h"
 #include "state.h"
 
 namespace vkgl {
+
+static_assert(kPipelineAttribs == kAttribs && kPipelineColours == kColours);
+
 namespace {
 
-// Everything of a draw's pipeline that is not its two shaders or dynamic state.
-struct Key {
-  uint8_t format[kAttribs];  // VkFormat of each input of the vertex stage, in their order
-  uint8_t colour[kColours];
-  uint8_t depth, topology;
-  uint32_t blend;  // factors and equations
-  uint8_t masks, blend_on, capture, colours;
-};
-static_assert(sizeof(Key) == 28, "no padding: the key is hashed and compared as bytes");
-
-uint64_t fnv(const void* p, size_t n) {
-  uint64_t h = 0xCBF29CE484222325u;
-  for (size_t i = 0; i < n; ++i) h = (h ^ static_cast<const uint8_t*>(p)[i]) * 0x100000001B3u;
-  return h;
-}
 template <class T>
 struct Bytes {
   size_t operator()(const T& k) const { return size_t(fnv(&k, sizeof k)); }
@@ -40,6 +29,7 @@ struct SetKey {
 // A vertex and a fragment stage that draw together.
 struct Linkage {
   uint64_t vs_id, fs_id;
+  uint64_t vs_hash, fs_hash;  // of the stages' GLSL (PipelineId)
   VkShaderModule fragment = VK_NULL_HANDLE, capture = VK_NULL_HANDLE;
   std::unordered_map<Key, VkPipeline, Bytes<Key>, Bytes<Key>> pipelines;
   Key last;
@@ -110,6 +100,8 @@ Linkage* linkage_of(Program* v, Program* f) {
     stop("glDraw", "with stages that do not join: %s", log.c_str());
   Linkage* l = new Linkage;
   l->vs_id = v->id, l->fs_id = f->id;
+  const std::string &vg = v->stage[0].module.source, &fg = f->stage[1].module.source;
+  l->vs_hash = fnv(vg.data(), vg.size()), l->fs_hash = fnv(fg.data(), fg.size());
   l->fragment = make_module(spirv);
   if (v->stage[0].handle == VK_NULL_HANDLE)
     v->stage[0].handle = make_module(v->stage[0].module.spirv);
@@ -187,23 +179,25 @@ uint32_t equation(GLenum e) {
   }
 }
 
-VkPipeline make_pipeline(const Linkage& l, const Program& v, const Key& k) {
-  const Module& vm = v.stage[0].module;
+}  // namespace
+
+VkPipeline make_pipeline(VkShaderModule vertex, VkShaderModule fragment,
+                         const std::vector<Variable>& inputs, const Key& k, VkResult* result) {
   VkPipelineShaderStageCreateInfo stages[2] = {
       {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO},
       {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO}};
   stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
-  stages[0].module = k.capture ? l.capture : v.stage[0].handle;
+  stages[0].module = vertex;
   stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-  stages[1].module = l.fragment;
+  stages[1].module = fragment;
   stages[0].pName = stages[1].pName = "main";
 
   VkVertexInputBindingDescription bindings[kAttribs] = {};
   VkVertexInputAttributeDescription attributes[kAttribs] = {};
-  const uint32_t n = uint32_t(vm.inputs.size());
+  const uint32_t n = uint32_t(inputs.size());
   for (uint32_t i = 0; i < n; ++i) {
     bindings[i] = {i, 0, VK_VERTEX_INPUT_RATE_VERTEX};
-    attributes[i] = {vm.inputs[i].location, i, VkFormat(k.format[i]), 0};
+    attributes[i] = {inputs[i].location, i, VkFormat(k.format[i]), 0};
   }
   VkPipelineVertexInputStateCreateInfo vi = {
       VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
@@ -260,13 +254,30 @@ VkPipeline make_pipeline(const Linkage& l, const Program& v, const Key& k) {
   ci.pRasterizationState = &rs, ci.pMultisampleState = &ms, ci.pDepthStencilState = &ds;
   ci.pColorBlendState = &cb, ci.pDynamicState = &dy;
   ci.layout = dev.layout;
-  VkPipeline p;
+  VkPipeline p = VK_NULL_HANDLE;
+  *result = vk.vkCreateGraphicsPipelines(dev.device, dev.cache, 1, &ci, nullptr, &p);
+  if (*result != VK_SUCCESS) return VK_NULL_HANDLE;
+  count_pipeline();
+  return p;
+}
+
+namespace {
+
+// The draw's pipeline: the one made ahead or by an earlier draw, else made now.
+VkPipeline pipeline_of(const Linkage& l, const Program& v, const Program& f, const Key& k) {
+  PipelineId id = {l.vs_hash, l.fs_hash, k};
+  if (k.capture) id.vertex = fnv(v.capture.data(), v.capture.size() * 4);
+  VkPipeline p = VK_NULL_HANDLE;
+  if (pipeline_take(id, &p)) return p;
   timespec t0, t1;
   clock_gettime(CLOCK_MONOTONIC, &t0);
-  check(vk.vkCreateGraphicsPipelines(dev.device, dev.cache, 1, &ci, nullptr, &p),
-        "vkCreateGraphicsPipelines");
+  VkResult result;
+  p = make_pipeline(k.capture ? l.capture : v.stage[0].handle, l.fragment,
+                    v.stage[0].module.inputs, k, &result);
+  check(result, "vkCreateGraphicsPipelines");
   clock_gettime(CLOCK_MONOTONIC, &t1);
-  count_pipeline(uint64_t((t1.tv_sec - t0.tv_sec) * 1000000000ll + (t1.tv_nsec - t0.tv_nsec)));
+  pipeline_made(id, p, uint64_t((t1.tv_sec - t0.tv_sec) * 1000000000ll + (t1.tv_nsec - t0.tv_nsec)),
+                v.stage[0].module.source, f.stage[1].module.source);
   ++g_stats.pipelines;
   return p;
 }
@@ -536,7 +547,7 @@ void draw(const Draw& d, const char* call) {
     if (found != l->pipelines.end()) {
       pipeline = found->second;
     } else {
-      pipeline = make_pipeline(*l, *v, key);
+      pipeline = pipeline_of(*l, *v, *f, key);
       l->pipelines.emplace(key, pipeline);
     }
     l->last = key, l->last_pipeline = pipeline;
@@ -753,7 +764,6 @@ void forget_program(uint64_t id) {
       ++it;
       continue;
     }
-    for (const auto& p : l->pipelines) drop_pipeline(p.second);
     drop_shader(l->fragment);
     if (l->capture != VK_NULL_HANDLE) drop_shader(l->capture);
     if (g_linkage == l) g_linkage = nullptr;

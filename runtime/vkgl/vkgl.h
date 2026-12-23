@@ -17,20 +17,42 @@ struct Stats {
 };
 const Stats& stats();
 
-// The pipelines made since the last call, and the longest one's time.
+// The pipelines the draws made since the last call: how many, the longest one's time, how many of
+// them were in the list (and not made ahead), and the draws that waited for one a thread of
+// start_pipelines() was making.
 struct PipelineTimes {
-  uint64_t made, longest_ns, all_ns;
+  uint64_t made, longest_ns, all_ns, listed, waits, wait_ns, longest_wait_ns;
 };
 PipelineTimes take_pipeline_times();
-void count_pipeline(uint64_t ns);  // vkgl's own
+void count_pipeline();  // vkgl's own
 
-// Writes the pipeline cache's file now, when a pipeline was made since it was last written. Also
-// done every few seconds by a thread of its own, and at exit. From any thread.
+// Writes the pipeline cache's file now, when a pipeline was made since it was last written, and
+// the pipeline list's when it changed. Also done every few seconds by a thread of its own, and at
+// exit. From any thread.
 void save_pipeline_cache();
 
 // The file the VkPipelineCache is read from when the device is opened and written to at exit
-// (also the environment variable VKGL_PIPELINE_CACHE). Before eglInitialize.
-void set_pipeline_cache(const char* path);
+// (also the environment variable VKGL_PIPELINE_CACHE). Before eglInitialize. With `read` false
+// the cache starts empty and the file is only written.
+void set_pipeline_cache(const char* path, bool read = true);
+
+// The file that lists the pipelines the runs made (also VKGL_PIPELINE_LIST). Before
+// eglInitialize. With `read` false the list starts empty.
+void set_pipeline_list(const char* path, bool read = true);
+bool has_pipeline_list();  // vkgl's own
+
+// Makes the pipelines of the list on `threads` threads (once a process; after eglInitialize).
+// wait_pipelines(): true when they are all done, waiting at most `ms`. A draw meanwhile waits
+// only for its own pipeline. stop_pipelines(): no more are started and the threads are ended
+// (also done at exit).
+void start_pipelines(unsigned threads);
+bool wait_pipelines(unsigned ms);
+void stop_pipelines();
+struct PipelinesAhead {
+  uint32_t listed, made, failed;
+  uint64_t ns, longest_ns;  // from start to the last one (0 while running); the longest one's
+};
+PipelinesAhead pipelines_ahead();
 
 // A window's native handle on the host, where the surfaces are VK_EXT_headless_surface's: what
 // eglCreateWindowSurface takes there, and must outlive the surface. On Android it is the

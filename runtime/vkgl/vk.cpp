@@ -3,6 +3,7 @@
 #include <android/log.h>
 #endif
 
+#include "pipelines.h"
 #include "vk.h"
 
 #include <dlfcn.h>
@@ -26,6 +27,7 @@ Stats g_stats;
 namespace {
 
 char g_cache_path[1024] = "";
+bool g_cache_read = true;
 // How often the saving thread looks: an app that is killed keeps what was made before.
 constexpr unsigned kSaveEverySeconds = 10;
 uint64_t g_ids = 0;
@@ -40,8 +42,9 @@ uint64_t now_ns() {
 
 const Stats& stats() { return g_stats; }
 
-void set_pipeline_cache(const char* path) {
+void set_pipeline_cache(const char* path, bool read) {
   snprintf(g_cache_path, sizeof g_cache_path, "%s", path);
+  g_cache_read = read;
 }
 
 namespace {
@@ -108,6 +111,7 @@ void print_stats() {
 
 void at_exit() {
   if (dev.device == VK_NULL_HANDLE) return;
+  stop_pipelines();
   finish();
   drain_presents();
   vk.vkDeviceWaitIdle(dev.device);  // the end of the process: the only one
@@ -145,9 +149,9 @@ void make_layouts() {
 
 void make_cache() {
   const char* env = getenv("VKGL_PIPELINE_CACHE");
-  if (env != nullptr && env[0] != '\0') set_pipeline_cache(env);
+  if (env != nullptr && env[0] != '\0') set_pipeline_cache(env, true);
   std::vector<uint8_t> data;
-  if (g_cache_path[0] != '\0') {
+  if (g_cache_path[0] != '\0' && g_cache_read) {
     if (FILE* f = fopen(g_cache_path, "rb")) {
       uint8_t part[65536];
       for (size_t n; (n = fread(part, 1, sizeof part, f)) > 0;)
@@ -337,7 +341,7 @@ bool open_once(const char** why) {
   finish();
   g_stats = Stats();
   atexit(at_exit);
-  if (g_cache_path[0] != '\0')
+  if (g_cache_path[0] != '\0' || has_pipeline_list())
     std::thread([] {
       for (;;) {
         sleep(kSaveEverySeconds);
@@ -360,23 +364,15 @@ bool open_device(const char** why) {
 }
 
 namespace {
-std::atomic<uint64_t> g_made{0}, g_made_all{0}, g_longest{0}, g_all_ns{0};
+std::atomic<uint64_t> g_made_all{0};
 std::mutex g_save_mu;
 uint64_t g_saved = 0;  // g_made_all when the file was last written; under g_save_mu
 }  // namespace
 
-void count_pipeline(uint64_t ns) {
-  g_made.fetch_add(1);
-  g_all_ns.fetch_add(ns);
-  if (ns > g_longest.load()) g_longest.store(ns);  // one thread makes pipelines
-  g_made_all.fetch_add(1);
-}
-
-PipelineTimes take_pipeline_times() {
-  return {g_made.exchange(0), g_longest.exchange(0), g_all_ns.exchange(0)};
-}
+void count_pipeline() { g_made_all.fetch_add(1); }
 
 void save_pipeline_cache() {
+  save_pipeline_list();
   if (g_cache_path[0] == '\0' || dev.cache == VK_NULL_HANDLE) return;
   std::lock_guard<std::mutex> lock(g_save_mu);
   const uint64_t made = g_made_all.load();

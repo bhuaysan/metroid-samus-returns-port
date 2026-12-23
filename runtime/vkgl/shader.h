@@ -60,6 +60,7 @@ struct Variable {
 struct Module {
   Stage stage;
   std::vector<uint32_t> spirv;
+  std::string source;  // the GLSL it was compiled from (the pipeline list keeps it)
   std::vector<Uniform> uniforms;
   uint32_t uniform_bytes = 0;  // the size of the stage's block of loose uniforms, 0 when none
   std::vector<Sampler> samplers;
