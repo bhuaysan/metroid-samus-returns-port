@@ -340,6 +340,8 @@ endforeach()
 
 # The Vulkan renderer's shaders (runtime/vkgl/shader.h).
 include(runtime/vkgl/shader.cmake)
+# vkgl: the renderer's GL half on Vulkan (runtime/vkgl/vkgl.cmake).
+include(runtime/vkgl/vkgl.cmake)
 
 # Optional guest target. With tools/build-guest.sh and an NDK compiler present,
 # build/guest/guest is part of ALL; without either one the target is simply absent, so the
