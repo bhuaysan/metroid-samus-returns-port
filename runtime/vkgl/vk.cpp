@@ -261,6 +261,16 @@ bool open_once(const char** why) {
   vk.vkGetDeviceQueue(dev.device, dev.family, 0, &dev.queue);
   make_layouts();
   make_cache();
+  // One barrier submitted and waited for before at_exit() is registered: a layer's statics that
+  // the first barrier and the first wait construct are then destroyed after at_exit() has run, not
+  // before (the validation layer's synchronisation check crashed there).
+  VkMemoryBarrier2 barrier = {VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+  barrier.srcStageMask = barrier.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+  VkDependencyInfo dependency = {VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+  dependency.memoryBarrierCount = 1, dependency.pMemoryBarriers = &barrier;
+  vk.vkCmdPipelineBarrier2(cmd(), &dependency);
+  finish();
+  g_stats = Stats();
   atexit(at_exit);
   return true;
 }

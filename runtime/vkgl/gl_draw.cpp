@@ -240,7 +240,9 @@ VkPipeline make_pipeline(const Linkage& l, const Program& v, const Key& k) {
       VK_DYNAMIC_STATE_BLEND_CONSTANTS,    VK_DYNAMIC_STATE_RASTERIZER_DISCARD_ENABLE,
       VK_DYNAMIC_STATE_VERTEX_INPUT_BINDING_STRIDE};
   VkPipelineDynamicStateCreateInfo dy = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-  dy.dynamicStateCount = sizeof dynamic / sizeof *dynamic, dy.pDynamicStates = dynamic;
+  // The stride (the last) only with vertex inputs: without, no draw binds buffers to set it.
+  dy.dynamicStateCount = sizeof dynamic / sizeof *dynamic - (n == 0 ? 1 : 0);
+  dy.pDynamicStates = dynamic;
   VkPipelineRenderingCreateInfo ri = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
   ri.colorAttachmentCount = k.colours, ri.pColorAttachmentFormats = formats;
   ri.depthAttachmentFormat = ri.stencilAttachmentFormat = VkFormat(k.depth);
@@ -444,6 +446,9 @@ void draw(const Draw& d, const char* call) {
   for (uint32_t i = 0; i < kMaxSamplers; ++i) {
     if (!(used >> i & 1)) continue;
     Image* im = sampled[i].image;
+    // A pass with only a clear left to do has not moved its images yet: end it first, or it
+    // would take this one back to an attachment after the transition below.
+    flush_image(im);
     if (im->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL ||
         !(im->read_stages & VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT)) {
       if (pass_running()) end_pass();
