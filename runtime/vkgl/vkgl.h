@@ -54,6 +54,13 @@ struct PipelinesAhead {
 };
 PipelinesAhead pipelines_ahead();
 
+// A developer's, before start_pipelines() (also the environment variable
+// VKGL_PIPELINE_PROFILE="what[,first[,count]]"): instead of making the listed pipelines on
+// threads, start_pipelines() makes `count` of them from `first` on the calling thread, from empty
+// pipeline caches, and logs where the time went. `what` is a set of bits
+// (gl_pipeline_profile.cpp), 0 for none. They are not kept.
+void set_pipeline_profile(unsigned what, uint32_t first = 0, uint32_t count = 1024);
+
 // A window's native handle on the host, where the surfaces are VK_EXT_headless_surface's: what
 // eglCreateWindowSurface takes there, and must outlive the surface. On Android it is the
 // ANativeWindow.

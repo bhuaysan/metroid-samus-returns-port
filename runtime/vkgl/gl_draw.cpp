@@ -188,7 +188,8 @@ uint32_t equation(GLenum e) {
 }  // namespace
 
 VkPipeline make_pipeline(VkShaderModule vertex, VkShaderModule fragment,
-                         const std::vector<Variable>& inputs, const Key& k, VkResult* result) {
+                         const std::vector<Variable>& inputs, const Key& k, VkResult* result,
+                         PipelineHow* how) {
   VkPipelineShaderStageCreateInfo stages[2] = {
       {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO},
       {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO}};
@@ -263,9 +264,19 @@ VkPipeline make_pipeline(VkShaderModule vertex, VkShaderModule fragment,
   ci.pColorBlendState = &cb, ci.pDynamicState = &dy;
   ci.layout = dev.layout;
   VkPipeline p = VK_NULL_HANDLE;
-  *result = vk.vkCreateGraphicsPipelines(dev.device, dev.cache, 1, &ci, nullptr, &p);
+  VkPipelineCreationFeedbackCreateInfo feedback = {
+      VK_STRUCTURE_TYPE_PIPELINE_CREATION_FEEDBACK_CREATE_INFO};
+  if (how != nullptr) {
+    feedback.pPipelineCreationFeedback = &how->all;
+    feedback.pipelineStageCreationFeedbackCount = 2;
+    feedback.pPipelineStageCreationFeedbacks = how->stage;
+    ri.pNext = &feedback;
+    ci.flags = how->flags;
+  }
+  *result = vk.vkCreateGraphicsPipelines(dev.device, how != nullptr ? how->cache : dev.cache, 1,
+                                         &ci, nullptr, &p);
   if (*result != VK_SUCCESS) return VK_NULL_HANDLE;
-  count_pipeline();
+  if (how == nullptr) count_pipeline();
   return p;
 }
 

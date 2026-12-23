@@ -70,6 +70,7 @@ namespace vkgl {
   X(vkFreeDescriptorSets)            \
   X(vkUpdateDescriptorSets)          \
   X(vkCreatePipelineCache)           \
+  X(vkDestroyPipelineCache)          \
   X(vkGetPipelineCacheData)          \
   X(vkCreateGraphicsPipelines)       \
   X(vkDestroyPipeline)               \

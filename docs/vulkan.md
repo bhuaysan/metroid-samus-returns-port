@@ -40,6 +40,7 @@ The host's tests run on lavapipe (Mesa's software Vulkan).
 | `shader.h`, `shader.cpp` | GLSL ES 3.10 to SPIR-V through glslang, with the reflection GL needs. No Vulkan call. |
 | `vk.h`, `vk.cpp` | libvulkan by `dlopen`, instance, device, memory, the ring of submissions. |
 | `pipelines.h`, `gl_pipelines.cpp` | The pipelines by content, the list of them and the threads that make them before play. |
+| `gl_pipeline_profile.cpp` | A developer's table of where the time of the listed pipelines goes. |
 | `state.h`, `gl_*.cpp` | The GL objects and state, each `gl*` function. |
 | `egl.cpp` | The `egl*` functions: a context without a surface, and window surfaces as swapchains. |
 
@@ -127,6 +128,31 @@ A pipeline made in a draw stalls it: RG DS, in play from a savestate, no `VkPipe
 - The run's END is followed by the count of pipelines made in draws, their longest time, how
   many of them were listed, and the waits. `--ei pipetest 1` runs without reading the cache,
   `2` without the list, `3` without both; the files stay.
+
+Where the time of one cold pipeline goes, RG DS, the listed pipelines of a run (vertex GLSL 6
+to 10 KB, fragment 2 to 6 KB), no guest running, 2026-12-23, ticket #297
+(`--ei pipetest 1+4*what+65536*count`, `set_pipeline_profile`):
+
+| Part | Time |
+| --- | --- |
+| GLSL to SPIR-V, vertex | 30 to 50 ms |
+| GLSL to SPIR-V, fragment | 9 to 22 ms |
+| join, both `vkCreateShaderModule` | under 1 ms |
+| `vkCreateGraphicsPipelines` | 215 to 570 ms |
+| inside it, the vertex stage (creation feedback) | 200 to 540 ms |
+| inside it, the fragment stage | 50 to 180 ms, beside the vertex stage, not after it |
+
+- The same pipeline again from another empty cache costs the same: the driver keeps nothing of
+  its own. From the same cache, the same two shaders with another state cost 0.4 ms, and a
+  vertex stage seen with another fragment stage about 110 ms instead of 500.
+- `VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT` changes nothing: the same times, and the
+  optimised pipeline then comes from the cache.
+- Pipelines that hold each stage with a stand-in for the other (vertex with a constant fragment
+  stage, a vertex stage of zeros with the fragment stage) leave nothing the joint one can use.
+  The vertex stage costs about half when the fragment stage reads none of its outputs.
+- 12 pipelines on 1, 2, 3 and 4 threads: 5.0, 3.6, 2.7 and 2.4 s.
+- spirv-opt (the NDK's SPIRV-Tools) with local passes and no inlining saves 0 to 20 % of the
+  pipeline and itself takes 55 to 125 ms; `DontInline` on the functions changes nothing.
 
 What the Okarina port learned about this order of things on the same GPU family is in its
 document on Vulkan frame pacing; numbers here are only ever this game's on the RG DS.

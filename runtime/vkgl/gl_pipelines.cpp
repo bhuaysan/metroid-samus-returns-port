@@ -75,6 +75,8 @@ struct Store {
   PipelinesAhead ahead = {};
   uint64_t started_ns = 0;
   PipelineTimes times = {};
+  unsigned profile = 0;
+  uint32_t profile_first = 0, profile_count = 0;
 };
 Store& store() {
   // Never destroyed: a thread may still look at it while the process ends.
@@ -350,6 +352,12 @@ void set_pipeline_list(const char* path, bool read) {
   s.read = read;
 }
 
+void set_pipeline_profile(unsigned what, uint32_t first, uint32_t count) {
+  Store& s = store();
+  std::lock_guard<std::mutex> lock(s.mu);
+  s.profile = what, s.profile_first = first, s.profile_count = count;
+}
+
 bool has_pipeline_list() {
   Store& s = store();
   std::lock_guard<std::mutex> lock(s.mu);
@@ -366,6 +374,29 @@ void start_pipelines(unsigned threads) {
   s.started_ns = now_ns();
   load(s);
   s.ahead.listed = uint32_t(s.jobs.size());
+  if (const char* env = getenv("VKGL_PIPELINE_PROFILE")) {
+    s.profile_count = 1024;
+    sscanf(env, "%u,%u,%u", &s.profile, &s.profile_first, &s.profile_count);
+  }
+  if (s.profile != 0) {
+    std::vector<ProfileJob> jobs;
+    for (const Entry* e : s.jobs)
+      jobs.push_back({&e->vertex->text, &e->fragment->text, e->id.key});
+    // In the file's order whatever the ages: two runs profile the same entries.
+    std::sort(jobs.begin(), jobs.end(), [](const ProfileJob& a, const ProfileJob& b) {
+      const uint64_t x[2] = {fnv(a.vertex->data(), a.vertex->size()),
+                             fnv(a.fragment->data(), a.fragment->size())};
+      const uint64_t y[2] = {fnv(b.vertex->data(), b.vertex->size()),
+                             fnv(b.fragment->data(), b.fragment->size())};
+      if (x[0] != y[0]) return x[0] < y[0];
+      if (x[1] != y[1]) return x[1] < y[1];
+      return memcmp(&a.key, &b.key, sizeof a.key) < 0;
+    });
+    s.jobs.clear();  // none is made ahead: the draws make their own
+    lock.unlock();
+    profile_pipelines(jobs, s.profile, s.profile_first, s.profile_count);
+    return;
+  }
   // The first one here, and only then the handler that ends the threads at exit: what a driver
   // or a layer constructs at the first pipeline is destroyed after the threads have ended, not
   // under them.

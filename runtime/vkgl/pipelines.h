@@ -37,9 +37,25 @@ struct PipelineId {
 };
 static_assert(sizeof(PipelineId) == 48);
 
+// How make_pipeline() makes one, when not as a draw does: the profile's (gl_pipeline_profile.cpp).
+struct PipelineHow {
+  VkPipelineCache cache;
+  VkPipelineCreateFlags flags = 0;
+  VkPipelineCreationFeedback all = {}, stage[2] = {};  // filled in: vertex, fragment
+};
 // gl_draw.cpp. Any thread; `fragment` is the joined one. VK_NULL_HANDLE with *result on failure.
 VkPipeline make_pipeline(VkShaderModule vertex, VkShaderModule fragment,
-                         const std::vector<Variable>& inputs, const Key& key, VkResult* result);
+                         const std::vector<Variable>& inputs, const Key& key, VkResult* result,
+                         PipelineHow* how = nullptr);
+
+// gl_pipeline_profile.cpp: a developer's table of where the time of the listed pipelines goes
+// (vkgl.h, set_pipeline_profile), on the calling thread.
+struct ProfileJob {
+  const std::string *vertex, *fragment;  // GLSL
+  Key key;
+};
+void profile_pipelines(const std::vector<ProfileJob>& jobs, unsigned what, uint32_t first,
+                       uint32_t count);
 
 // The drawing thread's. True with the pipeline of `id` when there is one: made ahead, or by an
 // earlier draw, and waited for when a thread is making it. False: the caller makes it and hands

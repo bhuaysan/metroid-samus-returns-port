@@ -305,6 +305,13 @@ int phase(const std::string& name) {
     draw_all(s);
     CHECK(vkgl::take_pipeline_times().made == kPipelines);
     vkgl::save_pipeline_cache();
+  } else if (name == "profile") {
+    // The profile instead of the threads: every measurement, nothing kept.
+    vkgl::set_pipeline_profile(31);
+    CHECK(ahead(3).made == 0);
+    const Scene s = scene(true);
+    draw_all(s);
+    CHECK(vkgl::take_pipeline_times().made == kPipelines);
   } else if (name == "stale") {
     // One shader of the list does not compile: its pipelines are left to their draws.
     const vkgl::PipelinesAhead a = ahead(3);
@@ -394,6 +401,8 @@ int main(int argc, char** argv) {
   run("delete");
   run("stop");
   run("exit");
+  run("profile");
+  CHECK(said("profile", "vkgl: profile done") && said("profile", "profile 7 split: "));
   run("again");
   // The list of a run whose programs all came from binaries.
   remove(kList);
