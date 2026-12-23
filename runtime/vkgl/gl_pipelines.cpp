@@ -3,6 +3,8 @@
 // change of the translator to SPIR-V, of the driver or of the pipeline cache: the threads
 // compile the text as this build does. It is written through <file>.part and a rename, and read
 // only when its checksum, version and device fit and every field is in its range.
+#include <errno.h>
+#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -50,7 +52,21 @@ struct Entry {
   bool from_file = false, used = false;
   State state = State::kIdle;
   VkPipeline pipeline = VK_NULL_HANDLE;
+  PipelineJob* job = nullptr;  // while kMaking for a draw recorded before it
 };
+
+}  // namespace
+
+struct PipelineJob {
+  PipelineId id;
+  VkShaderModule vertex, fragment;
+  std::vector<Variable> inputs;
+  std::string vertex_glsl, fragment_glsl;
+  VkPipeline pipeline = VK_NULL_HANDLE;
+  bool started = false, done = false;
+};
+
+namespace {
 
 struct IdBytes {
   size_t operator()(const PipelineId& k) const { return size_t(fnv(&k, sizeof k)); }
@@ -75,6 +91,13 @@ struct Store {
   PipelinesAhead ahead = {};
   uint64_t started_ns = 0;
   PipelineTimes times = {};
+  // The draws' own (pipeline_later): the jobs stay, as the pipelines do.
+  std::vector<std::unique_ptr<PipelineJob>> late;
+  std::vector<std::thread> late_threads;
+  std::condition_variable late_given;
+  size_t late_next = 0;
+  unsigned draw_threads = 3;
+  uint64_t made_here = 0;  // pipelines a draw made itself
   unsigned profile = 0;
   uint32_t profile_first = 0, profile_count = 0;
 };
@@ -334,6 +357,59 @@ bool make_next(Store& s, std::unique_lock<std::mutex>& lock) {
   return true;
 }
 
+// What a draw or its job made. Under s.mu.
+void made(Store& s, Entry* e, VkPipeline pipeline, uint64_t ns, const std::string& vertex,
+          const std::string& fragment) {
+  e->pipeline = pipeline, e->state = State::kReady;
+  e->job = nullptr;
+  ++s.times.made;
+  s.times.all_ns += ns;
+  s.times.longest_ns = std::max(s.times.longest_ns, ns);
+  if (e->from_file) ++s.times.listed;
+  if (e->vertex == nullptr && !e->id.key.capture && !vertex.empty() && !fragment.empty()) {
+    e->vertex = source_of(s, vertex), e->fragment = source_of(s, fragment);
+    s.dirty = true;
+  }
+  s.changed.notify_all();
+}
+
+// Makes `job`'s pipeline on this thread. `lock` holds s.mu and the job is not started.
+void run_job(Store& s, PipelineJob& job, std::unique_lock<std::mutex>& lock) {
+  job.started = true;
+  lock.unlock();
+  const uint64_t t0 = now_ns();
+  VkResult result = VK_SUCCESS;
+  const VkPipeline p = make_pipeline(job.vertex, job.fragment, job.inputs, job.id.key, &result);
+  check(result, "vkCreateGraphicsPipelines");
+  const uint64_t ns = now_ns() - t0;
+  lock.lock();
+  job.pipeline = p, job.done = true;
+  made(s, s.entries[job.id].get(), p, ns, job.vertex_glsl, job.fragment_glsl);
+  job.vertex_glsl = std::string(), job.fragment_glsl = std::string();
+}
+
+// The drawing thread may be held to one core (app/jni/app.cpp, run_cores): a thread it starts
+// inherits that, and here they would take their turns on it.
+void any_core() {
+  cpu_set_t all;
+  CPU_ZERO(&all);
+  for (int c = 0; c < CPU_SETSIZE; ++c) CPU_SET(c, &all);
+  if (sched_setaffinity(0, sizeof all, &all) != 0)
+    say("vkgl: a pipeline thread stays on its starter's cores: %s", strerror(errno));
+}
+
+void work_late() {
+  any_core();
+  Store& s = store();
+  std::unique_lock<std::mutex> lock(s.mu);
+  while (true) {
+    s.late_given.wait(lock, [&] { return s.quit || s.late_next < s.late.size(); });
+    if (s.quit) return;
+    PipelineJob& job = *s.late[s.late_next++];
+    if (!job.started) run_job(s, job, lock);
+  }
+}
+
 void work() {
   Store& s = store();
   std::unique_lock<std::mutex> lock(s.mu);
@@ -428,8 +504,16 @@ void stop_pipelines() {
     std::lock_guard<std::mutex> lock(s.mu);
     s.quit = true;
     threads.swap(s.threads);
+    for (std::thread& t : s.late_threads) threads.push_back(std::move(t));
+    s.late_threads.clear();
   }
+  store().late_given.notify_all();
   for (std::thread& t : threads) t.join();
+  // What draws still wait for is made here: this may be an atexit handler that runs while what a
+  // driver constructed at the first pipeline is still there, the last submit's does not.
+  std::unique_lock<std::mutex> lock(s.mu);
+  for (size_t i = 0; i < s.late.size(); ++i)
+    if (!s.late[i]->started) run_job(s, *s.late[i], lock);
 }
 
 PipelinesAhead pipelines_ahead() {
@@ -446,7 +530,8 @@ PipelineTimes take_pipeline_times() {
   return t;
 }
 
-bool pipeline_take(const PipelineId& id, VkPipeline* out) {
+bool pipeline_take(const PipelineId& id, VkPipeline* out, PipelineJob** later) {
+  *later = nullptr;
   Store& s = store();
   std::unique_lock<std::mutex> lock(s.mu);
   load(s);
@@ -456,6 +541,10 @@ bool pipeline_take(const PipelineId& id, VkPipeline* out) {
     at->id = id;
   }
   Entry* e = at.get();
+  if (e->state == State::kMaking && e->job != nullptr) {
+    *later = e->job;
+    return false;
+  }
   if (e->state == State::kMaking) {
     const uint64_t t0 = now_ns();
     s.changed.wait(lock, [&] { return e->state != State::kMaking; });
@@ -480,17 +569,56 @@ void pipeline_made(const PipelineId& id, VkPipeline pipeline, uint64_t ns,
                    const std::string& vertex, const std::string& fragment) {
   Store& s = store();
   std::lock_guard<std::mutex> lock(s.mu);
-  Entry* e = s.entries[id].get();
-  e->pipeline = pipeline, e->state = State::kReady;
-  ++s.times.made;
-  s.times.all_ns += ns;
-  s.times.longest_ns = std::max(s.times.longest_ns, ns);
-  if (e->from_file) ++s.times.listed;
-  if (e->vertex == nullptr && !id.key.capture && !vertex.empty() && !fragment.empty()) {
-    e->vertex = source_of(s, vertex), e->fragment = source_of(s, fragment);
-    s.dirty = true;
+  ++s.made_here;
+  made(s, s.entries[id].get(), pipeline, ns, vertex, fragment);
+}
+
+void set_draw_threads(unsigned threads) {
+  Store& s = store();
+  std::lock_guard<std::mutex> lock(s.mu);
+  s.draw_threads = threads;
+}
+
+bool pipeline_may_wait() {
+  Store& s = store();
+  std::lock_guard<std::mutex> lock(s.mu);
+  return s.draw_threads != 0 && !s.quit && (s.made_here != 0 || s.ahead.made != 0);
+}
+
+PipelineJob* pipeline_later(const PipelineId& id, VkShaderModule vertex, VkShaderModule fragment,
+                            const std::vector<Variable>& inputs, const std::string& vertex_glsl,
+                            const std::string& fragment_glsl) {
+  Store& s = store();
+  std::lock_guard<std::mutex> lock(s.mu);
+  if (s.late_threads.empty()) {
+    atexit(stop_pipelines);
+    for (unsigned i = 0; i < s.draw_threads; ++i) s.late_threads.emplace_back(work_late);
   }
-  s.changed.notify_all();
+  s.late.push_back(std::make_unique<PipelineJob>(
+      PipelineJob{id, vertex, fragment, inputs, vertex_glsl, fragment_glsl}));
+  s.entries[id]->job = s.late.back().get();
+  s.late_given.notify_one();
+  return s.late.back().get();
+}
+
+VkPipeline pipeline_wait(PipelineJob* job) {
+  Store& s = store();
+  std::unique_lock<std::mutex> lock(s.mu);
+  if (job->done) return job->pipeline;
+  const uint64_t t0 = now_ns();
+  // This thread takes its share: the job waited for first, then whatever none has started.
+  while (!job->done) {
+    PipelineJob* next = !job->started ? job : nullptr;
+    for (size_t i = s.late_next; next == nullptr && i < s.late.size(); ++i)
+      if (!s.late[i]->started) next = s.late[i].get();
+    if (next != nullptr) run_job(s, *next, lock);
+    else s.changed.wait(lock, [&] { return job->done; });
+  }
+  const uint64_t ns = now_ns() - t0;
+  ++s.times.held;
+  s.times.held_ns += ns;
+  s.times.longest_held_ns = std::max(s.times.longest_held_ns, ns);
+  return job->pipeline;
 }
 
 void save_pipeline_list() {

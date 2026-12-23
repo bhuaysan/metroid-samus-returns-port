@@ -57,10 +57,24 @@ struct ProfileJob {
 void profile_pipelines(const std::vector<ProfileJob>& jobs, unsigned what, uint32_t first,
                        uint32_t count);
 
+// A pipeline a draw asked for that a thread is making or will make.
+struct PipelineJob;
+
 // The drawing thread's. True with the pipeline of `id` when there is one: made ahead, or by an
 // earlier draw, and waited for when a thread is making it. False: the caller makes it and hands
 // it to pipeline_made(). The pipelines are kept until the process ends.
-bool pipeline_take(const PipelineId& id, VkPipeline* out);
+// False with *later set: a job of pipeline_later() is at it already.
+bool pipeline_take(const PipelineId& id, VkPipeline* out, PipelineJob** later);
+// After pipeline_take() said false: whether draws may be recorded before their pipeline is there.
+// Not for the process's first (what a driver constructs then must be before the threads' atexit),
+// nor with no threads asked for (vkgl.h, set_draw_threads).
+bool pipeline_may_wait();
+// Hands the making of `id` to the threads. The modules live until the next submit.
+PipelineJob* pipeline_later(const PipelineId& id, VkShaderModule vertex, VkShaderModule fragment,
+                            const std::vector<Variable>& inputs, const std::string& vertex_glsl,
+                            const std::string& fragment_glsl);
+// The job's pipeline: made here when no thread has started it, else waited for.
+VkPipeline pipeline_wait(PipelineJob* job);
 // `vertex`, `fragment`: the stages' GLSL, which the list keeps (empty: not listed). `ns`: the
 // time the draw took to make it.
 void pipeline_made(const PipelineId& id, VkPipeline pipeline, uint64_t ns,

@@ -20,8 +20,12 @@ const Stats& stats();
 // The pipelines the draws made since the last call: how many, the longest one's time, how many of
 // them were in the list (and not made ahead), and the draws that waited for one a thread of
 // start_pipelines() was making.
+// `made` includes those the threads of set_draw_threads() made for draws, each with its own time
+// in `all_ns` and `longest_ns`. `held`: the times a submission stopped the drawing thread for
+// such a one, `held_ns` for how long in all.
 struct PipelineTimes {
   uint64_t made, longest_ns, all_ns, listed, waits, wait_ns, longest_wait_ns;
+  uint64_t held, held_ns, longest_held_ns;
 };
 PipelineTimes take_pipeline_times();
 void count_pipeline();  // vkgl's own
@@ -53,6 +57,12 @@ struct PipelinesAhead {
   uint64_t ns, longest_ns;  // from start to the last one (0 while running); the longest one's
 };
 PipelinesAhead pipelines_ahead();
+
+// A draw whose pipeline is not there is recorded all the same and its pipeline made on `threads`
+// threads (3 unless set; also the environment variable VKGL_DRAW_THREADS), so that several new
+// ones of a submission are made at the same time; the submission waits for them. 0: each is made
+// in its draw.
+void set_draw_threads(unsigned threads);
 
 // A developer's, before start_pipelines() (also the environment variable
 // VKGL_PIPELINE_PROFILE="what[,first[,count]]"): instead of making the listed pipelines on

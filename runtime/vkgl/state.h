@@ -329,6 +329,7 @@ bool resolve_target(const Framebuffer& f, Target* t);
 void begin_pass(const Target& t);
 bool pass_uses(const Image* im);
 bool pass_running();
+void pass_detach();
 // Before a draw into `t` records anything: hands the work over when enough has gathered and the
 // pass changes.
 void maybe_submit(const Target& t);

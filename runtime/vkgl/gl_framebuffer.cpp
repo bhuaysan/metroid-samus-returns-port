@@ -133,6 +133,8 @@ void end_pass() {
 
 void maybe_submit(const Target& t) {
   if (g_pass.current && same_target(g_pass.t, t)) return;
+  // A submission now would wait for the pipelines the draws after may be made beside.
+  if (late_pending()) return;
   if (g_stats.draws - g_submitted_draws < kSubmitDraws) return;
   g_submitted_draws = g_stats.draws;
   submit();
@@ -148,6 +150,9 @@ void begin_pass(const Target& t) {
   select(t);
   if (!g_pass.begun) begin_rendering();
 }
+
+// The pass's commands end elsewhere (vk.h, late_end): no more are recorded for it.
+void pass_detach() { g_pass.current = g_pass.begun = false; }
 
 bool pass_running() { return g_pass.current && g_pass.begun; }
 

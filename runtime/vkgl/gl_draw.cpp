@@ -282,12 +282,28 @@ VkPipeline make_pipeline(VkShaderModule vertex, VkShaderModule fragment,
 
 namespace {
 
-// The draw's pipeline: the one made ahead or by an earlier draw, else made now.
-VkPipeline pipeline_of(const Linkage& l, const Program& v, const Program& f, const Key& k) {
+// The draw's pipeline: the one made ahead or by an earlier draw, else made now, or, where the
+// draw may be recorded before it (`may_wait`), handed to the threads: then *later.
+VkPipeline pipeline_of(const Linkage& l, const Program& v, const Program& f, const Key& k,
+                       bool may_wait, PipelineJob** later) {
   PipelineId id = {l.vs_hash, l.fs_hash, k};
   if (k.capture) id.vertex = fnv(v.capture.data(), v.capture.size() * 4);
   VkPipeline p = VK_NULL_HANDLE;
-  if (pipeline_take(id, &p)) return p;
+  if (pipeline_take(id, &p, later)) return p;
+  // One that a thread is making for an earlier draw: this draw is recorded before it as that one
+  // was, or waits for it where it may not be.
+  if (*later != nullptr) {
+    if (may_wait) return VK_NULL_HANDLE;
+    p = pipeline_wait(*later);
+    *later = nullptr;
+    return p;
+  }
+  if (may_wait && pipeline_may_wait()) {
+    *later = pipeline_later(id, v.stage[0].handle, l.fragment, v.stage[0].module.inputs,
+                            v.stage[0].module.source, f.stage[1].module.source);
+    ++g_stats.pipelines;
+    return VK_NULL_HANDLE;
+  }
   timespec t0, t1;
   clock_gettime(CLOCK_MONOTONIC, &t0);
   VkResult result;
@@ -562,13 +578,16 @@ void draw(const Draw& d, const char* call) {
     key.capture = 1;
   }
   VkPipeline pipeline = l->last_pipeline;
+  PipelineJob* later = nullptr;
   if (pipeline == VK_NULL_HANDLE || memcmp(&key, &l->last, sizeof key) != 0) {
     const auto found = l->pipelines.find(key);
     if (found != l->pipelines.end()) {
       pipeline = found->second;
     } else {
-      pipeline = pipeline_of(*l, *v, *f, key);
-      l->pipelines.emplace(key, pipeline);
+      // A draw that records into a buffer, counts samples or is timed cannot be taken apart.
+      const bool may_wait = !capturing && ctx.query == 0 && !trace::on && !dev.timestamps;
+      pipeline = pipeline_of(*l, *v, *f, key, may_wait, &later);
+      if (later == nullptr) l->pipelines.emplace(key, pipeline);
     }
     l->last = key, l->last_pipeline = pipeline;
   }
@@ -625,13 +644,20 @@ void draw(const Draw& d, const char* call) {
     b->store->used = serial();
   }
 
+  if (later != nullptr) {
+    // The pass so far ends here: this draw has a pass, in a command buffer, of its own.
+    end_pass();
+    late_begin();
+  }
   begin_pass(t);
   const VkCommandBuffer c = cmd();
   Bound& has = g_bound;
   const bool fresh = !has.valid;
-  if (fresh || has.pipeline != pipeline) {
+  if (later == nullptr && (fresh || has.pipeline != pipeline)) {
     vk.vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
     has.pipeline = pipeline;
+    // One without vertex inputs has no dynamic stride: binding it takes the strides set before.
+    if (inputs == 0) has.buffers = 0;
   }
   if (fresh || has.set[0] != set0 || memcmp(has.offsets, offsets, sizeof offsets) != 0) {
     vk.vkCmdBindDescriptorSets(c, VK_PIPELINE_BIND_POINT_GRAPHICS, dev.layout, 0, 1, &set0, 3,
@@ -796,10 +822,14 @@ void draw(const Draw& d, const char* call) {
     ctx.tf_offset += uint32_t(bytes);
     b->store->used = serial();
   }
-  if (d.indexed)
+  if (later != nullptr) {
+    late_end({later, uint32_t(d.count), uint32_t(d.instances), uint32_t(d.first), d.indexed});
+    pass_detach();
+  } else if (d.indexed) {
     vk.vkCmdDrawIndexed(c, uint32_t(d.count), uint32_t(d.instances), 0, 0, 0);
-  else
+  } else {
     vk.vkCmdDraw(c, uint32_t(d.count), uint32_t(d.instances), uint32_t(d.first), 0);
+  }
   ++g_stats.draws;
   if (capturing) {
     vk.vkCmdEndTransformFeedbackEXT(c, 0, 0, nullptr, nullptr);
