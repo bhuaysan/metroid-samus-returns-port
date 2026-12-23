@@ -27,6 +27,16 @@ fi
 GUEST_NDK=${ANDROID_NDK:-$HOME/Tools/android-sdk/ndk/27.2.12479018}
 if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
    command -v qemu-arm >/dev/null 2>&1 && unshare -Urpf true 2>/dev/null; then
+  # The capture's NEON compare against its scalar reference; run-guest.sh only runs the program.
+  if "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi34-clang++" \
+       -std=c++20 -O2 -marm -static -fno-exceptions -fno-rtti -Wall -Wextra -Werror \
+       -o "$FIX/capture_blocks" tests/guest/capture_blocks.cpp >"$FIX/capture_blocks.txt" 2>&1 &&
+     sh tools/run-guest.sh none 60 "$FIX/capture_blocks" >"$FIX/capture_blocks.txt" 2>&1 &&
+     [ "$(cat "$FIX/capture_blocks.txt")" = "PASS capture_blocks" ]; then
+    echo "ok:   the capture's NEON page compare finds the blocks the block-by-block compare finds"
+  else
+    echo "FAIL: tests/guest/capture_blocks.cpp:"; cat "$FIX/capture_blocks.txt"; fail=1
+  fi
   if sh tools/build-guest.sh "$FIX/guest" >"$FIX/guest-build.txt" 2>&1 &&
      sh tests/guest/build.sh "$FIX/guest" >>"$FIX/guest-build.txt" 2>&1; then
     echo "ok:   guest loader and its synthetic programs build"

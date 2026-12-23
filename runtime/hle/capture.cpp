@@ -36,6 +36,7 @@
 
 #include "../guest/guest.h"
 #include "../shared/boundary.h"
+#include "capture_blocks.h"
 #include "ipc.h"
 #include "svc_handlers.h"
 
@@ -102,11 +103,12 @@ uint64_t stage_add(Stage s, uint64_t t0) {
 // This title's LINEAR memory is 0x30000000-0x38000000 (docs/titles/msr.md sections 4 and 8;
 // 3dbrew "Memory Management", https://www.3dbrew.org/wiki/Memory_Management).
 constexpr uint32_t kLinear = 0x30000000, kLinearEnd = 0x38000000;
-// The heap is compared page by page (memcmp of a page whose bytes are all recorded is the fast
-// path), and a changed page block by block: a run of changed 32-byte blocks is one record. A
-// record costs 16 bytes of header, so a block of 32 keeps the overhead of a lone changed block at
+// The heap is compared page by page, each page in one pass that finds its changed 32-byte blocks
+// (capture_blocks.h): a run of changed blocks is one record. A record costs 16 bytes of header, so a block of 32 keeps the overhead of a lone changed block at
 // a third, where a whole page would record 4 KiB for small vertex buffers.
-constexpr uint32_t kPage = 0x1000, kBlock = 32;
+constexpr uint32_t kPage = capture_blocks::kPage, kBlock = capture_blocks::kBlock;
+// Aligned to a cache line, so that its blocks are aligned as the heap's are (capture_blocks.h).
+constexpr size_t kShadowAlign = 64;
 uint8_t* g_shadow = nullptr;
 uint32_t g_shadow_size = 0;
 
@@ -529,13 +531,21 @@ FILE* create(const char* dir, const char* name, const char magic[8], uint32_t th
   return file;
 }
 
+// A shadow of `size` bytes, its bytes not set; nullptr when there is no memory.
+uint8_t* shadow_new(uint32_t size) {
+  void* at = nullptr;
+  return posix_memalign(&at, kShadowAlign, size) == 0 ? static_cast<uint8_t*>(at) : nullptr;
+}
+
 // The shadow covers the linear heap up to `end`, in whole pages (new bytes zero, as the heap's
 // are).
 void shadow_grow(uint32_t end) {
   const uint32_t want = (end - kLinear + kPage - 1) & ~(kPage - 1);
   if (want <= g_shadow_size) return;
-  uint8_t* grown = static_cast<uint8_t*>(realloc(g_shadow, want));
+  uint8_t* grown = shadow_new(want);
   if (grown == nullptr) fail("out of memory");
+  if (g_shadow_size != 0) memcpy(grown, g_shadow, g_shadow_size);
+  free(g_shadow);
   memset(grown + g_shadow_size, 0, want - g_shadow_size);
   g_shadow = grown;
   g_shadow_size = want;
@@ -625,14 +635,15 @@ void record_changes() {
       }
       const uint8_t* now = reinterpret_cast<const uint8_t*>(page);
       const uint8_t* had = g_shadow + (page - kLinear);
-      if (memcmp(now, had, kPage) == 0) {
+      uint32_t mask[capture_blocks::kWords];
+      if (!capture_blocks::changed(now, had, mask)) {
         close(page);
       } else {
-        for (uint32_t b = 0; b < kPage; b += kBlock) {
-          if (memcmp(now + b, had + b, kBlock) == 0)
-            close(page + b);
+        for (uint32_t b = 0; b < kPage / kBlock; ++b) {
+          if (!bit(mask, b))
+            close(page + b * kBlock);
           else if (run == 0)
-            run = page + b;
+            run = page + b * kBlock;
         }
       }
       if (!guest_range_writable(page, kPage)) continue;
@@ -808,8 +819,9 @@ bool capture_state_load(uint32_t frame, uint32_t size) {
   g_shadow = nullptr;
   g_shadow_size = 0;
   if (size == 0) return true;
-  g_shadow = static_cast<uint8_t*>(calloc(size, 1));
+  g_shadow = shadow_new(size);
   if (g_shadow == nullptr) return false;
+  memset(g_shadow, 0, size);
   g_shadow_size = size;
   for (uint32_t at = 0; at < size; at += ::kPage)
     if (guest_range_ok(kLinear + at, ::kPage))
