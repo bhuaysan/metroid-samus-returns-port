@@ -280,7 +280,7 @@ void source(Text& t, const Ins& i, uint32_t s, uint32_t* inputs) {
     put(t, "v%u", raw);
     *inputs |= 1u << raw;
   } else if (raw < 0x20) {
-    put(t, "r[%u]", raw - 0x10);
+    put(t, "r%u", raw - 0x10);
   } else if (s == i.rel && i.idx != 0) {
     if (i.idx == 3)
       put(t, "crel(%u, aL)", raw - 0x20);
@@ -346,7 +346,7 @@ void statement(Text& t, const Ins& i, uint32_t* inputs, uint64_t taint) {
   char mask[5] = {}, *m = mask;
   for (uint32_t c = 0; c < 4; ++c)
     if (i.mask >> (3 - c) & 1) *m++ = kXyzw[c];
-  put(t, "  %s[%u].%s = (", i.dst < 0x10 ? "o" : "r", i.dst & 0xF, mask);
+  put(t, "  %s%u.%s = (", i.dst < 0x10 ? "o" : "r", i.dst & 0xF, mask);
   // The value: text, a source, text, a source, ... as each opcode puts them.
   const char* const* parts;
   static const char* const kAddParts[] = {"(", ") + (", ")"};
@@ -850,9 +850,11 @@ uint32_t vsh_glsl(const Gpu& g, const VshConfig& v, char** source, uint32_t* inp
   for (uint32_t n = 0; n < 16; ++n)
     if (*inputs >> n & 1) put(t, "layout(location = %u) in vec4 v%u;\n", n, n);
   for (uint32_t k = 0; k < v.outputs; ++k) put(t, "out vec4 pica_o%u;\n", k);
+  // r0-r15 and o0-o15 are variables of their own, not two arrays: an index is always a constant,
+  // and the Mali-G52's driver takes about 10 % less to make a pipeline of them (#297, 8 programs
+  // on the RG DS, 2026-12-23).
+  for (uint32_t n = 0; n < 16; ++n) put(t, "vec4 r%u, o%u;\n", n, n);
   put(t,
-      "vec4 r[16];\n"
-      "vec4 o[16];\n"
       "ivec2 a0;\n"
       "int aL;\n"
       "bvec2 cmp;\n"
@@ -889,7 +891,7 @@ uint32_t vsh_glsl(const Gpu& g, const VshConfig& v, char** source, uint32_t* inp
   for (uint32_t k = 0; k < w->functions; ++k)
     put(t, "void f%u_%u();\n", w->fn_at[k], w->fn_num[k]);
   put(t, "void pica_end() {\n");
-  for (uint32_t k = 0; k < v.outputs; ++k) put(t, "  pica_o%u = o[%u];\n", k, v.out_reg[k]);
+  for (uint32_t k = 0; k < v.outputs; ++k) put(t, "  pica_o%u = o%u;\n", k, v.out_reg[k]);
   // The depth map (GPUREG_DEPTHMAP_*, 3dbrew): depth = scale * z / w + offset, where the PICA
   // keeps -w <= z <= 0 ("Z should be -1.0..+0.0 to pass near/far clipping", gbatek). GL's depth
   // is (z' / w + 1) / 2 with -w <= z' <= w, so z' = 2 * scale * z + (2 * offset - 1) * w gives
@@ -902,11 +904,9 @@ uint32_t vsh_glsl(const Gpu& g, const VshConfig& v, char** source, uint32_t* inp
       "  gl_Position = vec4(p.xy, 2.0 * pica_depth.x * p.z + (2.0 * pica_depth.y - 1.0) * p.w,"
       " p.w);\n"
       "}\n"
-      "void main() {\n"
-      "  for (int i = 0; i < 16; ++i) {\n"
-      "    r[i] = vec4(0.0);\n"
-      "    o[i] = vec4(0.0);\n"
-      "  }\n"
+      "void main() {\n");
+  for (uint32_t n = 0; n < 16; ++n) put(t, "  r%u = vec4(0.0);\n  o%u = vec4(0.0);\n", n, n);
+  put(t,
       "  a0 = ivec2(0);\n"
       "  aL = 0;\n"
       "  cmp = bvec2(false);\n"
