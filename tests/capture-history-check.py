@@ -6,6 +6,11 @@ tracking opens ahead of a fault.
                                   compares the model, at each of the program's 15 RequestDMAs, with
                                   the heap the program held then
 
+  capture-history-check.py DIR predict   the same for tests/guest/f_fault_predict.c's recording
+                                  and its 20 commands
+  capture-history-check.py DIR caps      the same for tests/guest/f_predict_caps.c's, 600 pages
+                                  and 281 commands
+
 Prints "CAPTURE HISTORY: PASS ..." (exit 0) or "CAPTURE HISTORY: FAIL <reason>" (exit 1).
 """
 import importlib.util
@@ -34,33 +39,68 @@ def expected_heaps():
     return out
 
 
-def check(directory):
+def predict_heaps():
+    """The heap f_fault_predict.c holds at its RequestDMAs; P14 is freed in frame 15, and nothing
+    records it after."""
+    heap = bytearray(HEAP_SIZE)
+    for n in range(15):
+        heap[n * 0x1000] = n + 1
+    out = [bytes(heap)]
+    for f in range(1, 20):
+        pages = [2] if f <= 12 or f == 19 else []
+        if f % 2 == 0:
+            pages += [0] + ([12, 14] if f <= 14 else [])
+        for n in pages:
+            heap[n * 0x1000 + 1] = f
+        out.append(bytes(heap))
+    return out
+
+
+def caps_heaps():
+    """The heap f_predict_caps.c holds at its RequestDMAs."""
+    heap = bytearray(600 * 0x1000)
+    for n in range(600):
+        heap[n * 0x1000] = (n + 1) & 0xFF
+    out = [bytes(heap)]
+    for f in range(1, 5):
+        for n in range(600):
+            heap[n * 0x1000 + 1] = f
+        out.append(bytes(heap))
+        for k in range(1, 70):
+            heap[k * 0x1000 + 2] = f
+            out.append(bytes(heap))
+    return out
+
+
+def check(directory, want=None, quiet_frame=13):
     frames = cc.parse(directory)
-    want = expected_heaps()
-    model = bytearray(HEAP_SIZE)
+    want = want or expected_heaps()
+    commands, size = len(want), len(want[0])
+    model = bytearray(size)
     seen = 0
     for frame, records in frames:
         for k, r in enumerate(records):
-            if r[0] == cc.MEMORY and LINEAR <= r[1] < LINEAR + HEAP_SIZE:
+            if r[0] == cc.MEMORY and LINEAR <= r[1] < LINEAR + size:
                 a = r[1] - LINEAR
                 model[a:a + len(r[2])] = r[2]
-                if frame == 13:
+                if frame == quiet_frame:
                     raise cc.Bad('frame 13 record %d: a heap record, though nothing changed' % k)
             elif r[0] == cc.GX and r[1][0] == 0x01000100:
-                if seen == COMMANDS or bytes(model) != want[seen]:
+                if seen == commands or bytes(model) != want[seen]:
                     raise cc.Bad('frame %d record %d: the model heap differs from the guest heap' % (frame, k))
                 seen += 1
-    if seen != COMMANDS:
-        raise cc.Bad('%d RequestDMAs recorded, want %d' % (seen, COMMANDS))
-    return 'CAPTURE HISTORY: PASS the model equals the guest heap at %d commands' % COMMANDS
+    if seen != commands:
+        raise cc.Bad('%d RequestDMAs recorded, want %d' % (seen, commands))
+    return 'CAPTURE HISTORY: PASS the model equals the guest heap at %d commands' % commands
 
 
 def main(argv):
-    if len(argv) != 2:
-        print('usage: capture-history-check.py DIR', file=sys.stderr)
+    heaps = {'predict': predict_heaps, 'caps': caps_heaps}
+    if len(argv) != 2 and (len(argv) != 3 or argv[2] not in heaps):
+        print('usage: capture-history-check.py DIR [predict|caps]', file=sys.stderr)
         return 2
     try:
-        print(check(argv[1]))
+        print(check(argv[1]) if len(argv) == 2 else check(argv[1], heaps[argv[2]](), None))
     except (cc.Bad, OSError) as e:
         print('CAPTURE HISTORY: FAIL %s' % e)
         return 1
