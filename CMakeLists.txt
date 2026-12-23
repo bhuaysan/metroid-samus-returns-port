@@ -67,8 +67,16 @@ set_target_properties(app_t_resample PROPERTIES OUTPUT_NAME t_resample
 add_executable(app_t_audio_sink tests/app/t_audio_sink.cpp tests/app/fake_audio.cpp app/jni/audio.cpp)
 target_include_directories(app_t_audio_sink PRIVATE tests/app/fake tests/app app/jni)
 target_compile_options(app_t_audio_sink PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
-target_link_libraries(app_t_audio_sink PRIVATE pthread)
+target_link_libraries(app_t_audio_sink PRIVATE m pthread)
 set_target_properties(app_t_audio_sink PROPERTIES OUTPUT_NAME t_audio_sink
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+
+# A host simulation of the sink under a model of the guest (tests/app/sim_stretch.cpp), run by hand.
+add_executable(app_sim_stretch tests/app/sim_stretch.cpp tests/app/fake_audio.cpp app/jni/audio.cpp)
+target_include_directories(app_sim_stretch PRIVATE tests/app/fake tests/app app/jni)
+target_compile_options(app_sim_stretch PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+target_link_libraries(app_sim_stretch PRIVATE m pthread)
+set_target_properties(app_sim_stretch PROPERTIES OUTPUT_NAME sim_stretch
                       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
 
 add_executable(app_t_chord tests/app/t_chord.cpp)
