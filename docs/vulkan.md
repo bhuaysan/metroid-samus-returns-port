@@ -175,11 +175,12 @@ to 10 KB, fragment 2 to 6 KB), no guest running, 2026-12-23, ticket #297
 What the Okarina port learned about this order of things on the same GPU family is in its
 document on Vulkan frame pacing; numbers here are only ever this game's on the RG DS.
 
-## Vertex stages ahead of play: the driver does not take them (#307)
+## Vertex stages ahead of play: taken in part, not built (#307)
 
 The idea: at the first start, translate the game's vertex programs and make each pipeline with a
-stand-in fragment stage, so that the draw's pipeline finds its vertex stage in the cache. It does
-not, so the feature is not in the code.
+stand-in fragment stage, so that the draw's pipeline finds its vertex stage in the cache. With a
+simple stand-in it never does, with a generated one in 50 of 80 pipelines. It would help only the
+first play on a device, and which stand-ins to make is not known ahead: not in the code.
 
 The vertex programs are known ahead:
 
