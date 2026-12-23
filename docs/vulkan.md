@@ -109,6 +109,10 @@ On the RG DS (2026-12-23):
   window.
 - Each submission has a second command buffer that runs before the first, for uploads into
   images the open submission has not used yet, so an upload does not close a pass.
+- A submission is made at a swap, at a wait for a result, and every 48 draws where the
+  framebuffer changes, but not while it holds draws that wait for a pipeline (below). At 4096
+  draws it is made whatever it holds (`kOpenDraws`, #318): deleted objects are freed only after
+  a submission, and frames that are replayed and not presented have no swap.
 - A submission is a slot of a ring. Everything it uses (memory ranges, descriptor sets, deleted
   objects) is freed or reused only when its fence has signalled. The CPU waits only when it needs a
   slot, a read-back or `glFinish`.

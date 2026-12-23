@@ -99,11 +99,12 @@ bool has_extension(const std::vector<VkExtensionProperties>& list, const char* n
 void print_stats() {
   const Stats& s = g_stats;
   fprintf(stderr,
-          "vkgl: draws %llu passes %llu submits %llu pipelines %llu descriptor sets %llu\n"
+          "vkgl: draws %llu passes %llu submits %llu (%llu at the bound) pipelines %llu descriptor "
+          "sets %llu\n"
           "vkgl: ring waits %llu (%.3f ms) finishes %llu uploads %llu (%llu bytes) uniform bytes "
           "%llu\n",
           (unsigned long long)s.draws, (unsigned long long)s.passes, (unsigned long long)s.submits,
-          (unsigned long long)s.pipelines, (unsigned long long)s.descriptor_sets,
+          (unsigned long long)s.bound_submits, (unsigned long long)s.pipelines, (unsigned long long)s.descriptor_sets,
           (unsigned long long)s.ring_waits, double(s.ring_wait_ns) / 1e6,
           (unsigned long long)s.finishes, (unsigned long long)s.uploads,
           (unsigned long long)s.upload_bytes, (unsigned long long)s.uniform_bytes);
@@ -748,6 +749,7 @@ Slot g_slot[kSlots];
 uint32_t g_at = 0;
 uint64_t g_serial = 0, g_completed = 0, g_epoch = 1;
 bool g_open = false, g_pre = false, g_tail = false;
+uint64_t g_draws_at_submit = 0;  // g_stats.draws at the last submit()
 std::vector<VkSemaphore> g_waits;  // of the tail
 std::mutex g_queue_mu;
 
@@ -912,6 +914,7 @@ void late_end(const LateDraw& draw) {
 }
 
 bool late_pending() { return g_open && !g_slot[g_at].late.empty(); }
+uint64_t open_draws() { return g_stats.draws - g_draws_at_submit; }
 
 void park_buffer() {
   Slot& s = open();
@@ -1043,6 +1046,7 @@ void submit(VkSemaphore signal) {
   }
   g_waits.clear();
   ++g_stats.submits;
+  g_draws_at_submit = g_stats.draws;
   s.submitted = true;
   g_open = false, g_tail = false;
   g_at = (g_at + 1) % kSlots;

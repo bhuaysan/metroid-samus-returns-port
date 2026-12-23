@@ -38,6 +38,13 @@ struct Pass {
 // asked: the GPU starts early and the last submission of a picture stays short.
 constexpr uint64_t kSubmitDraws = 48;
 uint64_t g_submitted_draws = 0;
+// The most draws one open submission collects. Late draws hold the one above back, and with no
+// present nothing else may end it: what is deleted meanwhile is not freed (#318). Draws, not the
+// bytes waiting to be freed: command buffers and uniform chunks grow with the draws as well. In a
+// replay of 12501 frames a frame had at most 275 draws and four in a row 679, so it does not
+// apply while pictures are presented; 4096 draws held at most 109 MiB of deleted objects, and the
+// replay with nothing read back peaked at 850 MiB of memory (llvmpipe).
+constexpr uint64_t kOpenDraws = 4096;
 
 // Whether the pass of `pass`'s images can take a draw or a clear of `t`'s.
 bool same_target(const Target& pass, const Target& t) {
@@ -196,6 +203,13 @@ void leave_passes() {
 }
 
 void maybe_submit(const Target& t) {
+  // Ends both passes and waits for the late draws' pipelines, whatever else would hold it back.
+  if (open_draws() >= kOpenDraws) {
+    ++g_stats.bound_submits;
+    submit();
+    g_submitted_draws = g_stats.draws;
+    return;
+  }
   if (g_pass.current && same_target(g_pass.t, t)) return;
   if (g_parked.current && same_target(g_parked.t, t)) return;
   // A submission now would wait for the pipelines the draws after may be made beside.

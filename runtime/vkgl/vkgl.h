@@ -9,6 +9,7 @@ namespace vkgl {
 // Counts since the process started. Cheap, kept always; VKGL_STATS=1 prints them at exit.
 struct Stats {
   uint64_t draws, passes, submits, pipelines, descriptor_sets;
+  uint64_t bound_submits;  // those of `submits` made because one had collected too much
   uint64_t ring_waits, ring_wait_ns;  // the CPU waited for a slot of the submission ring
   uint64_t finishes;                  // the CPU waited for a read-back, a query or glFinish
   uint64_t uploads, upload_bytes, uniform_bytes;
