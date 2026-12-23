@@ -1369,6 +1369,7 @@ bool Targets::texture_copy(const pica::TextureCopy& c, uint32_t src, uint32_t in
     ++restores_;  // state_restores()
     o.addr = dst, o.width = u.width, o.height = u.height;
     o.content = 0;
+    o.input.clear();
   }
   o.bytes = out_bytes, o.stride = line + out_gap;
   // The buffer as it was copied last, so the same texels: the game copies one buffer twice over
@@ -1381,6 +1382,7 @@ bool Targets::texture_copy(const pica::TextureCopy& c, uint32_t src, uint32_t in
       if (other.content == u.content && other.width == u.width && other.height == u.height)
         same = &other;
     o.content = 0;  // not known while it is written
+    o.input.clear();
     if (same != nullptr) {
       glcompat::copy_image_sub_data(same->texture, GL_TEXTURE_2D, 0, 0, 0, 0, o.texture,
                                     GL_TEXTURE_2D, 0, 0, 0, 0, GLsizei(u.width), GLsizei(u.height),
@@ -1474,11 +1476,7 @@ bool Targets::transfer_downscale2(const pica::Transfer& t, uint32_t src, uint32_
       out_bytes != uint64_t(out_w) * out_h * 4 || memory(src, in_bytes) == nullptr ||
       memory(dst, out_bytes) == nullptr)
     return true;
-  struct Src {
-    int k;
-    uint32_t x, y;
-  };
-  Src srcs[kCopies];
+  Part srcs[kCopies];
   bool is_src[kCopies] = {};
   int n = 0;
   const uint64_t in_end = uint64_t(src) + in_bytes, row = uint64_t(t.in_w) * 32;
@@ -1540,16 +1538,17 @@ bool Targets::transfer_downscale2(const pica::Transfer& t, uint32_t src, uint32_
     glGenFramebuffers(1, &o.fbo);
   }
   if (fresh || o.width != out_w || o.height != out_h) {
+    o.content = 0;
+    o.input.clear();
     colour_target(o.texture, o.fbo, out_w, out_h);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
   }
   o.addr = dst, o.width = out_w, o.height = out_h;
   o.bytes = out_bytes, o.stride = out_w * 32;
-  o.content = 0;  // no surface's reduction
   // Oldest copy first, so that a newer copy over the same tiles wins.
   for (int i = 1; i < n; ++i) {
-    const Src s = srcs[i];
+    const Part s = srcs[i];
     int j = i;
     for (; j > 0 && copy_[srcs[j - 1].k].made > copy_[s.k].made; --j) srcs[j] = srcs[j - 1];
     srcs[j] = s;
@@ -1560,55 +1559,78 @@ bool Targets::transfer_downscale2(const pica::Transfer& t, uint32_t src, uint32_
   // texture over its part of the output, nothing copied.
   const Copy& newest = copy_[srcs[n - 1].k];
   const bool whole = newest.width == t.in_w && newest.height == t.in_h;
+  // The same parts, place for place, and the same bytes of memory around them give the same
+  // output: the second eye's chain of downscales starts from the first's copy where draw-once
+  // draws it only once. A texture that holds the output stays, one that another copy holds is
+  // copied, and only else is the pass made: all 3 passes of one of the 2 such chains a picture of
+  // a recorded play fall away (#277).
+  down2_input(t, src, whole ? &srcs[n - 1] : srcs, whole ? 1 : n, &down2_next_);
+  const Copy* same = nullptr;
+  for (const Copy& other : copy_)
+    if (!down2_next_.empty() && other.input == down2_next_) same = &other;
   Source* from = nullptr;
-  if (!whole) {
-    from = source(src, t.in_w, t.in_h);
-    const char* why = from == nullptr ? "out of memory for the 2x2 transfer's source" : nullptr;
-    if (why == nullptr) {
-      glBindTexture(GL_TEXTURE_2D, from->texture);
-      glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-      // A covered tile is not uploaded, and is not memory's in the source texture.
-      const auto mark = [&](uint8_t v) {
-        for (int i = 0; i < n; ++i) {
-          const Copy& c = copy_[srcs[i].k];
-          for (uint32_t row = 0; row < c.height / 8; ++row)
-            memset(from->from_memory + (srcs[i].y / 8 + row) * (t.in_w / 8) + srcs[i].x / 8, v,
-                   c.width / 8);
+  bool ok = true;
+  if (down2_next_.empty() || o.input != down2_next_) {
+    o.input.clear();  // not known while it is written
+    if (same != nullptr) {
+      glcompat::copy_image_sub_data(same->texture, GL_TEXTURE_2D, 0, 0, 0, 0, o.texture,
+                                    GL_TEXTURE_2D, 0, 0, 0, 0, GLsizei(out_w), GLsizei(out_h), 1);
+      profile::record(profile::kGlCopies, "2x2 downscale from another %ux%u", out_w, out_h);
+      o.content = same->content;
+    } else {
+      o.content = 0;
+      if (profile::on) ++profile::gl_transfer_passes;
+      if (!whole) {
+        from = source(src, t.in_w, t.in_h);
+        const char* why = from == nullptr ? "out of memory for the 2x2 transfer's source" : nullptr;
+        if (why == nullptr) {
+          glBindTexture(GL_TEXTURE_2D, from->texture);
+          glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+          // A covered tile is not uploaded, and is not memory's in the source texture.
+          const auto mark = [&](uint8_t v) {
+            for (int i = 0; i < n; ++i) {
+              const Copy& c = copy_[srcs[i].k];
+              for (uint32_t row = 0; row < c.height / 8; ++row)
+                memset(from->from_memory + (srcs[i].y / 8 + row) * (t.in_w / 8) + srcs[i].x / 8, v,
+                       c.width / 8);
+            }
+          };
+          mark(1);
+          if (!upload_source(*from)) why = "out of memory for the 2x2 transfer's source";
+          mark(0);
         }
-      };
-      mark(1);
-      if (!upload_source(*from)) why = "out of memory for the 2x2 transfer's source";
-      mark(0);
+        if (why != nullptr) {
+          restore(saved);
+          ++restores_;  // state_restores()
+          gl_failure_ = why;
+          return false;
+        }
+      }
+      glBindFramebuffer(GL_FRAMEBUFFER, o.fbo);
+      ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+      glViewport(0, 0, GLsizei(out_w), GLsizei(out_h));
+      pass_state(pack_vao_, whole ? newest.texture : from->texture);
+      glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+      glUseProgram(transfer_down2_program_);
+      glUniform1i(glGetUniformLocation(transfer_down2_program_, "transfer_in"), GLint(kPackUnit));
+      const GLint at = glGetUniformLocation(transfer_down2_program_, "transfer_at");
+      glUniform2i(at, 0, 0);
+      const GLfloat none[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+      if (ok) glClearBufferfv(GL_COLOR, 0, none);
+      if (ok) glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+      // Oldest first: a newer copy over the same tiles wins. A copy's part starts at input GL pixel
+      // (x, in_h - y - height), and its tiles are even along both axes.
+      for (int i = 0; ok && !whole && i < n; ++i) {
+        const Part& s = srcs[i];
+        const Copy& c = copy_[s.k];
+        const GLint x = GLint(s.x), y = GLint(t.in_h - s.y - c.height);
+        glViewport(x / 2, y / 2, GLsizei(c.width / 2), GLsizei(c.height / 2));
+        glBindTexture(GL_TEXTURE_2D, c.texture);
+        glUniform2i(at, x, y);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+      }
+      o.content = ++contents_;
     }
-    if (why != nullptr) {
-      restore(saved);
-      ++restores_;  // state_restores()
-      gl_failure_ = why;
-      return false;
-    }
-  }
-  glBindFramebuffer(GL_FRAMEBUFFER, o.fbo);
-  bool ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
-  glViewport(0, 0, GLsizei(out_w), GLsizei(out_h));
-  pass_state(pack_vao_, whole ? newest.texture : from->texture);
-  glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-  glUseProgram(transfer_down2_program_);
-  glUniform1i(glGetUniformLocation(transfer_down2_program_, "transfer_in"), GLint(kPackUnit));
-  const GLint at = glGetUniformLocation(transfer_down2_program_, "transfer_at");
-  glUniform2i(at, 0, 0);
-  const GLfloat none[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-  if (ok) glClearBufferfv(GL_COLOR, 0, none);
-  if (ok) glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-  // Oldest first: a newer copy over the same tiles wins. A copy's part starts at input GL pixel
-  // (x, in_h - y - height), and its tiles are even along both axes.
-  for (int i = 0; ok && !whole && i < n; ++i) {
-    const Src& s = srcs[i];
-    const Copy& c = copy_[s.k];
-    const GLint x = GLint(s.x), y = GLint(t.in_h - s.y - c.height);
-    glViewport(x / 2, y / 2, GLsizei(c.width / 2), GLsizei(c.height / 2));
-    glBindTexture(GL_TEXTURE_2D, c.texture);
-    glUniform2i(at, x, y);
-    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
   }
   ok = gl_ok() && ok;
   restore(saved);
@@ -1619,10 +1641,39 @@ bool Targets::transfer_downscale2(const pica::Transfer& t, uint32_t src, uint32_
     gl_failure_ = "the transfer's 2x2 pass failed in GL";
     return false;
   }
+  if (o.input != down2_next_) o.input.swap(down2_next_);
   o.owed = true;
   o.made = ++copies_;
   *done = true;
   return true;
+}
+
+void Targets::down2_input(const pica::Transfer& t, uint32_t src, const Part* parts, int n,
+                          std::vector<uint8_t>* input) const {
+  input->clear();
+  const auto add = [input](const void* p, size_t size) {
+    const uint8_t* b = static_cast<const uint8_t*>(p);
+    input->insert(input->end(), b, b + size);
+  };
+  for (int i = 0; i < n; ++i)
+    if (copy_[parts[i].k].content == 0) return;
+  add(&t.in_w, 4), add(&t.in_h, 4), add(&n, 4);
+  for (int i = 0; i < n; ++i) {
+    const Copy& c = copy_[parts[i].k];
+    const uint32_t at[4] = {parts[i].x, parts[i].y, c.width, c.height};
+    add(&c.content, 8), add(at, sizeof at);
+  }
+  const uint8_t* bytes = memory(src, uint32_t(uint64_t(t.in_w) * t.in_h * 4));
+  for (uint32_t ty = 0; ty < t.in_h / 8; ++ty)
+    for (uint32_t tx = 0; tx < t.in_w / 8; ++tx) {
+      bool covered = false;
+      for (int i = 0; i < n; ++i) {
+        const Copy& c = copy_[parts[i].k];
+        covered |= tx >= parts[i].x / 8 && tx < (parts[i].x + c.width) / 8 &&
+                   ty >= parts[i].y / 8 && ty < (parts[i].y + c.height) / 8;
+      }
+      if (!covered) add(bytes + (size_t(ty) * (t.in_w / 8) + tx) * 256, 256);
+    }
 }
 
 const char* Targets::source_refusal(uint32_t src, uint32_t width, uint32_t rows) const {
@@ -1770,7 +1821,7 @@ bool Targets::transfer(const pica::Transfer& t, uint32_t src, uint32_t in_bytes,
                                     GL_TEXTURE_2D, 0, 0, 0, 0, GLsizei(gw), GLsizei(gh), 1);
       profile::record(profile::kGlCopies, "transfer from another %ux%u", gw, gh);
     } else {
-      profile::record(profile::kGlCopies, "transfer pass %ux%u", gw, gh);
+      if (profile::on) ++profile::gl_transfer_passes;
       glBindFramebuffer(GL_FRAMEBUFFER, o.fbo);
       ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
       glViewport(0, 0, GLsizei(gw), GLsizei(gh));

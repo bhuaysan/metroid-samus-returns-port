@@ -29,6 +29,8 @@
 
 #include <stdint.h>
 
+#include <vector>
+
 #include "pica.h"
 #include "texunit.h"
 #include "transfer.h"
@@ -406,10 +408,25 @@ class Targets final : public pica::Renderer {
     uint32_t addr = 0, bytes = 0, width = 0, height = 0, stride = 0, texture = 0, fbo = 0;
     bool owed = false;
     uint64_t made = 0;
-    // The Surface::content the texture holds the reduction of, 0 none.
+    // A number for the texels the texture holds, 0 not known: the Surface::content it holds the
+    // reduction of, or one of its own for a 2x2 downscale's output.
     uint64_t content = 0;
+    // For a 2x2 downscale's output, all it was made from (down2_input()), else empty.
+    std::vector<uint8_t> input;
   };
   bool write_copy(Copy& c);
+  // A part of the input of a 2x2 downscale that a held copy covers: its texture's place in the
+  // input image.
+  struct Part {
+    int k;
+    uint32_t x, y;
+  };
+  // Everything the downscale's output is made from, into `input`: the input's size, each held
+  // copy's texels and place in the order they are drawn, and the bytes of the tiles of memory no
+  // copy covers. Empty when the texels of a copy are not known.
+  void down2_input(const pica::Transfer& t, uint32_t src, const Part* parts, int n,
+                   std::vector<uint8_t>* input) const;
+  std::vector<uint8_t> down2_next_;  // the input of the downscale at hand
   // A tiled to tiled RGBA8 to RGBA8 transfer with the 2x2 downscale from held copies
   // (transfer()): the source assembly and the downscale pass into a Copy. True with *done set
   // when GL held the output; true with *done clear when the shape runs on the CPU; false on a GL

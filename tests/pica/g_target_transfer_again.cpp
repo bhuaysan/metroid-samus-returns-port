@@ -80,7 +80,7 @@ int main() {
   transfer(t, kOne);
   transfer(t, kOne);
   transfer(t, kTwo);
-  CHECK(made("transfer pass") == 1 && made("transfer from another") == 1);
+  CHECK(profile::gl_transfer_passes == 1 && made("transfer from another") == 1);
   CHECK(t.sync(kOne, kOut, false));
   CHECK(t.sync(kTwo, kOut, false));
   CHECK(memcmp(mem(kOne), mem(kTwo), kOut) == 0);
@@ -94,7 +94,7 @@ int main() {
   paint(0.0f);
   put(g, 0x111, 1);
   transfer(t, kOne);
-  CHECK(made("transfer pass") == 2);
+  CHECK(profile::gl_transfer_passes == 2);
   CHECK(t.sync(kOne, kOut, false));
   CHECK(memcmp(mem(kOne), before, kOut) != 0);
   CHECK(t.finish());
