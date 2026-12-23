@@ -1746,31 +1746,53 @@ bool Targets::transfer(const pica::Transfer& t, uint32_t src, uint32_t in_bytes,
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     o.addr = dst, o.width = out_w, o.rows = t.out_h, o.bytes = out_bytes, o.gw = gw, o.gh = gh;
+    o.content = 0;
   }
   o.scale = scale;
   // A source that lacks input rows the transfer does not read: before it ran here, the source was
   // read back at 1x and the CPU made the output from those bytes. The write-out gives the same.
   o.mirrored = surf_[i].height < t.in_h;
-  glBindFramebuffer(GL_FRAMEBUFFER, o.fbo);
-  bool ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
-  glViewport(0, 0, GLsizei(gw), GLsizei(gh));
-  pass_state(pack_vao_, surf_[i].texture);
-  glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-  const GLuint program = gl_half ? transfer_program_ : transfer_copy_program_;
-  glUseProgram(program);
-  glUniform1i(glGetUniformLocation(program, "transfer_in"), GLint(kPackUnit));
-  if (gl_half) glUniform1i(glGetUniformLocation(program, "transfer_half"), 1);
-  glUniform1i(glGetUniformLocation(program, "transfer_rows"), GLint(surf_[i].gh));
-  // The pass writes every pixel of the output (the viewport is the whole texture, no scissor, no
-  // blend, all channels: pass_state and the mask above), so what the texture held is cleared
-  // first; the picture is the same with and without the clear. glClearBufferfv leaves the clear
-  // colour's state alone.
-  // ASSUMPTION: without the clear a tile-based driver loads the texture's old picture into each
-  // tile before the draw, a second fetch per pixel that the clear avoids; flips if a render on
-  // the target devices shows no difference with the clear taken out.
-  const GLfloat none[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-  if (ok) glClearBufferfv(GL_COLOR, 0, none);
-  if (ok) glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+  // The same buffer, unchanged, through the same transfer: the second eye's output is the
+  // first's where draw-once draws it only once. A texture that holds it stays, one that another
+  // output holds is copied, and only else is the pass made: one of the 2 such passes a picture of
+  // a recorded play's top screen falls away (#277).
+  const uint64_t content = surf_[i].content;
+  const Output* same = nullptr;
+  for (const Output& other : output_)
+    if (other.content == content && other.flags == t.flags && other.width == out_w &&
+        other.rows == t.out_h && other.gw == gw && other.gh == gh)
+      same = &other;
+  bool ok = true;
+  if (o.content != content || o.flags != t.flags) {
+    o.content = 0;  // not known while it is written
+    if (same != nullptr) {
+      glcompat::copy_image_sub_data(same->texture, GL_TEXTURE_2D, 0, 0, 0, 0, o.texture,
+                                    GL_TEXTURE_2D, 0, 0, 0, 0, GLsizei(gw), GLsizei(gh), 1);
+      profile::record(profile::kGlCopies, "transfer from another %ux%u", gw, gh);
+    } else {
+      profile::record(profile::kGlCopies, "transfer pass %ux%u", gw, gh);
+      glBindFramebuffer(GL_FRAMEBUFFER, o.fbo);
+      ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+      glViewport(0, 0, GLsizei(gw), GLsizei(gh));
+      pass_state(pack_vao_, surf_[i].texture);
+      glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+      const GLuint program = gl_half ? transfer_program_ : transfer_copy_program_;
+      glUseProgram(program);
+      glUniform1i(glGetUniformLocation(program, "transfer_in"), GLint(kPackUnit));
+      if (gl_half) glUniform1i(glGetUniformLocation(program, "transfer_half"), 1);
+      glUniform1i(glGetUniformLocation(program, "transfer_rows"), GLint(surf_[i].gh));
+      // The pass writes every pixel of the output (the viewport is the whole texture, no scissor, no
+      // blend, all channels: pass_state and the mask above), so what the texture held is cleared
+      // first; the picture is the same with and without the clear. glClearBufferfv leaves the clear
+      // colour's state alone.
+      // ASSUMPTION: without the clear a tile-based driver loads the texture's old picture into each
+      // tile before the draw, a second fetch per pixel that the clear avoids; flips if a render on
+      // the target devices shows no difference with the clear taken out.
+      const GLfloat none[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+      if (ok) glClearBufferfv(GL_COLOR, 0, none);
+      if (ok) glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    }
+  }
   ok = gl_ok() && ok;
   restore(saved);
   ++restores_;  // state_restores()
@@ -1778,6 +1800,7 @@ bool Targets::transfer(const pica::Transfer& t, uint32_t src, uint32_t in_bytes,
     gl_failure_ = "the transfer's pass failed in GL";
     return false;
   }
+  o.content = content, o.flags = t.flags;
   o.owed = true;
   o.made = ++transfers_;
   *done = true;

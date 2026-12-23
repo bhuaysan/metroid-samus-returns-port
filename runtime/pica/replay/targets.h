@@ -360,6 +360,9 @@ class Targets final : public pica::Renderer {
     // kDownFragment).
     bool mirrored = false;
     uint64_t made = 0;
+    // The Surface::content and the transfer's flags the texture holds the output of, 0 none.
+    uint64_t content = 0;
+    uint32_t flags = 0;
   };
   uint8_t* memory(uint32_t addr, uint32_t size) const;
   // sync() without forget_source(): for this class's own passes, which sync a destination they
