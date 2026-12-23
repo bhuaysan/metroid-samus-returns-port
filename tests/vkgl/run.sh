@@ -67,9 +67,12 @@ fi
 
 W=$FIX/vkgl/gl; rm -rf "$W"; mkdir -p "$W"
 for src in tests/pica/g_*.cpp tests/app/g_blit.cpp; do basename "$src" .cpp; done >"$W/names"
+# Each in a directory of its own: g_once writes g_once.state where it runs, and tests/pica runs the
+# same program on GL at the same time from the repository's root.
 # shellcheck disable=SC2016
-xargs -P "$(sh tools/jobs.sh)" -I{} sh -c '"$1/pica-vk/$3" >"$2/$3.out" 2>&1; echo $? >"$2/$3.rc"' \
-  sh "$BUILD" "$W" {} <"$W/names"
+xargs -P "$(sh tools/jobs.sh)" -I{} sh -c 'mkdir "$2/$3.dir" && cd "$2/$3.dir" || exit 1
+  "$1/pica-vk/$3" >"$2/$3.out" 2>&1; echo $? >"$2/$3.rc"' \
+  sh "$(cd "$BUILD" && pwd)" "$(cd "$W" && pwd)" {} <"$W/names"
 nvk=0
 while read -r tname; do
   short=${tname#g_}; nvk=$((nvk + 1))
