@@ -932,8 +932,8 @@ PY
     else
       echo "FAIL: --lever 16 (exit $trr):"; grep -a '^guest: ' "$FIX/guest-track.txt" | cut -c1-160 | tail -n 6; fail=1
     fi
-    # A write fault unguards up to 8 pages ahead and the re-guard bridges up to 8 guarded pages,
-    # stops at a freed or read-only page, and does not bridge 9 pages.
+    # A write fault unguards up to 8 pages ahead and the re-guard bridges the guarded pages between
+    # two runs, and stops at a freed or read-only page.
     rm -rf "$FIX/cap-fa" "$FIX/cap-fbl" "$FIX/cap-fca" "$FIX/cap-fcb"
     set +e
     sh tools/run-guest.sh "$FIX/guest/f_fault_ahead.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 5 --capture "$FIX/cap-fa" --measure 1 >"$FIX/guest-fa.txt" 2>&1; echo "$?" >"$FIX/guest-fa.rc"
@@ -946,7 +946,7 @@ import re, sys
 pat = re.compile(r"per frame: ([0-9.]+) faults, .* re-guard per frame: ([0-9.]+) mprotect calls, ([0-9.]+) pages,")
 want = {  # per frame 1..: faults, guard calls, guard pages
     0: [(2, 1, 18), (3, 3, 3), (2, 1, 19), (0, 0, 0)],
-    1: [(2, 1, 26), (2, 2, 18), (0, 0, 0)]}
+    1: [(2, 1, 26), (2, 1, 27), (0, 0, 0)]}
 ok = True
 for k, path in enumerate(sys.argv[1:3]):
     got = [pat.search(l) for l in open(path, errors="replace") if l.startswith("guest: MEASURE faults ")]
@@ -958,7 +958,7 @@ PY
     if [ "$(cat "$FIX/guest-fa.rc")" -eq 4 ] && [ "$(cat "$FIX/guest-fbl.rc")" -eq 4 ] &&
        grep -aqx 'debug: PASS fault_ahead' "$FIX/guest-fa.txt" && grep -aqx 'debug: PASS bridge_limit' "$FIX/guest-fbl.txt" &&
        [ "$fa_ok" = 1 ]; then
-      echo "ok:   a write fault unguards up to 8 pages ahead and the re-guard bridges up to 8 guarded pages (fewer faults and mprotect calls), stops at a freed or read-only page, not 9 pages"
+      echo "ok:   a write fault unguards up to 8 pages ahead and the re-guard bridges the guarded pages between two runs (fewer faults and mprotect calls), stops at a freed or read-only page"
     else
       echo "FAIL: the fault ahead and the bridged re-guard (exit $(cat "$FIX/guest-fa.rc") $(cat "$FIX/guest-fbl.rc"), counts $fa_ok):"; grep -a '^guest: MEASURE faults\|^debug:' "$FIX/guest-fa.txt" "$FIX/guest-fbl.txt" | cut -c1-160 | tail -n 10; fail=1
     fi

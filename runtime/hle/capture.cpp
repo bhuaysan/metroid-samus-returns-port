@@ -36,6 +36,7 @@
 #include <unistd.h>
 
 #include "../guest/guest.h"
+#include "../guest/ranges.h"
 #include "../shared/boundary.h"
 #include "capture_blocks.h"
 #include "capture_shape.h"
@@ -177,18 +178,20 @@ void bit_clear(uint32_t* set, uint32_t i) { set[i >> 5] &= ~(1u << (i & 31)); }
 //     same mprotect call, each guarded and writable guest memory (the run stops at the first that
 //     is not), and marks them all dirty: a page unguarded ahead is compared at the next command
 //     like a written one, and one the game did not write compares equal and makes no record.
-// (b) Bridged re-guard: the compare's guard() call covers a gap of at most kBridgeMax pages
-//     between two runs when every page of the gap is guarded, not dirty and writable guest
-//     memory: mprotect(PROT_READ) of a page that is already read-only changes nothing for it, so
-//     one call replaces two. A freed page (PROT_NONE, svc_memory.cpp) keeps a stale guard bit,
-//     hence the writable check: a bridge never makes a freed or a dirty page read-only.
+// (b) Bridged re-guard: the compare's guard() call covers the gap between two runs, however wide,
+//     when every page of the gap is guarded, not dirty and writable guest memory:
+//     mprotect(PROT_READ) of a page that is already read-only changes nothing for it (the kernel
+//     skips a mapping whose protection is already that), so one call replaces two. A freed page
+//     (PROT_NONE, svc_memory.cpp) keeps a stale guard bit, hence the writable check: a bridge never
+//     makes a freed or a dirty page read-only. Measured on the RG DS in play (issue #295, --lever
+//     16): an mprotect to read-only costs 37-45 us a call, and bridging only gaps of up to 8 pages
+//     made 43 such calls a guest frame.
 // Both keep the invariant of the write tracking (below): every page below g_seen_end is guarded,
 // dirty or freed.
 // ASSUMPTION: the game fills linear-heap buffers upwards, so the pages after a faulting one are
 // written soon after; flips if the faults a VBlank do not fall with the fault-ahead; a page
 // unguarded ahead that is not written compares equal to the shadow and writes no record.
 constexpr uint32_t kAhead = 8;
-constexpr uint32_t kBridgeMax = kBridge;   // one mprotect call covers a gap of this size as cheaply
 
 // Pages [i, i + n) (all guarded) become writable and dirty in one call; false if mprotect refused.
 bool unguard_run(uint32_t i, uint32_t n) {
@@ -565,15 +568,36 @@ void guard(uint32_t from, uint32_t to) {
   for (uint32_t i = from; i < to; ++i) bit_set(g_guarded, i);
 }
 
-// (b): whether the open guard run [from, to) may grow to page `at` over the pages between: at most
-// kBridgeMax of them, each guarded, not dirty and writable guest memory (a freed page's guard bit
-// may be stale), so the call that makes them read-only again changes none of them.
-bool bridgeable(uint32_t from, uint32_t to, uint32_t at) {
-  if (from == to || at - to > kBridgeMax) return false;
-  for (uint32_t k = to; k < at; ++k)
-    if (!bit(g_guarded, k) || bit(g_dirty, k) || !guest_range_writable(kLinear + k * kPage, kPage))
-      return false;
+// Whether pages [from, to) lie in writable guest memory: one range, or ranges that follow each
+// other (each ControlMemory commit is one).
+bool writable_pages(uint32_t from, uint32_t to) {
+  uint32_t at = kLinear + from * kPage;
+  const uint32_t end = kLinear + to * kPage;
+  while (at < end) {
+    uint32_t next = at;
+    for (uint32_t k = 0; k < guest_range_count() && next == at; ++k) {
+      uint32_t base = 0, len = 0;
+      bool writable = false;
+      guest_range_get(k, &base, &len, &writable);
+      if (writable && at >= base && at - base < len) next = base + len;
+    }
+    if (next == at) return false;
+    at = next;
+  }
   return true;
+}
+
+// (b): whether the open guard run [from, to) may grow to page `at` over the pages between: each
+// guarded, not dirty and writable guest memory (a freed page's guard bit may be stale), so the call
+// that makes them read-only again changes none of them.
+bool bridgeable(uint32_t from, uint32_t to, uint32_t at) {
+  if (from == to) return false;
+  for (uint32_t k = to; k < at; k = (k | 31) + 1) {   // a word of the bit sets at a time
+    const uint32_t stop = at < (k | 31) + 1 ? at : (k | 31) + 1;
+    const uint32_t bits = (stop - k == 32 ? ~0u : (1u << (stop - k)) - 1) << (k & 31);
+    if ((g_guarded[k >> 5] & ~g_dirty[k >> 5] & bits) != bits) return false;
+  }
+  return writable_pages(to, at);
 }
 
 // One MEMORY record of the guest's bytes at [addr, addr + size); the part inside the linear heap

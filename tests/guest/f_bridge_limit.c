@@ -2,8 +2,8 @@
 #include "cfg_test.h"
 #include "dma_test.h"
 
-// capture.cpp's write tracking: the bridged re-guard (b) spans a gap of at most kBridgeMax = 8
-// guarded pages, and a page unguarded ahead (a) up to the 8th after the fault is dirty, so a write
+// capture.cpp's write tracking: the bridged re-guard (b) spans a gap of guarded pages, whatever
+// its width, and a page unguarded ahead (a) up to the 8th after the fault is dirty, so a write
 // to it that does not fault is still recorded. tests/guest/run.sh runs this program under
 // --capture --measure 1 and reads each frame's "guest: MEASURE faults" line (faults, re-guard
 // mprotect calls, pages). Heap pages P0..P29 (0x1000 bytes each, 0x30000000 + 0x1000 * n), all
@@ -12,8 +12,8 @@
 //   frame 1: P0, P8, P17, P25 written. The fault on P0 unguards P0..P8, the one on P17
 //            P17..P25 (P8 and P25, the 8th page ahead, are written without a fault): 2 faults;
 //            the gap P9..P16 is 8 guarded pages, bridged: one guard call of 26 pages.
-//   frame 2: P0, P18, P26 written: 2 faults (P0..P8, P18..P26); the gap P9..P17 is 9 pages, not
-//            bridged: 2 calls of 18 pages.
+//   frame 2: P0, P18, P26 written: 2 faults (P0..P8, P18..P26); the gap P9..P17 is 9 guarded
+//            pages, bridged: one call of 27 pages.
 //   frame 3: nothing written: no fault, no guard call.
 #define PAGE(n) ((volatile uint8_t*)(DT_LINEAR + 0x1000u * (n)))
 
