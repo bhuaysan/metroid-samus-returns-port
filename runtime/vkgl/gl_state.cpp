@@ -200,6 +200,19 @@ void glStencilOp(GLenum fail, GLenum zfail, GLenum zpass) {
       return ctx.set_error(GL_INVALID_ENUM);
   ctx.stencil_fail = fail, ctx.stencil_zfail = zfail, ctx.stencil_zpass = zpass;
 }
+// One stencil state for both faces: the calls that name a face take GL_FRONT_AND_BACK alone.
+void glStencilFuncSeparate(GLenum face, GLenum func, GLint ref, GLuint mask) {
+  if (face != GL_FRONT_AND_BACK) stop("glStencilFuncSeparate", "for one face (0x%x)", face);
+  glStencilFunc(func, ref, mask);
+}
+void glStencilOpSeparate(GLenum face, GLenum fail, GLenum zfail, GLenum zpass) {
+  if (face != GL_FRONT_AND_BACK) stop("glStencilOpSeparate", "for one face (0x%x)", face);
+  glStencilOp(fail, zfail, zpass);
+}
+void glStencilMaskSeparate(GLenum face, GLuint mask) {
+  if (face != GL_FRONT_AND_BACK) stop("glStencilMaskSeparate", "for one face (0x%x)", face);
+  glStencilMask(mask);
+}
 void glColorMask(GLboolean r, GLboolean g, GLboolean b, GLboolean a) {
   VKGL_CTX();
   for (auto& m : ctx.mask) m[0] = r, m[1] = g, m[2] = b, m[3] = a;
