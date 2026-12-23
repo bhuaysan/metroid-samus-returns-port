@@ -29,6 +29,8 @@
 
 #include <stdint.h>
 
+#include <vector>
+
 #include "pica.h"
 #include "texunit.h"
 #include "transfer.h"
@@ -332,6 +334,12 @@ class Targets final : public pica::Renderer {
     // draw or other write since: a copy of its rows is then a clear.
     bool one_value = false;
     uint32_t value = 0;
+    // The clear that makes it so is not made in GL yet: the texture holds something else. Made
+    // (realize()) before the texture is read or drawn into, at the latest when a pair with it is
+    // bound, and never for a buffer that is filled again or given up first.
+    bool due = false;
+    // A new number at every write of the texture's pixels: equal numbers, equal pixels.
+    uint64_t content = 0;
   };
   // A pair of held buffers (colour surf[0], depth and stencil surf[1]) joined by a framebuffer
   // object. Held while both surfaces are and hold the buffers `fb` names.
@@ -358,6 +366,9 @@ class Targets final : public pica::Renderer {
     // kDownFragment).
     bool mirrored = false;
     uint64_t made = 0;
+    // The Surface::content and the transfer's flags the texture holds the output of, 0 none.
+    uint64_t content = 0;
+    uint32_t flags = 0;
   };
   uint8_t* memory(uint32_t addr, uint32_t size) const;
   // sync() without forget_source(): for this class's own passes, which sync a destination they
@@ -387,9 +398,17 @@ class Targets final : public pica::Renderer {
   bool write_back(Surface& u);
   // Clears the colour surface `u` in GL to the GL word `rgba` (R in its low byte). With
   // `loading` (bind()'s load) no error is checked here and only the draw framebuffer is bound.
-  bool clear_colour(Surface& u, uint32_t rgba, bool loading = false);
+  // `in`: a framebuffer object that has `u` attached already, or 0 for one of this class's own.
+  // With `rows`, only GL rows y to y + rows - 1; `u` is then not of one value, which the caller
+  // marks.
+  bool clear_colour(Surface& u, uint32_t rgba, bool loading = false, uint32_t in = 0,
+                    uint32_t y = 0, uint32_t rows = 0);
   // Clears the depth surface `u` in GL to the VRAM word `word` (depth 0 or 0xFFFFFF only).
-  bool clear_depth(Surface& u, uint32_t word, bool loading = false);
+  bool clear_depth(Surface& u, uint32_t word, bool loading = false, uint32_t in = 0,
+                   uint32_t y = 0, uint32_t rows = 0);
+  // Makes the clear `u` is due, in `in` as clear_colour() takes it. In a framebuffer object of a
+  // pair (`in` not 0) it is bind()'s, checked there.
+  bool realize(Surface& u, uint32_t in = 0);
   // `u` owes VRAM a flush's bytes and was drawn into since.
   static bool after_flush(const Surface& u) { return u.unwritten && u.changed; }
   bool write_output(Output& o);
@@ -400,8 +419,25 @@ class Targets final : public pica::Renderer {
     uint32_t addr = 0, bytes = 0, width = 0, height = 0, stride = 0, texture = 0, fbo = 0;
     bool owed = false;
     uint64_t made = 0;
+    // A number for the texels the texture holds, 0 not known: the Surface::content it holds the
+    // reduction of, or one of its own for a 2x2 downscale's output.
+    uint64_t content = 0;
+    // For a 2x2 downscale's output, all it was made from (down2_input()), else empty.
+    std::vector<uint8_t> input;
   };
   bool write_copy(Copy& c);
+  // A part of the input of a 2x2 downscale that a held copy covers: its texture's place in the
+  // input image.
+  struct Part {
+    int k;
+    uint32_t x, y;
+  };
+  // Everything the downscale's output is made from, into `input`: the input's size, each held
+  // copy's texels and place in the order they are drawn, and the bytes of the tiles of memory no
+  // copy covers. Empty when the texels of a copy are not known.
+  void down2_input(const pica::Transfer& t, uint32_t src, const Part* parts, int n,
+                   std::vector<uint8_t>* input) const;
+  std::vector<uint8_t> down2_next_;  // the input of the downscale at hand
   // A tiled to tiled RGBA8 to RGBA8 transfer with the 2x2 downscale from held copies
   // (transfer()): the source assembly and the downscale pass into a Copy. True with *done set
   // when GL held the output; true with *done clear when the shape runs on the CPU; false on a GL
@@ -496,6 +532,7 @@ class Targets final : public pica::Renderer {
   Output output_[kOutputs];
   Copy copy_[kCopies];
   uint64_t copies_ = 0;
+  uint64_t contents_ = 0;  // Surface::content
   Watcher* watcher_ = nullptr;
   void (*before_)(void*) = nullptr;  // before_gl()
   void* before_ctx_ = nullptr;

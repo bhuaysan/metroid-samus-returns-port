@@ -448,7 +448,7 @@ class Pipeline final : public pica::Renderer {
     uint32_t attr[12][7];
   };
   Seen seen_ = {};
-  uint32_t uniform_sends_ = 0, state_sends_ = 0;  // GL calls of each kind sent so far
+  uint32_t state_sends_ = 0;  // GL state calls sent so far
   // Counts draw `d` (drawn next, with `pipeline`, `units` and record attachment `tag`) in
   // profile::changes and makes it the one seen last; the draw call's time is added after it.
   uint32_t count_changes(const pica::Draw& d, uint32_t pipeline, uint32_t units, uint32_t tag);
