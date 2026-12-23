@@ -330,6 +330,10 @@ void begin_pass(const Target& t);
 bool pass_uses(const Image* im);
 bool pass_running();
 void pass_detach();
+// Before anything is recorded into cmd() outside a pass: ends the running pass, and the one set
+// aside, whose later draws would else run before what is recorded now. A clear waiting for a pass
+// not yet begun stays that pass's start.
+void leave_passes();
 // Before a draw into `t` records anything: hands the work over when enough has gathered and the
 // pass changes.
 void maybe_submit(const Target& t);

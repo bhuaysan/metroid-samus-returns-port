@@ -258,6 +258,13 @@ struct LateDraw {
 void late_begin();
 void late_end(const LateDraw& draw);
 bool late_pending();  // the open submission holds such draws
+// Two passes recorded side by side, each in a command buffer of its own (gl_framebuffer.cpp).
+// park_buffer(): the current buffer, with its pass open, waits; cmd() is a further one, which
+// runs after it. swap_buffers(): cmd() and the waiting one change places; which runs first stays.
+// join_buffers(): after both passes are ended, the recording goes on in a buffer after the two.
+void park_buffer();
+void swap_buffers();
+void join_buffers();
 
 // Ends the render pass and submits what is recorded; the next slot's fence is waited for when it
 // is needed. Nothing when nothing is recorded and there is nothing to signal. Waits for the

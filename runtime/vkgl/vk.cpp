@@ -728,6 +728,7 @@ struct Slot {
   std::vector<VkCommandBuffer> body, after, more;
   size_t more_at;
   VkCommandBuffer at, on;  // on: where to go on after the late draw being recorded
+  VkCommandBuffer parked;  // the other pass's (vk.h, park_buffer)
   std::vector<std::pair<VkCommandBuffer, LateDraw>> late;
   VkFence fence;
   uint64_t serial;  // the submission it holds or ran last
@@ -842,7 +843,7 @@ Slot& open() {
   }
   s.stage_at = 0, s.stage_used = 0, s.uniform_at = 0;
   s.body.assign(1, s.main), s.after.clear(), s.late.clear();
-  s.more_at = 0, s.at = s.main;
+  s.more_at = 0, s.at = s.main, s.parked = VK_NULL_HANDLE;
   for (UniformChunk* c : s.uniform) c->used = 0;
   ++g_epoch;
   check(vk.vkResetFences(dev.device, 1, &s.fence), "vkResetFences");
@@ -911,6 +912,28 @@ void late_end(const LateDraw& draw) {
 }
 
 bool late_pending() { return g_open && !g_slot[g_at].late.empty(); }
+
+void park_buffer() {
+  Slot& s = open();
+  const VkCommandBuffer c = further(s);
+  (g_tail ? s.after : s.body).push_back(c);
+  s.parked = s.at, s.at = c;
+  forget_bound();
+}
+
+void swap_buffers() {
+  Slot& s = g_slot[g_at];
+  std::swap(s.at, s.parked);
+  forget_bound();
+}
+
+void join_buffers() {
+  Slot& s = g_slot[g_at];
+  const VkCommandBuffer c = further(s);
+  (g_tail ? s.after : s.body).push_back(c);
+  s.at = c, s.parked = VK_NULL_HANDLE;
+  forget_bound();
+}
 
 VkCommandBuffer pre_cmd() {
   Slot& s = open();
