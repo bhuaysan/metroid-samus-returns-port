@@ -13,7 +13,7 @@
 # (the driver, the prelude, preflight, the hooks, this file, the guard, CMakeLists.txt), runs
 # every area. A rule lists every area that reads the path.
 set -eu
-ALL="romtool pica boundary guest loop app tools"  # tests/run.sh's order (tests/tools checks)
+ALL="romtool pica vkgl boundary guest loop app tools"  # tests/run.sh's order (tests/tools checks)
 case "${1:-}" in
   --all) echo "$ALL"; exit 0 ;;
   "") ;;
@@ -39,6 +39,12 @@ while IFS= read -r p || [ -n "$p" ]; do
     tests/romtool/*|romtool/*) add romtool ;;
     # Runtime areas, ready for their import tickets (only areas actually in ALL are selected).
     runtime/shared/*|tests/boundary/*|app/jni/input.h) add boundary ;;
+    # tests/vkgl compiles the shader texts of these files too.
+    app/jni/blit.h|app/jni/app.cpp|tests/app/*.cpp|tests/app/*.h) add app vkgl ;;
+    runtime/pica/vsh.*|runtime/pica/combiner.*|runtime/pica/texunit.*|runtime/pica/fog.*|\
+    runtime/pica/lighting.*|runtime/pica/replay/targets.cpp|runtime/pica/replay/vshader.*|\
+    tests/pica/*.cpp|tests/pica/*.h) add pica vkgl ;;
+    runtime/vkgl/*|tests/vkgl/*|tools/build-glslang.sh) add vkgl tools ;;
     app/*|tests/app/*) add app ;;
     runtime/guest/*|runtime/hle/*|tests/guest/*|tools/build-guest.sh|tools/run-guest.sh) add guest ;;
     runtime/pica/*|tests/pica/*|tools/gen-pica-names.py) add pica ;;

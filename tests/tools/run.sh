@@ -166,16 +166,20 @@ ta_case "pica tools" "tests/pica/run.sh"
 ta_case "pica tools" "tools/gen-pica-names.py"
 ta_case "app tools" "app/jni/chord.h"
 ta_case "app tools" "tests/app/run.sh"
+ta_case "vkgl tools" "runtime/vkgl/shader.cpp"
+ta_case "vkgl tools" "tests/vkgl/t_shader.cpp"
+ta_case "vkgl app tools" "app/jni/blit.h"
+ta_case "pica vkgl tools" "runtime/pica/combiner.cpp"
 if [ "$ta_ok" -eq 1 ]; then
-  echo "ok:   the fast stage's area selection fails safe (25 cases)"
+  echo "ok:   the fast stage's area selection fails safe (29 cases)"
 else
   echo "FAIL: tools/test-areas.sh selects the wrong areas"; fail=1
 fi
 # The same mapping in a scratch copy of tools/test-areas.sh with the present ALL list.
 FU=$FIX/test-areas-future; rm -rf "$FU"; mkdir -p "$FU/tools"
-sed 's/^ALL="romtool pica boundary guest loop app tools"/ALL="romtool pica boundary guest loop app tools"/' tools/test-areas.sh >"$FU/tools/test-areas.sh"
+sed 's/^ALL="romtool pica vkgl boundary guest loop app tools"/ALL="romtool pica vkgl boundary guest loop app tools"/' tools/test-areas.sh >"$FU/tools/test-areas.sh"
 taf() { printf '%s\n' "$@" | sh "$FU/tools/test-areas.sh"; }
-TAFA="romtool pica boundary guest loop app tools"
+TAFA="romtool pica vkgl boundary guest loop app tools"
 taf_ok=1
 taf_case() { # taf_case <want> <path...>
   w=$1; shift
@@ -256,7 +260,7 @@ expect 0 "preflight full stage builds, then runs the present areas and the guard
   env PATH="$PF/stub:$PATH" PF_LOG="$PF/log" sh "$PF/tools/preflight.sh"
 case "$LAST_OUT" in
   *"ok:   build (build, 3 jobs)"*"ok:   fixture tests"*"ok:   repository guard"*"time  full stage: "*"PREFLIGHT: PASS"*)
-    if printf '%s\n' "$LAST_OUT" | grep -Eq 'romtool|pica|builder|guest|boundary|app|APK|ROM stage'; then
+    if printf '%s\n' "$LAST_OUT" | grep -Eq 'romtool|pica|vkgl|builder|guest|boundary|app|APK|ROM stage'; then
       echo "FAIL: preflight names an area that is not present: $LAST_OUT"; fail=1
     else
       echo "ok:   preflight's full stage builds first and names only present gates"
@@ -290,7 +294,7 @@ expect 0 "preflight --since runs the areas a branch touches" \
 want=$(printf 'cmake:--build build --parallel 3\ntests:pica guest tools\nguard')
 [ "$(cat "$PF/log")" = "$want" ] || { echo "FAIL: preflight --since ran: $(cat "$PF/log" | tr '\n' ';')"; fail=1; }
 case "$LAST_OUT" in
-  *"PREFLIGHT: PASS (skipped: test areas romtool boundary loop"*) echo "ok:   and names the areas it did not run" ;;
+  *"PREFLIGHT: PASS (skipped: test areas romtool vkgl boundary loop"*) echo "ok:   and names the areas it did not run" ;;
   *) echo "FAIL: preflight --since: $LAST_OUT"; fail=1 ;;
 esac
 expect 2 "preflight --since refuses a commit that does not exist" \
