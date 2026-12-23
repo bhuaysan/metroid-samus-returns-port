@@ -14,7 +14,8 @@
 // (https://www.3dbrew.org/wiki/FS:ControlArchive), "FSDir:Read"
 // (https://www.3dbrew.org/wiki/FSDir:Read), "FSDir:Close"
 // (https://www.3dbrew.org/wiki/FSDir:Close), "FSFile:Read"
-// (https://www.3dbrew.org/wiki/FSFile:Read), "FSFile:Write"
+// (https://www.3dbrew.org/wiki/FSFile:Read), "FSFile:GetSize"
+// (https://www.3dbrew.org/wiki/FSFile:GetSize), "FSFile:Write"
 // (https://www.3dbrew.org/wiki/FSFile:Write), "FSFile:SetSize"
 // (https://www.3dbrew.org/wiki/FSFile:SetSize), "FSFile:SetPriority"
 // (https://www.3dbrew.org/wiki/FSFile:SetPriority), "FSFile:Close"
@@ -925,6 +926,21 @@ void fs_file_request(KObject* file, uint32_t* cmd) {
       cmd[0] = ipc_header(0x802, 2, 0);
       cmd[1] = 0;  // result
       cmd[2] = size;
+      return;
+    }
+    case 0x08040000: {  // GetSize (3dbrew "FSFile:GetSize"): no request words
+      // The game asks a save file it has just opened read-only (#304); on the RomFS it was not
+      // seen, so it stops there.
+      if (!save) hle_stop("FSFile GetSize on a RomFS file");
+      struct stat64 st;
+      if (fstat64(int(file->c) - 1, &st) != 0)
+        hle_stop("FSFile GetSize: the save file cannot be read");
+      const uint64_t size = uint64_t(st.st_size);
+      // Reply (the page, Response): header, result, then the u64 file size in words 2-3.
+      cmd[0] = ipc_header(0x804, 3, 0);
+      cmd[1] = 0;  // result
+      cmd[2] = uint32_t(size);
+      cmd[3] = uint32_t(size >> 32);
       return;
     }
     case 0x08050080: {  // SetSize (3dbrew "FSFile:SetSize")
