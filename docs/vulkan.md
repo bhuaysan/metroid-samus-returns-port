@@ -205,10 +205,21 @@ pipelines, a stand-in's pipeline made into an empty cache and then the draw's fr
 | the same with the draw's two outputs, depth formula and state | 69 | 347 |
 | the draw's own fragment shader with one product added | 63 | 86 |
 | the draw's own two shaders with another state | 137 | whole pipeline found, 0 to 1 |
+| `combiner_glsl()`'s text of a hand-written combiner that reads the draw's inputs, same components in the same order: units, lighting and W-depth switched as in the draw's | 80 | 111 (37 at 100 or less) |
+| the same with the draw's fog, alpha test and lighting tables switched on too | 80 | 110 (38 at 100 or less) |
 
 Between two of the game's fragment shaders a seen vertex stage cost 54 ms (median of 25, 7 of them
-200 ms or more). What a fragment stage must share with the draw's for this is not known. The
-driver offers neither `VK_EXT_graphics_pipeline_library` nor `VK_KHR_pipeline_library` nor
+200 ms or more). What a fragment stage must share with the draw's for this is not known.
+
+The generated stand-ins (the last two rows) are bimodal: in 50 of the 80 pipelines the vertex
+stage cost what it did after the draw's own shader with one product added (median 78 ms), in the
+other 30 as much as cold (median 442 ms), and the two stand-ins agreed in all 80. They were taken
+in 5 of 20 pipelines whose draw samples unit 1 or 2, and in 45 of 60 of the others. That is short
+of the aim (100 ms or less for most pipelines), and the switches would have to be guessed for
+programs not met: the 15 programs of the list needed 21 and 31 distinct stand-ins (1 to 3 and 1
+to 6 each).
+
+The driver offers neither `VK_EXT_graphics_pipeline_library` nor `VK_KHR_pipeline_library` nor
 `VK_EXT_shader_object`.
 
 ## Early depth for the W-buffer: tried, no gain (#294)
