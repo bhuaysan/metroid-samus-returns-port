@@ -381,7 +381,7 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
   const uint32_t shape = c.lit_shape;
   // The lights' terms where the vertex outputs they read reach the fragment (combiner_lit_mapped).
   const bool lights = c.lit && combiner_lit_mapped(c, v);
-  const bool fresnel = c.lit && (shape & kLitFresnel) != 0;
+  const bool fresnel = c.lit && lit_fresnel(shape);
   if (c.lit && !lights && (c.lit_light[1][3] != 0 || lit_needs_quat(shape))) return 0x050;
   const bool second = lights && (shape & kLitSecondary) != 0;
   const bool d0 = second && (shape & kLitD0) != 0;
@@ -440,7 +440,8 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
   // (0, 0, 1) to, the view vector normalized where read (the raw vector kept for a positional
   // Fresnel light); per light until the one marked unused, its diffuse colour times
   // max(L . N, 0) added to the ambient part, and its specular terms to the secondary colour;
-  // the Fresnel FR lookup into source 1's alpha where kLitFresnel; then the clamps.
+  // the Fresnel FR lookup into source 1's alpha where kLitFresnel and source 2's where
+  // kLitFrSecondary; then the clamps.
   if (c.lit) put(t, "  vec4 pica_src1 = pica_lit;\n");
   if (c.lit && (shape & kLitSecondary) != 0)
     put(t, "  vec4 pica_src2 = vec4(0.0, 0.0, 0.0, 1.0);\n");
@@ -539,7 +540,9 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
       if (fresnel && lit_fr_selector(shape) == 2)
         put(t, "    pica_fr_value = %.4f * pica_fr(dot(n, pv));\n",
             double(lit_fr_scale(shape)));
-      if (fresnel) put(t, "    pica_src1.a = clamp(pica_fr_value, 0.0, 1.0);\n");
+      if (shape & kLitFresnel) put(t, "    pica_src1.a = clamp(pica_fr_value, 0.0, 1.0);\n");
+      if (shape & kLitFrSecondary)
+        put(t, "    pica_src2.a = clamp(pica_fr_value, 0.0, 1.0);\n");
       put(t, "  }\n");
     }
     put(t, "  pica_src1.rgb = min(pica_src1.rgb, vec3(1.0));\n");
