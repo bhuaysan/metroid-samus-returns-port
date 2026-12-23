@@ -38,6 +38,7 @@
 #include "../guest/guest.h"
 #include "../shared/boundary.h"
 #include "capture_blocks.h"
+#include "capture_shape.h"
 #include "ipc.h"
 #include "svc_handlers.h"
 
@@ -164,6 +165,8 @@ uint32_t g_seen_now[kPages / 32], g_seen_prev[kPages / 32];
 uint32_t g_guard_last_to = 0;   // the page after the previous guard() call of this compare, 0: none
 constexpr uint32_t kBridge = 8;
 
+bool g_track = false;   // --lever kLeverTrack: capture_shape.h counts
+
 bool bit(const uint32_t* set, uint32_t i) { return ((set[i >> 5] >> (i & 31)) & 1u) != 0; }
 void bit_set(uint32_t* set, uint32_t i) { set[i >> 5] |= 1u << (i & 31); }
 void bit_clear(uint32_t* set, uint32_t i) { set[i >> 5] &= ~(1u << (i & 31)); }
@@ -190,7 +193,9 @@ constexpr uint32_t kBridgeMax = kBridge;   // one mprotect call covers a gap of 
 // Pages [i, i + n) (all guarded) become writable and dirty in one call; false if mprotect refused.
 bool unguard_run(uint32_t i, uint32_t n) {
   const uint32_t page = kLinear + i * kPage;
+  const uint64_t t0 = g_track ? now_ns() : 0;
   if (mprotect(reinterpret_cast<void*>(page), n * kPage, PROT_READ | PROT_WRITE) != 0) return false;
+  if (g_track) capture_shape::protect(i, n, false, now_ns() - t0);
   for (uint32_t k = i; k < i + n; ++k) {
     bit_clear(g_guarded, k);
     bit_set(g_dirty, k);
@@ -224,7 +229,7 @@ uint32_t ahead_run(uint32_t i) {
 // (tests/guest/f_measure_fault.c checks them around a fault with --measure on).
 void on_sigsegv(int, siginfo_t* info, void*) {
   const int saved = errno;
-  const uint64_t t0 = g_measure != 0 ? now_ns() : 0;
+  const uint64_t t0 = g_measure != 0 || g_track ? now_ns() : 0;
   const uint32_t addr = uint32_t(reinterpret_cast<uintptr_t>(info->si_addr));
   // A signal that was sent (kill, tgkill: si_code <= 0) is no fault of ours, whatever si_addr
   // holds: hand it on below, raised again under the old action, not run as a tracked write.
@@ -234,7 +239,8 @@ void on_sigsegv(int, siginfo_t* info, void*) {
     if (bit(g_guarded, i) && guest_range_writable(kLinear + i * kPage, kPage) &&
         unguard_run(i, ahead_run(i))) {
       g_fault_count = g_fault_count + 1;
-      if (t0 != 0) {
+      if (g_track) capture_shape::fault(i, now_ns() - t0);
+      if (g_measure != 0) {
         if (bit(g_seen_now, i)) {
           ++g_shape.refault;
         } else {
@@ -501,6 +507,8 @@ void at_exit() {
 void start() {
   if (g_on) return;
   g_on = true;
+  g_track = (lever_mask() & kLeverTrack) != 0;
+  if (g_track) capture_shape::start(kLinear, kPages);
   tracking_start();
   frame_begin();
   atexit(at_exit);
@@ -540,9 +548,10 @@ void shadow_grow(uint32_t end) {
 // Write-protects pages [from, to) (indices) that a compare left equal to the shadow.
 void guard(uint32_t from, uint32_t to) {
   if (from == to) return;
-  const uint64_t t0 = stage_start();
+  const uint64_t t0 = g_measure != 0 || g_track ? now_ns() : 0;
   if (mprotect(reinterpret_cast<void*>(kLinear + from * kPage), (to - from) * kPage, PROT_READ) != 0)
     fail("cannot write-protect the linear heap");
+  if (g_track) capture_shape::protect(from, to - from, true, now_ns() - t0);
   if (g_measure != 0) {
     g_shape.guard_ns += now_ns() - t0;
     ++g_shape.guards;
@@ -585,6 +594,13 @@ void memory_record(uint32_t addr, uint32_t size) {
   }
 }
 
+// The bytes of a page that differ from the shadow's (capture_shape.h; before the records copy it).
+uint32_t bytes_changed(const uint8_t* now, const uint8_t* had) {
+  uint32_t n = 0;
+  for (uint32_t i = 0; i < kPage; ++i) n += now[i] != had[i] ? 1u : 0u;
+  return n;
+}
+
 // One MEMORY record per run of 32-byte blocks of the linear heap whose bytes differ from what the
 // recording holds, in address order; afterwards a replay's heap equals the guest's. Only the
 // dirty pages are compared (write tracking, above); every other page equals the shadow, so the
@@ -608,6 +624,7 @@ void record_changes() {
   uint32_t next = 0;                  // the page after the last one compared
   uint32_t guard_from = 0, guard_to = 0;   // the pages to guard, a run of indices
   g_guard_last_to = 0;
+  if (g_track) capture_shape::pass();
   for (uint32_t w = 0; w < (pages + 31) / 32; ++w) {
     for (uint32_t bits = g_dirty[w]; bits != 0; bits &= bits - 1) {
       const uint32_t i = w * 32 + uint32_t(__builtin_ctz(bits));
@@ -623,7 +640,9 @@ void record_changes() {
       const uint8_t* now = reinterpret_cast<const uint8_t*>(page);
       const uint8_t* had = g_shadow + (page - kLinear);
       uint32_t mask[capture_blocks::kWords];
-      if (!capture_blocks::changed(now, had, mask)) {
+      const bool differs = capture_blocks::changed(now, had, mask);
+      if (g_track) capture_shape::compared(i, differs ? bytes_changed(now, had) : 0);
+      if (!differs) {
         close(page);
       } else {
         for (uint32_t b = 0; b < kPage / kBlock; ++b) {
@@ -893,6 +912,7 @@ void capture_frame(uint32_t frame) {
   frame_end();
   g_frame = frame;
   frame_begin();
+  if (g_track) capture_shape::frame(frame - 1);
   measure_frame(frame);
 }
 

@@ -172,7 +172,11 @@ constexpr uint32_t kLeverDivider1 = 1u << 2;
 // Bit 3, kLeverPanel: a measuring switch for the top screen's vertical view; runtime/guest/main.cpp.
 // This port implements neither lever, so main() refuses both by name.
 constexpr uint32_t kLeverPanel = 1u << 3;
-constexpr uint32_t kLeversKnown = kLeverDivider1 | kLeverPanel;
+// Bit 4, kLeverTrack: a developer's switch that counts the write tracking's faults, mprotect calls
+// and compared pages and prints them every 100 guest frames (capture_shape.h). It changes no
+// record; it costs time of its own.
+constexpr uint32_t kLeverTrack = 1u << 4;
+constexpr uint32_t kLeversKnown = kLeverDivider1 | kLeverPanel | kLeverTrack;
 // The mask --lever gave (threads.cpp), for main() to apply what is not the scheduler's.
 uint32_t lever_mask();
 bool lever_set(const char* text, const char** why);
