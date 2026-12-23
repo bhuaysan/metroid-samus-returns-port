@@ -1,0 +1,261 @@
+// libvulkan by dlopen, the instance and the device, memory, images with their tracked layouts and
+// the ring of submissions (docs/vulkan.md). One device per process; everything here is used by one
+// thread at a time (the thread that draws).
+#pragma once
+
+#ifndef VK_NO_PROTOTYPES
+#define VK_NO_PROTOTYPES
+#endif
+#include <vulkan/vulkan.h>
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include <vector>
+
+#include "vkgl.h"
+
+namespace vkgl {
+
+#define VKGL_INSTANCE_FUNCTIONS(X)              \
+  X(vkEnumeratePhysicalDevices)                 \
+  X(vkGetPhysicalDeviceProperties)              \
+  X(vkGetPhysicalDeviceFeatures2)               \
+  X(vkGetPhysicalDeviceMemoryProperties)        \
+  X(vkGetPhysicalDeviceQueueFamilyProperties)   \
+  X(vkGetPhysicalDeviceFormatProperties)        \
+  X(vkEnumerateDeviceExtensionProperties)       \
+  X(vkCreateDevice)                             \
+  X(vkGetDeviceProcAddr)
+
+#define VKGL_DEVICE_FUNCTIONS(X)     \
+  X(vkGetDeviceQueue)                \
+  X(vkDeviceWaitIdle)                \
+  X(vkQueueSubmit2)                  \
+  X(vkCreateFence)                   \
+  X(vkResetFences)                   \
+  X(vkWaitForFences)                 \
+  X(vkGetFenceStatus)                \
+  X(vkCreateCommandPool)             \
+  X(vkResetCommandPool)              \
+  X(vkAllocateCommandBuffers)        \
+  X(vkBeginCommandBuffer)            \
+  X(vkEndCommandBuffer)              \
+  X(vkAllocateMemory)                \
+  X(vkFreeMemory)                    \
+  X(vkMapMemory)                     \
+  X(vkInvalidateMappedMemoryRanges)  \
+  X(vkCreateBuffer)                  \
+  X(vkDestroyBuffer)                 \
+  X(vkGetBufferMemoryRequirements)   \
+  X(vkBindBufferMemory)              \
+  X(vkCreateImage)                   \
+  X(vkDestroyImage)                  \
+  X(vkGetImageMemoryRequirements)    \
+  X(vkBindImageMemory)               \
+  X(vkCreateImageView)               \
+  X(vkDestroyImageView)              \
+  X(vkCreateSampler)                 \
+  X(vkDestroySampler)                \
+  X(vkCreateShaderModule)            \
+  X(vkDestroyShaderModule)           \
+  X(vkCreateDescriptorSetLayout)     \
+  X(vkCreatePipelineLayout)          \
+  X(vkCreateDescriptorPool)          \
+  X(vkAllocateDescriptorSets)        \
+  X(vkFreeDescriptorSets)            \
+  X(vkUpdateDescriptorSets)          \
+  X(vkCreatePipelineCache)           \
+  X(vkGetPipelineCacheData)          \
+  X(vkCreateGraphicsPipelines)       \
+  X(vkDestroyPipeline)               \
+  X(vkCreateQueryPool)               \
+  X(vkResetQueryPool)                \
+  X(vkGetQueryPoolResults)           \
+  X(vkCmdBeginRendering)             \
+  X(vkCmdEndRendering)               \
+  X(vkCmdPipelineBarrier2)           \
+  X(vkCmdBindPipeline)               \
+  X(vkCmdBindDescriptorSets)         \
+  X(vkCmdBindVertexBuffers2)         \
+  X(vkCmdBindIndexBuffer)            \
+  X(vkCmdSetViewport)                \
+  X(vkCmdSetScissor)                 \
+  X(vkCmdSetCullMode)                \
+  X(vkCmdSetFrontFace)               \
+  X(vkCmdSetDepthTestEnable)         \
+  X(vkCmdSetDepthWriteEnable)        \
+  X(vkCmdSetDepthCompareOp)          \
+  X(vkCmdSetPrimitiveTopology)       \
+  X(vkCmdSetBlendConstants)          \
+  X(vkCmdSetRasterizerDiscardEnable) \
+  X(vkCmdDraw)                       \
+  X(vkCmdDrawIndexed)                \
+  X(vkCmdClearAttachments)           \
+  X(vkCmdCopyImage)                  \
+  X(vkCmdCopyBufferToImage)          \
+  X(vkCmdCopyImageToBuffer)          \
+  X(vkCmdBeginQuery)                 \
+  X(vkCmdEndQuery)                   \
+  X(vkCmdWriteTimestamp2)
+
+// Only with VK_EXT_transform_feedback.
+#define VKGL_XFB_FUNCTIONS(X)            \
+  X(vkCmdBindTransformFeedbackBuffersEXT) \
+  X(vkCmdBeginTransformFeedbackEXT)       \
+  X(vkCmdEndTransformFeedbackEXT)
+
+struct Functions {
+#define VKGL_MEMBER(name) PFN_##name name;
+  VKGL_INSTANCE_FUNCTIONS(VKGL_MEMBER)
+  VKGL_DEVICE_FUNCTIONS(VKGL_MEMBER)
+  VKGL_XFB_FUNCTIONS(VKGL_MEMBER)
+#undef VKGL_MEMBER
+};
+extern Functions vk;
+
+struct Device {
+  VkInstance instance;
+  VkPhysicalDevice physical;
+  VkDevice device;
+  VkQueue queue;
+  uint32_t family;
+  VkPhysicalDeviceProperties props;
+  VkPhysicalDeviceMemoryProperties memory;
+  bool custom_border, border_without_format, transform_feedback;
+  VkPipelineCache cache;
+  VkDescriptorSetLayout set_layout[2];
+  VkPipelineLayout layout;
+  uint32_t timestamp_bits;
+  bool timestamps;  // VKGL_TIMESTAMPS=1
+};
+extern Device dev;
+
+// Opens libvulkan and the device once. False with *why when there is none.
+bool open_device(const char** why);
+void check(VkResult result, const char* call);
+
+extern Stats g_stats;
+
+// --- memory and buffers -------------------------------------------------------------------------
+
+enum class Mem : uint8_t { kDevice, kUpload, kReadback };
+
+struct Alloc {
+  VkDeviceMemory memory = VK_NULL_HANDLE;
+  VkDeviceSize offset = 0, size = 0;
+  uint8_t* mapped = nullptr;  // of this allocation, for kUpload and kReadback
+  void* block = nullptr;      // the allocator's
+};
+Alloc allocate(const VkMemoryRequirements& need, Mem kind, bool image);
+void release(const Alloc& a);
+
+struct Buf {
+  VkBuffer handle = VK_NULL_HANDLE;
+  Alloc mem;
+  VkDeviceSize size = 0;
+  uint64_t id = 0;  // never reused: what descriptor sets are kept by
+};
+Buf make_buffer(VkDeviceSize size, VkBufferUsageFlags usage, Mem kind);
+void destroy_buffer(Buf* b);  // at once: the caller knows the GPU is done with it
+
+// --- images --------------------------------------------------------------------------------------
+
+struct Image {
+  VkImage handle = VK_NULL_HANDLE;
+  Alloc mem;
+  VkFormat format = VK_FORMAT_UNDEFINED;
+  uint32_t width = 0, height = 0, levels = 0;
+  VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
+  // The last write, and the stages that have been made to wait for it.
+  VkPipelineStageFlags2 write_stage = 0, read_stages = 0;
+  VkAccessFlags2 write_access = 0;
+  uint64_t used = 0;  // the serial of the last submission whose main command buffer touched it
+  uint64_t id = 0;    // never reused
+  VkImageView attach = VK_NULL_HANDLE;  // level 0, every aspect
+  VkImageView sample = VK_NULL_HANDLE;  // every level; the depth aspect of a depth/stencil image
+  VkImageView stencil = VK_NULL_HANDLE;
+  std::vector<VkImageView> mips;  // level i + 1 alone, made when it is attached
+};
+bool is_depth(VkFormat f);
+VkImageAspectFlags aspects(VkFormat f);
+Image* make_image(VkFormat format, uint32_t width, uint32_t height, uint32_t levels);
+// The view of one level to draw into, every aspect.
+VkImageView level_view(Image* image, uint32_t level);
+// The image and its views go when the submissions that may use them have run.
+void drop_image(Image* image);
+// Records in `cmd` what must come before `image` is used as given. A write is any use that changes
+// the image (and every change of layout is one).
+void transition(VkCommandBuffer cmd, Image* image, VkImageLayout layout,
+                VkPipelineStageFlags2 stage, VkAccessFlags2 access, bool write);
+
+// --- the ring of submissions ---------------------------------------------------------------------
+
+constexpr uint32_t kSlots = 4;
+
+// The serial of the open submission, from 1.
+uint64_t serial();
+// The open submission's command buffer, and the one that runs before it (uploads into images the
+// open submission has not used).
+VkCommandBuffer cmd();
+VkCommandBuffer pre_cmd();
+// Ends the render pass and submits what is recorded; the next slot's fence is waited for when it
+// is needed. Nothing when nothing is recorded.
+void submit();
+// Submits when needed and waits until submission `s` has run.
+void wait_serial(uint64_t s);
+void finish();
+bool serial_done(uint64_t s);
+
+// Space in the open submission's staging memory (host coherent), valid until it has run.
+struct Span {
+  VkBuffer buffer;
+  VkDeviceSize offset;
+  uint8_t* data;
+};
+Span stage(VkDeviceSize bytes, VkDeviceSize align);
+
+// The uniform ring: a chunk of host coherent memory of the open submission. `epoch` changes with
+// the chunk, after which every block has to be written again.
+struct UniformChunk {
+  Buf buf;
+  VkDeviceSize used;
+  // Set 0 of this chunk: with no named block, and with the named block in a buffer (by its id).
+  struct Set {
+    uint64_t named;
+    VkDescriptorSet set;
+  };
+  std::vector<Set> sets;
+};
+UniformChunk* uniform_chunk(VkDeviceSize need);
+uint64_t uniform_epoch();
+constexpr VkDeviceSize kUniformRange = 65536;  // the named block's; every chunk has it as tail
+
+// A descriptor set of `layout`, from pools that grow; freed with drop_set().
+VkDescriptorSet make_set(VkDescriptorSetLayout layout, VkDescriptorPool* pool);
+void drop_set(VkDescriptorSet set, VkDescriptorPool pool);
+
+// Deleted objects, destroyed when the open submission has run.
+void drop_buffer(Buf* b);
+void drop_view(VkImageView v);
+void drop_sampler(VkSampler s);
+void drop_pipeline(VkPipeline p);
+void drop_shader(VkShaderModule m);
+
+// The query pool of the open submission's occlusion queries: one query, reset.
+struct QuerySlot {
+  VkQueryPool pool;
+  uint32_t index;
+};
+QuerySlot occlusion_query(uint64_t* result, uint32_t* open);  // result |= its samples, later
+void timestamp_begin();
+void timestamp_end();
+
+// What submit() does before it closes the command buffers (gl_framebuffer.cpp).
+void end_pass();
+// What the command buffer's bound state is, forgotten with each new one (gl_draw.cpp).
+void forget_bound();
+// The pipeline cache's file, if one was named.
+void save_pipeline_cache();
+
+}  // namespace vkgl
