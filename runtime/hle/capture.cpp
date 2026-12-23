@@ -79,6 +79,9 @@ uint32_t g_records = 0;
 // game": the DSP's audio frames, as ms per frame, and the write tracking's fault handler
 // (on_sigsegv), as the faults it let through and their time in us, both summed over the block
 // ("over the block": the per-frame "write faults" before is their mean).
+// Two more lines per block (issue #326): "MEASURE reads", the FSFile Reads of the block (count,
+// bytes, their pread time, the time of capture_will_write before them), and "MEASURE longest
+// frame", the same parts of the block's longest frame.
 uint32_t g_measure = 0;       // N, 0 while off
 uint64_t g_measure_at = 0;    // when the window began (0: at the next frame boundary)
 uint32_t g_measure_from = 0;  // its first frame
@@ -89,6 +92,16 @@ uint64_t g_flush_pages = 0;            // 0 since a flush compares nothing (the 
 uint64_t g_dsp_ns = 0;                 // the audio frames' time in the window
 uint64_t g_dsp_t0 = 0, g_dsp_wait0 = 0;  // the audio frame running: its start, the wait stage then
 uint64_t g_fault_ns_from = 0;          // g_fault_ns at the window's start
+// What the MEASURE lines name of one span: its wall time and parts (ns), the FSFile Reads in it.
+struct Parts {
+  uint64_t wall = 0, stage[kStages] = {}, dsp = 0, fault = 0, read = 0, will = 0, reads = 0,
+           read_bytes = 0;
+};
+Parts g_read;                  // FSFile Reads over the run (read, will, reads, read_bytes)
+Parts g_read_from;             // g_read at the window's start
+Parts g_at_frame;              // the sums at the frame's start (wall: the clock then)
+Parts g_longest;               // the window's longest frame
+uint32_t g_longest_frame = 0;
 
 uint64_t now_ns() {
   timespec t;
@@ -474,6 +487,49 @@ void stall_check(uint32_t frame, uint64_t t) {
   g_stall_t = t, g_stall_ru = ru, g_stall_save = g_save_ns, g_stall_fault = g_fault_ns;
 }
 
+// The sums as they are at time t.
+Parts parts_now(uint64_t t) {
+  Parts p = g_read;
+  p.wall = t;
+  for (int i = 0; i < kStages; ++i) p.stage[i] = g_stage[i];
+  p.dsp = g_dsp_ns, p.fault = g_fault_ns;
+  return p;
+}
+// The frame that ends at time t, kept if it is the window's longest.
+void longest_check(uint32_t frame, uint64_t t) {
+  const Parts now = parts_now(t), &from = g_at_frame;
+  if (g_measure_at == 0 || now.wall - from.wall <= g_longest.wall) return;
+  Parts& l = g_longest;
+  l.wall = now.wall - from.wall;
+  for (int i = 0; i < kStages; ++i) l.stage[i] = now.stage[i] - from.stage[i];
+  l.dsp = now.dsp - from.dsp, l.fault = now.fault - from.fault;
+  l.read = now.read - from.read, l.will = now.will - from.will;
+  l.reads = now.reads - from.reads, l.read_bytes = now.read_bytes - from.read_bytes;
+  g_longest_frame = frame - 1;
+}
+void print_reads(uint32_t frame) {
+  fprintf(stderr,
+          "guest: MEASURE reads frames %u-%u, over the block: %llu FSFile reads, %llu bytes, "
+          "read %.3f ms, write tracking before them %.3f ms\n",
+          g_measure_from, frame - 1, (unsigned long long)(g_read.reads - g_read_from.reads),
+          (unsigned long long)(g_read.read_bytes - g_read_from.read_bytes),
+          double(g_read.read - g_read_from.read) / 1e6,
+          double(g_read.will - g_read_from.will) / 1e6);
+  const Parts& l = g_longest;
+  uint64_t parts = 0;
+  for (uint64_t v : l.stage) parts += v;
+  fprintf(stderr,
+          "guest: MEASURE longest frame %u of frames %u-%u, ms: frame %.3f | game %.3f | compare "
+          "%.3f copy %.3f file %.3f | wait %.3f slot %.3f | in the game: %llu FSFile reads, %llu "
+          "bytes, read %.3f, write tracking before them %.3f, write-fault handler %.3f, dsp %.3f\n",
+          g_longest_frame, g_measure_from, frame - 1, double(l.wall) / 1e6,
+          double(l.wall - parts) / 1e6, double(l.stage[kCompare]) / 1e6,
+          double(l.stage[kCopy]) / 1e6, double(l.stage[kFile]) / 1e6,
+          double(l.stage[kWait]) / 1e6, double(l.stage[kSlot]) / 1e6,
+          (unsigned long long)l.reads, (unsigned long long)l.read_bytes, double(l.read) / 1e6,
+          double(l.will) / 1e6, double(l.fault) / 1e6, double(l.dsp) / 1e6);
+}
+
 // --measure: at a frame boundary, the line for the window that ends here, every N frames.
 void measure_reset(uint64_t at, uint32_t frame) {
   g_measure_at = at, g_measure_from = frame;
@@ -482,6 +538,8 @@ void measure_reset(uint64_t at, uint32_t frame) {
   g_faults = g_fault_count;
   g_dsp_ns = 0, g_fault_ns_from = g_fault_ns;
   g_shape_from = g_shape;
+  g_read_from = g_read;
+  g_longest = Parts{};
 }
 void measure_window(uint32_t frame, uint64_t t);
 void measure_frame(uint32_t frame) {
@@ -490,8 +548,10 @@ void measure_frame(uint32_t frame) {
   memset(g_seen_now, 0, sizeof g_seen_now);
   const uint64_t t = now_ns();
   stall_check(frame, t);
+  longest_check(frame, t);
   measure_window(frame, t);
   g_stall_parts = stage_sum(), g_stall_dsp = g_dsp_ns;   // after the window's reset, if any
+  g_at_frame = parts_now(t);
 }
 void measure_window(uint32_t frame, uint64_t t) {
   if (g_measure_at == 0) return measure_reset(t, frame);   // the first window starts here
@@ -528,6 +588,7 @@ void measure_window(uint32_t frame, uint64_t t) {
           double(s1.guard_pages - s0.guard_pages) / n, double(s1.guard_multi - s0.guard_multi) / n,
           double(s1.guard_bridge - s0.guard_bridge) / n, double(s1.guard_ns - s0.guard_ns) / f,
           guards > 0 ? double(s1.guard_ns - s0.guard_ns) / 1e3 / guards : 0.0);
+  print_reads(frame);
   measure_reset(t, frame);
 }
 
@@ -1026,6 +1087,17 @@ void capture_will_write(uint32_t addr, uint32_t size) {
   constexpr uint32_t page = 0x1000;   // the tracking's page size
   for (uint64_t i = (from - kLinear) / page; from < to && kLinear + i * page < to; ++i)
     if (bit(g_guarded, uint32_t(i)) && !unguard(uint32_t(i))) fail("cannot make the linear heap writable");
+}
+
+// --measure: an FSFile Read of `bytes`: capture_will_write ran from t0 to t1, the preads from t1
+// to now. t0 and t1 are capture_measure_clock()'s, which is 0 while off.
+uint64_t capture_measure_clock() { return stage_start(); }
+void capture_measure_read(uint32_t bytes, uint64_t t0, uint64_t t1) {
+  if (g_measure == 0) return;
+  g_read.will += t1 - t0;
+  g_read.read += now_ns() - t1;
+  ++g_read.reads;
+  g_read.read_bytes += bytes;
 }
 
 // --measure: around each audio frame of the DSP, so that the MEASURE line names its time inside

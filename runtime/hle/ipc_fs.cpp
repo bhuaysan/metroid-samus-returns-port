@@ -912,7 +912,9 @@ void fs_file_request(KObject* file, uint32_t* cmd) {
                  unsigned(size));
       char* to = reinterpret_cast<char*>(static_cast<uintptr_t>(cmd[5]));
       // --capture's write tracking: the kernel writes the bytes, so no fault marks them.
+      const uint64_t t0 = capture_measure_clock();
       capture_will_write(cmd[5], size);
+      const uint64_t t1 = capture_measure_clock();
       for (uint32_t done = 0; done < size;) {
         const ssize_t n = pread64(fd, to + done, size - done,
                                   off64_t(base + offset + done));
@@ -921,6 +923,7 @@ void fs_file_request(KObject* file, uint32_t* cmd) {
                    save ? "save file" : "RomFS file", (unsigned long long)(offset + done));
         done += uint32_t(n);
       }
+      capture_measure_read(size, t0, t1);
       if (!save) hid_input_romfs_read_seen(offset, size);   // an "@ romfs" anchor of --input-script
       // Reply (the page, Response): header, result, "Total read data".
       cmd[0] = ipc_header(0x802, 2, 0);
