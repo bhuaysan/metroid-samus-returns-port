@@ -456,6 +456,8 @@ void draw(const Draw& d, const char* call) {
   }
   if (v == nullptr || f == nullptr || !v->stage[0].present || !f->stage[1].present)
     stop(call, "without a vertex or a fragment shader");
+  // No pipeline has a stencil test: drawn without it the picture would be wrong.
+  if (ctx.cap[kCapStencil]) stop(call, "with GL_STENCIL_TEST enabled");
   Target t;
   if (!resolve_target(*framebuffer_of(ctx.draw_fbo, call), &t))
     return ctx.set_error(GL_INVALID_FRAMEBUFFER_OPERATION);
