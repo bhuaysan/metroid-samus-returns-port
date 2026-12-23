@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "state.h"
+#include "window.h"
 
 namespace vkgl {
 namespace {
@@ -133,7 +134,11 @@ void flush_image(const Image* im) {
 }
 
 Framebuffer* framebuffer_of(GLuint name, const char* call) {
-  if (name == 0) stop(call, "of the default framebuffer: there is no surface to draw on");
+  if (name == 0) {
+    Context& ctx = context(call);
+    if (ctx.window == nullptr) stop(call, "of the default framebuffer with no window surface");
+    return &ctx.window_fb;
+  }
   Framebuffer* f = objects.framebuffers.get(name);
   if (f == nullptr) stop(call, "of an unknown framebuffer");
   return f;
@@ -144,6 +149,7 @@ Image* attachment_image(const Attachment& a) {
     const Texture* t = objects.textures.get(a.name);
     return t != nullptr ? t->image : nullptr;
   }
+  if (a.kind == GL_BACK) return window_image(t_context->window);
   if (a.kind == GL_RENDERBUFFER) {
     const Renderbuffer* r = objects.renderbuffers.get(a.name);
     return r != nullptr ? r->image : nullptr;
@@ -153,6 +159,16 @@ Image* attachment_image(const Attachment& a) {
 
 bool resolve_target(const Framebuffer& f, Target* t) {
   *t = Target();
+  if (f.colour[0].kind == GL_BACK) {
+    // With the surface lost there is nothing to draw on: a target of no size, which draws and
+    // clears leave out. eglSwapBuffers says so.
+    Image* im = window_image(t_context->window);
+    if (im == nullptr) return true;
+    t->colour[0] = im, t->colour_view[0] = im->attach;
+    t->colours = 1, t->width = im->width, t->height = im->height;
+    t->flip = true;
+    return true;
+  }
   t->width = t->height = UINT32_MAX;
   const auto add = [t](const Image* im, uint32_t level) {
     const uint32_t w = im->width >> level, h = im->height >> level;
@@ -196,7 +212,8 @@ bool clear_rect(const Context& ctx, const Target& t, VkRect2D* r) {
     if (int64_t(s[1]) + s[3] < y1) y1 = int64_t(s[1]) + s[3];
   }
   if (x1 <= x0 || y1 <= y0) return false;
-  *r = {{int32_t(x0), int32_t(y0)}, {uint32_t(x1 - x0), uint32_t(y1 - y0)}};
+  const int64_t top = t.flip ? int64_t(t.height) - y1 : y0;
+  *r = {{int32_t(x0), int32_t(top)}, {uint32_t(x1 - x0), uint32_t(y1 - y0)}};
   return true;
 }
 
@@ -276,6 +293,7 @@ void attach(Context& ctx, GLenum target, GLenum attachment, const Attachment& a)
   if (target == GL_FRAMEBUFFER || target == GL_DRAW_FRAMEBUFFER) name = ctx.draw_fbo;
   else if (target == GL_READ_FRAMEBUFFER) name = ctx.read_fbo;
   else return ctx.set_error(GL_INVALID_ENUM);
+  if (name == 0) return ctx.set_error(GL_INVALID_OPERATION);
   Framebuffer* f = framebuffer_of(name, "glFramebufferTexture2D");
   if (attachment == GL_COLOR_ATTACHMENT0) f->colour[0] = a;
   else if (attachment == GL_COLOR_ATTACHMENT1) f->colour[1] = a;
@@ -285,6 +303,7 @@ void attach(Context& ctx, GLenum target, GLenum attachment, const Attachment& a)
 
 // The buffer read-backs go through: host cached where there is such memory.
 Buf g_readback;
+bool g_rows_as_shown = false;
 
 }  // namespace
 }  // namespace vkgl
@@ -339,7 +358,8 @@ void glFramebufferRenderbuffer(GLenum target, GLenum attachment, GLenum rbtarget
 GLenum glCheckFramebufferStatus(GLenum target) {
   VKGL_CTX();
   const GLuint name = target == GL_READ_FRAMEBUFFER ? ctx.read_fbo : ctx.draw_fbo;
-  if (name == 0) return GL_FRAMEBUFFER_UNDEFINED;
+  if (name == 0)
+    return ctx.window != nullptr ? GL_FRAMEBUFFER_COMPLETE : GL_FRAMEBUFFER_UNDEFINED;
   const Framebuffer* f = framebuffer_of(name, "glCheckFramebufferStatus");
   bool any = false;
   for (const Attachment* a : {&f->colour[0], &f->colour[1], &f->depth}) {
@@ -354,6 +374,7 @@ GLenum glCheckFramebufferStatus(GLenum target) {
 
 void glDrawBuffers(GLsizei n, const GLenum* bufs) {
   VKGL_CTX();
+  if (ctx.draw_fbo == 0) stop("glDrawBuffers", "of the default framebuffer");
   Framebuffer* f = framebuffer_of(ctx.draw_fbo, "glDrawBuffers");
   if (n < 0 || n > GLsizei(kColours)) stop("glDrawBuffers", "of %d buffers", n);
   for (uint32_t i = 0; i < kColours; ++i) {
@@ -366,6 +387,7 @@ void glDrawBuffers(GLsizei n, const GLenum* bufs) {
 
 void glReadBuffer(GLenum src) {
   VKGL_CTX();
+  if (ctx.read_fbo == 0) stop("glReadBuffer", "of the default framebuffer");
   Framebuffer* f = framebuffer_of(ctx.read_fbo, "glReadBuffer");
   if (src != GL_NONE && src != GL_COLOR_ATTACHMENT0 && src != GL_COLOR_ATTACHMENT1)
     return ctx.set_error(GL_INVALID_ENUM);
@@ -418,6 +440,8 @@ void glClearBufferfi(GLenum buffer, GLint drawbuffer, GLfloat depth, GLint stenc
   clear(ctx, t, c);
 }
 
+void vkgl::read_window_rows_as_shown(bool on) { g_rows_as_shown = on; }
+
 void glReadPixels(GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type,
                   void* pixels) {
   VKGL_CTX();
@@ -442,6 +466,7 @@ void glReadPixels(GLint x, GLint y, GLsizei width, GLsizei height, GLenum format
   const int64_t y1 = int64_t(y) + height < ih ? int64_t(y) + height : ih;
   if (x1 <= x0 || y1 <= y0) return;
   const uint32_t w = uint32_t(x1 - x0), h = uint32_t(y1 - y0);
+  const bool flip = a.kind == GL_BACK && !g_rows_as_shown;  // a window's rows are top down
   // Four bytes a texel; a depth/stencil image's stencil bytes follow its depth words.
   const VkDeviceSize texels = VkDeviceSize(w) * h;
   const VkDeviceSize bytes = texels * 4 + (depth ? texels : 0);
@@ -459,7 +484,7 @@ void glReadPixels(GLint x, GLint y, GLsizei width, GLsizei height, GLenum format
   copy[0].imageSubresource = {VkImageAspectFlags(depth ? VK_IMAGE_ASPECT_DEPTH_BIT
                                                        : VK_IMAGE_ASPECT_COLOR_BIT),
                               a.level, 0, 1};
-  copy[0].imageOffset = {int32_t(x0), int32_t(y0), 0};
+  copy[0].imageOffset = {int32_t(x0), int32_t(flip ? ih - y1 : y0), 0};
   copy[0].imageExtent = {w, h, 1};
   copy[1] = copy[0];
   copy[1].bufferOffset = texels * 4;
@@ -487,7 +512,7 @@ void glReadPixels(GLint x, GLint y, GLsizei width, GLsizei height, GLenum format
   const uint8_t* stencil = from + texels * 4;
   for (uint32_t r = 0; r < h; ++r) {
     if (!depth) {
-      memcpy(out + r * stride, from + size_t(r) * w * 4, size_t(w) * 4);
+      memcpy(out + r * stride, from + size_t(flip ? h - 1 - r : r) * w * 4, size_t(w) * 4);
       continue;
     }
     for (uint32_t k = 0; k < w; ++k) {

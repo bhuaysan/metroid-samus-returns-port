@@ -6,11 +6,15 @@
 #ifndef VK_NO_PROTOTYPES
 #define VK_NO_PROTOTYPES
 #endif
+#if defined(__ANDROID__) && !defined(VK_USE_PLATFORM_ANDROID_KHR)
+#define VK_USE_PLATFORM_ANDROID_KHR
+#endif
 #include <vulkan/vulkan.h>
 
 #include <stddef.h>
 #include <stdint.h>
 
+#include <mutex>
 #include <vector>
 
 #include "vkgl.h"
@@ -97,7 +101,27 @@ namespace vkgl {
   X(vkCmdCopyImageToBuffer)          \
   X(vkCmdBeginQuery)                 \
   X(vkCmdEndQuery)                   \
-  X(vkCmdWriteTimestamp2)
+  X(vkCmdWriteTimestamp2)            \
+  X(vkQueueWaitIdle)                 \
+  X(vkCreateSemaphore)               \
+  X(vkDestroySemaphore)
+
+// Window surfaces: absent where the instance or the device has no swapchain (window.cpp asks).
+#define VKGL_SURFACE_FUNCTIONS(X)                \
+  X(vkDestroySurfaceKHR)                         \
+  X(vkGetPhysicalDeviceSurfaceSupportKHR)        \
+  X(vkGetPhysicalDeviceSurfaceCapabilitiesKHR)   \
+  X(vkGetPhysicalDeviceSurfaceFormatsKHR)        \
+  X(vkGetPhysicalDeviceSurfacePresentModesKHR)
+#define VKGL_SWAPCHAIN_FUNCTIONS(X) \
+  X(vkCreateSwapchainKHR)           \
+  X(vkDestroySwapchainKHR)          \
+  X(vkGetSwapchainImagesKHR)        \
+  X(vkAcquireNextImageKHR)          \
+  X(vkQueuePresentKHR)
+// Only with VK_GOOGLE_display_timing.
+#define VKGL_TIMING_FUNCTIONS(X)     \
+  X(vkGetPastPresentationTimingGOOGLE)
 
 // Only with VK_EXT_transform_feedback.
 #define VKGL_XFB_FUNCTIONS(X)            \
@@ -110,6 +134,14 @@ struct Functions {
   VKGL_INSTANCE_FUNCTIONS(VKGL_MEMBER)
   VKGL_DEVICE_FUNCTIONS(VKGL_MEMBER)
   VKGL_XFB_FUNCTIONS(VKGL_MEMBER)
+  VKGL_SURFACE_FUNCTIONS(VKGL_MEMBER)
+  VKGL_SWAPCHAIN_FUNCTIONS(VKGL_MEMBER)
+  VKGL_TIMING_FUNCTIONS(VKGL_MEMBER)
+#ifdef __ANDROID__
+  PFN_vkCreateAndroidSurfaceKHR vkCreateAndroidSurfaceKHR;
+#else
+  PFN_vkCreateHeadlessSurfaceEXT vkCreateHeadlessSurfaceEXT;
+#endif
 #undef VKGL_MEMBER
 };
 extern Functions vk;
@@ -119,10 +151,12 @@ struct Device {
   VkPhysicalDevice physical;
   VkDevice device;
   VkQueue queue;
+  VkQueue present;  // the family's second queue where it has one, else `queue`
   uint32_t family;
   VkPhysicalDeviceProperties props;
   VkPhysicalDeviceMemoryProperties memory;
   bool custom_border, border_without_format, transform_feedback;
+  bool surface, swapchain, display_timing;  // window surfaces (window.cpp)
   VkPipelineCache cache;
   VkDescriptorSetLayout set_layout[2];
   VkPipelineLayout layout;
@@ -191,7 +225,10 @@ void transition(VkCommandBuffer cmd, Image* image, VkImageLayout layout,
 
 // --- the ring of submissions ---------------------------------------------------------------------
 
-constexpr uint32_t kSlots = 4;
+// Submissions in flight. A frame makes three or four (a part of the passes, each window's swap),
+// and two frames are recorded ahead of the GPU: with 4 the drawing thread waited for a slot
+// 2.4 ms a frame on the RG DS.
+constexpr uint32_t kSlots = 8;
 
 // The serial of the open submission, from 1.
 uint64_t serial();
@@ -200,8 +237,19 @@ uint64_t serial();
 VkCommandBuffer cmd();
 VkCommandBuffer pre_cmd();
 // Ends the render pass and submits what is recorded; the next slot's fence is waited for when it
-// is needed. Nothing when nothing is recorded.
-void submit();
+// is needed. Nothing when nothing is recorded and there is nothing to signal.
+void submit(VkSemaphore signal = VK_NULL_HANDLE);
+// What is recorded from here to the next submit() waits for `wait` (a swapchain image's acquire)
+// before it writes colour; what was recorded before does not.
+void submit_after(VkSemaphore wait);
+// Held around every use of the queue: the surfaces can be made and destroyed by another thread
+// than the one that draws.
+std::mutex& queue_mutex();
+std::mutex& present_mutex();  // the same one when there is one queue
+// Waits until the presents handed to the presenting thread have been made (window.cpp).
+void drain_presents();
+// A line about an error or the device, on stderr, and in logcat on Android.
+void say(const char* format, ...) __attribute__((format(printf, 1, 2)));
 // Submits when needed and waits until submission `s` has run.
 void wait_serial(uint64_t s);
 void finish();
@@ -250,12 +298,14 @@ struct QuerySlot {
 QuerySlot occlusion_query(uint64_t* result, uint32_t* open);  // result |= its samples, later
 void timestamp_begin();
 void timestamp_end();
+// A time over any number of passes and submissions (GL_TIME_ELAPSED): two timestamps.
+uint32_t time_begin();             // the pair's number
+void time_end(uint32_t pair);
+uint64_t time_result(uint32_t pair);  // ns; its submission has run
 
 // What submit() does before it closes the command buffers (gl_framebuffer.cpp).
 void end_pass();
 // What the command buffer's bound state is, forgotten with each new one (gl_draw.cpp).
 void forget_bound();
-// The pipeline cache's file, if one was named.
-void save_pipeline_cache();
 
 }  // namespace vkgl

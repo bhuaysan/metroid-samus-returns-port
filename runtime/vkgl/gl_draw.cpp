@@ -1,6 +1,7 @@
 // The draws: pipelines, descriptor sets, uniforms into the ring, the command buffer's bound state,
 // occlusion queries and transform feedback. The common path of a draw allocates nothing, looks no
 // name up by its string and writes no descriptor.
+#include <time.h>
 #include <string.h>
 
 #include <unordered_map>
@@ -31,6 +32,11 @@ struct Bytes {
   bool operator()(const T& a, const T& b) const { return memcmp(&a, &b, sizeof a) == 0; }
 };
 
+struct SetKey {
+  uint64_t view[kMaxSamplers];  // twice the image's id, plus one for its stencil
+  uint64_t sampler[kMaxSamplers];
+};
+
 // A vertex and a fragment stage that draw together.
 struct Linkage {
   uint64_t vs_id, fs_id;
@@ -38,14 +44,15 @@ struct Linkage {
   std::unordered_map<Key, VkPipeline, Bytes<Key>, Bytes<Key>> pipelines;
   Key last;
   VkPipeline last_pipeline = VK_NULL_HANDLE;
+  SetKey last_key = {};  // of the last draw's textures, and their descriptor set
+  VkDescriptorSet last_set = VK_NULL_HANDLE;
 };
-std::vector<Linkage*> g_linkages;
+struct LinkKey {
+  uint64_t vs_id, fs_id;
+};
+std::unordered_map<LinkKey, Linkage*, Bytes<LinkKey>, Bytes<LinkKey>> g_linkages;
 Linkage* g_linkage = nullptr;  // the last draw's
 
-struct SetKey {
-  uint64_t view[kMaxSamplers];  // twice the image's id, plus one for its stencil
-  uint64_t sampler[kMaxSamplers];
-};
 struct SetEntry {
   VkDescriptorSet set;
   VkDescriptorPool pool;
@@ -95,8 +102,8 @@ VkShaderModule make_module(const std::vector<uint32_t>& spirv) {
 Linkage* linkage_of(Program* v, Program* f) {
   if (g_linkage != nullptr && g_linkage->vs_id == v->id && g_linkage->fs_id == f->id)
     return g_linkage;
-  for (Linkage* l : g_linkages)
-    if (l->vs_id == v->id && l->fs_id == f->id) return g_linkage = l;
+  const auto found = g_linkages.find({v->id, f->id});
+  if (found != g_linkages.end()) return g_linkage = found->second;
   std::vector<uint32_t> spirv;
   std::string log;
   if (!join(v->stage[0].module, f->stage[1].module, &spirv, &log))
@@ -107,7 +114,7 @@ Linkage* linkage_of(Program* v, Program* f) {
   if (v->stage[0].handle == VK_NULL_HANDLE)
     v->stage[0].handle = make_module(v->stage[0].module.spirv);
   v->drawn = f->drawn = true;
-  g_linkages.push_back(l);
+  g_linkages.emplace(LinkKey{v->id, f->id}, l);
   return g_linkage = l;
 }
 
@@ -254,8 +261,12 @@ VkPipeline make_pipeline(const Linkage& l, const Program& v, const Key& k) {
   ci.pColorBlendState = &cb, ci.pDynamicState = &dy;
   ci.layout = dev.layout;
   VkPipeline p;
+  timespec t0, t1;
+  clock_gettime(CLOCK_MONOTONIC, &t0);
   check(vk.vkCreateGraphicsPipelines(dev.device, dev.cache, 1, &ci, nullptr, &p),
         "vkCreateGraphicsPipelines");
+  clock_gettime(CLOCK_MONOTONIC, &t1);
+  count_pipeline(uint64_t((t1.tv_sec - t0.tv_sec) * 1000000000ll + (t1.tv_nsec - t0.tv_nsec)));
   ++g_stats.pipelines;
   return p;
 }
@@ -352,12 +363,15 @@ uint32_t gather(Context& ctx, const Program& f, const Target& t, Sampled out[kMa
   return used;
 }
 
-VkDescriptorSet set_of(const Sampled* sampled, uint32_t used) {
+VkDescriptorSet set_of(Linkage& l, const Sampled* sampled, uint32_t used) {
   SetKey key = {};
   for (uint32_t i = 0; i < kMaxSamplers; ++i)
     if (used >> i & 1) key.view[i] = sampled[i].id + 1, key.sampler[i] = uint64_t(sampled[i].sampler);
+  if (l.last_set != VK_NULL_HANDLE && memcmp(&key, &l.last_key, sizeof key) == 0)
+    return l.last_set;
+  l.last_key = key;
   const auto found = g_sets.find(key);
-  if (found != g_sets.end()) return found->second.set;
+  if (found != g_sets.end()) return l.last_set = found->second.set;
   SetEntry e;
   e.set = make_set(dev.set_layout[1], &e.pool);
   VkDescriptorImageInfo info[kMaxSamplers] = {};
@@ -374,7 +388,7 @@ VkDescriptorSet set_of(const Sampled* sampled, uint32_t used) {
   }
   vk.vkUpdateDescriptorSets(dev.device, n, write, 0, nullptr);
   g_sets.emplace(key, e);
-  return e.set;
+  return l.last_set = e.set;
 }
 
 VkDescriptorSet uniform_set(UniformChunk* chunk, const Buf* named) {
@@ -562,7 +576,7 @@ void draw(const Draw& d, const char* call) {
     buffer->store->used = serial();
   }
   const VkDescriptorSet set0 = uniform_set(chunk, named);
-  const VkDescriptorSet set1 = used != 0 ? set_of(sampled, used) : VK_NULL_HANDLE;
+  const VkDescriptorSet set1 = used != 0 ? set_of(*l, sampled, used) : VK_NULL_HANDLE;
 
   VkBuffer index = VK_NULL_HANDLE;
   VkIndexType index_type = VK_INDEX_TYPE_UINT16;
@@ -600,10 +614,12 @@ void draw(const Draw& d, const char* call) {
                                nullptr);
     has.set[1] = set1;
   }
+  // A window's rows are top down: its viewport is turned over, by a negative height.
+  const float vh = float(ctx.viewport[3] > 0 ? ctx.viewport[3] : 1);
   const VkViewport viewport = {float(ctx.viewport[0]),
-                               float(ctx.viewport[1]),
+                               t.flip ? float(t.height) - float(ctx.viewport[1]) : float(ctx.viewport[1]),
                                float(ctx.viewport[2] > 0 ? ctx.viewport[2] : 1),
-                               float(ctx.viewport[3] > 0 ? ctx.viewport[3] : 1),
+                               t.flip ? -vh : vh,
                                0.0f,
                                1.0f};
   if (fresh || memcmp(&has.viewport, &viewport, sizeof viewport) != 0) {
@@ -617,8 +633,9 @@ void draw(const Draw& d, const char* call) {
     int64_t x1 = int64_t(s[0]) + s[2], y1 = int64_t(s[1]) + s[3];
     if (x1 > t.width) x1 = t.width;
     if (y1 > t.height) y1 = t.height;
-    scissor = {{int32_t(x0), int32_t(y0)},
-               {uint32_t(x1 > x0 ? x1 - x0 : 0), uint32_t(y1 > y0 ? y1 - y0 : 0)}};
+    const bool some = x1 > x0 && y1 > y0;
+    scissor = {{int32_t(x0), int32_t(!some ? 0 : t.flip ? int64_t(t.height) - y1 : y0)},
+               {uint32_t(some ? x1 - x0 : 0), uint32_t(some ? y1 - y0 : 0)}};
   }
   if (fresh || memcmp(&has.scissor, &scissor, sizeof scissor) != 0) {
     vk.vkCmdSetScissor(c, 0, 1, &scissor);
@@ -633,9 +650,11 @@ void draw(const Draw& d, const char* call) {
     vk.vkCmdSetCullMode(c, cull);
     has.cull = cull;
   }
-  // Rows are not flipped (docs/vulkan.md), so the winding is the other way round here.
-  const VkFrontFace front =
-      ctx.front_face == GL_CCW ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE;
+  // Rows are not flipped offscreen (docs/vulkan.md), so the winding is the other way round there;
+  // on a window they are.
+  const VkFrontFace front = (ctx.front_face == GL_CCW) != t.flip
+                                ? VK_FRONT_FACE_CLOCKWISE
+                                : VK_FRONT_FACE_COUNTER_CLOCKWISE;
   if (fresh || has.front != front) {
     vk.vkCmdSetFrontFace(c, front);
     has.front = front;
@@ -728,17 +747,17 @@ Query* query_of(Context& ctx, GLuint name) {
 void forget_bound() { g_bound.valid = false; }
 
 void forget_program(uint64_t id) {
-  for (size_t i = 0; i < g_linkages.size();) {
-    Linkage* l = g_linkages[i];
+  for (auto it = g_linkages.begin(); it != g_linkages.end();) {
+    Linkage* l = it->second;
     if (l->vs_id != id && l->fs_id != id) {
-      ++i;
+      ++it;
       continue;
     }
     for (const auto& p : l->pipelines) drop_pipeline(p.second);
     drop_shader(l->fragment);
     if (l->capture != VK_NULL_HANDLE) drop_shader(l->capture);
     if (g_linkage == l) g_linkage = nullptr;
-    g_linkages.erase(g_linkages.begin() + long(i));
+    it = g_linkages.erase(it);
     delete l;
   }
   g_bound.valid = false;
@@ -751,6 +770,8 @@ void forget_image(uint64_t id) {
       if (view != 0 && (view - 1) / 2 == id) has = true;
     if (has) {
       drop_set(it->second.set, it->second.pool);
+      for (auto& l : g_linkages)
+        if (l.second->last_set == it->second.set) l.second->last_set = VK_NULL_HANDLE;
       it = g_sets.erase(it);
       g_bound.valid = false;
     } else {
@@ -820,17 +841,34 @@ void glDeleteQueries(GLsizei n, const GLuint* ids) {
 }
 void glBeginQuery(GLenum target, GLuint id) {
   VKGL_CTX();
+  if (target == GL_TIME_ELAPSED_EXT) {
+    Query* q = query_of(ctx, id);
+    if (q == nullptr) return;
+    if (ctx.time_query != 0 || dev.timestamp_bits == 0)
+      return ctx.set_error(GL_INVALID_OPERATION);
+    q->timer = true, q->pair = time_begin(), q->serial = 0, q->result = 0;
+    ctx.time_query = id;
+    return;
+  }
   if (target != GL_ANY_SAMPLES_PASSED) stop("glBeginQuery", "target 0x%x", target);
   Query* q = query_of(ctx, id);
   if (q == nullptr) return;
   if (ctx.query != 0) return ctx.set_error(GL_INVALID_OPERATION);
   if (q->open != 0) wait_serial(q->serial);  // nothing of the last use may arrive in this one
-  q->result = 0, q->serial = 0;
+  q->result = 0, q->serial = 0, q->timer = false;
   ctx.query = id;
   if (pass_running()) query_pass_begin();
 }
 void glEndQuery(GLenum target) {
   VKGL_CTX();
+  if (target == GL_TIME_ELAPSED_EXT) {
+    Query* q = objects.queries.get(ctx.time_query);
+    if (q == nullptr) return ctx.set_error(GL_INVALID_OPERATION);
+    time_end(q->pair);
+    q->serial = serial();
+    ctx.time_query = 0;
+    return;
+  }
   if (target != GL_ANY_SAMPLES_PASSED || ctx.query == 0)
     return ctx.set_error(GL_INVALID_OPERATION);
   query_pass_end();
@@ -840,7 +878,13 @@ void glGetQueryObjectuiv(GLuint id, GLenum pname, GLuint* params) {
   VKGL_CTX();
   Query* q = query_of(ctx, id);
   if (q == nullptr) return;
-  if (ctx.query == id) return ctx.set_error(GL_INVALID_OPERATION);
+  if (ctx.query == id || ctx.time_query == id) return ctx.set_error(GL_INVALID_OPERATION);
+  if (q->timer) {
+    uint64_t ns = 0;
+    glGetQueryObjectui64vEXT(id, pname, &ns);
+    *params = ns > UINT32_MAX ? UINT32_MAX : GLuint(ns);
+    return;
+  }
   if (pname == GL_QUERY_RESULT_AVAILABLE) {
     // A result that is only recorded is handed over, so that asking again ends.
     if (q->open != 0 && q->serial == serial()) submit();
@@ -851,6 +895,23 @@ void glGetQueryObjectuiv(GLuint id, GLenum pname, GLuint* params) {
       ++g_stats.finishes;
     }
     *params = q->result != 0;
+  } else {
+    ctx.set_error(GL_INVALID_ENUM);
+  }
+}
+
+// GL_EXT_disjoint_timer_query's result: asking whether it is there never waits for the GPU.
+void glGetQueryObjectui64vEXT(GLuint id, GLenum pname, GLuint64* params) {
+  VKGL_CTX();
+  Query* q = query_of(ctx, id);
+  if (q == nullptr) return;
+  if (!q->timer || ctx.time_query == id) return ctx.set_error(GL_INVALID_OPERATION);
+  if (pname == GL_QUERY_RESULT_AVAILABLE) {
+    if (q->serial == serial()) submit();  // handed over, so that asking again ends
+    *params = serial_done(q->serial);
+  } else if (pname == GL_QUERY_RESULT) {
+    wait_serial(q->serial);
+    *params = time_result(q->pair);
   } else {
     ctx.set_error(GL_INVALID_ENUM);
   }

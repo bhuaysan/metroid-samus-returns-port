@@ -18,7 +18,7 @@ endforeach()
 set(VKGL_DIR "${CMAKE_CURRENT_LIST_DIR}")
 set(VKGL_SOURCES ${VKGL_DIR}/vk.cpp ${VKGL_DIR}/gl_state.cpp ${VKGL_DIR}/gl_buffer.cpp
     ${VKGL_DIR}/gl_texture.cpp ${VKGL_DIR}/gl_framebuffer.cpp ${VKGL_DIR}/gl_program.cpp
-    ${VKGL_DIR}/gl_draw.cpp ${VKGL_DIR}/egl.cpp)
+    ${VKGL_DIR}/gl_draw.cpp ${VKGL_DIR}/egl.cpp ${VKGL_DIR}/window.cpp)
 get_target_property(VKGL_PICA_SOURCES pica_gl SOURCES)
 # vkgl and pica_gl's sources against it, static. A second pair, `_so`, has vkgl as a shared
 # library, for the tests that put their own functions in front of GL's and reach the real ones
@@ -59,6 +59,18 @@ foreach(src ${PICA_GL_TESTS})
   else()
     target_link_libraries(pica_vk_${name} PRIVATE pica_gl_vk)
   endif()
+  target_compile_options(pica_vk_${name} PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+  set_target_properties(pica_vk_${name} PROPERTIES OUTPUT_NAME ${name}
+                        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/pica-vk")
+endforeach()
+
+# tests/vkgl/g_<name>.cpp: tests of what only vkgl has, built beside the others.
+file(GLOB VKGL_GL_TESTS CONFIGURE_DEPENDS tests/vkgl/g_*.cpp)
+foreach(src ${VKGL_GL_TESTS})
+  get_filename_component(name ${src} NAME_WE)
+  add_executable(pica_vk_${name} ${src})
+  target_include_directories(pica_vk_${name} PRIVATE app/jni)
+  target_link_libraries(pica_vk_${name} PRIVATE vkgl)
   target_compile_options(pica_vk_${name} PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
   set_target_properties(pica_vk_${name} PROPERTIES OUTPUT_NAME ${name}
                         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/pica-vk")

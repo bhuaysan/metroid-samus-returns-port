@@ -1,4 +1,8 @@
 // The Vulkan side of vkgl (vk.h).
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
+
 #include "vk.h"
 
 #include <dlfcn.h>
@@ -9,7 +13,9 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <mutex>
+#include <thread>
 
 namespace vkgl {
 
@@ -20,6 +26,8 @@ Stats g_stats;
 namespace {
 
 char g_cache_path[1024] = "";
+// How often the saving thread looks: an app that is killed keeps what was made before.
+constexpr unsigned kSaveEverySeconds = 10;
 uint64_t g_ids = 0;
 
 uint64_t now_ns() {
@@ -36,6 +44,24 @@ void set_pipeline_cache(const char* path) {
   snprintf(g_cache_path, sizeof g_cache_path, "%s", path);
 }
 
+namespace {
+void (*g_stop_handler)(const char* line) = nullptr;
+}
+void set_stop_handler(void (*handler)(const char* line)) { g_stop_handler = handler; }
+
+void say(const char* format, ...) {
+  char line[2200];
+  va_list args;
+  va_start(args, format);
+  vsnprintf(line, sizeof line, format, args);
+  va_end(args);
+  fprintf(stderr, "%s\n", line);
+  fflush(stderr);
+#ifdef __ANDROID__
+  __android_log_print(ANDROID_LOG_INFO, "MSR", "%s", line);
+#endif
+}
+
 void stop(const char* call, const char* format, ...) {
   char what[2048];
   va_list args;
@@ -43,8 +69,10 @@ void stop(const char* call, const char* format, ...) {
   vsnprintf(what, sizeof what, format, args);
   va_end(args);
   fflush(stdout);
-  fprintf(stderr, "vkgl: STOP %s %s\n", call, what);
-  fflush(stderr);
+  char line[2200];
+  snprintf(line, sizeof line, "vkgl: STOP %s %s", call, what);
+  say("%s", line);
+  if (g_stop_handler != nullptr) g_stop_handler(line);
   _exit(3);
 }
 
@@ -81,6 +109,7 @@ void print_stats() {
 void at_exit() {
   if (dev.device == VK_NULL_HANDLE) return;
   finish();
+  drain_presents();
   vk.vkDeviceWaitIdle(dev.device);  // the end of the process: the only one
   save_pipeline_cache();
   const char* env = getenv("VKGL_STATS");
@@ -148,10 +177,33 @@ bool open_once(const char** why) {
   app.apiVersion = VK_API_VERSION_1_3;
   VkInstanceCreateInfo ic = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
   ic.pApplicationInfo = &app;
+#ifdef __ANDROID__
+  const char* const window_extension = VK_KHR_ANDROID_SURFACE_EXTENSION_NAME;
+#else
+  const char* const window_extension = VK_EXT_HEADLESS_SURFACE_EXTENSION_NAME;
+#endif
+  const char* const surface_extensions[2] = {VK_KHR_SURFACE_EXTENSION_NAME, window_extension};
+  const auto list = reinterpret_cast<PFN_vkEnumerateInstanceExtensionProperties>(
+      get(VK_NULL_HANDLE, "vkEnumerateInstanceExtensionProperties"));
+  uint32_t ni = 0;
+  if (list != nullptr) list(nullptr, &ni, nullptr);
+  std::vector<VkExtensionProperties> offered(ni);
+  if (ni != 0) list(nullptr, &ni, offered.data());
+  dev.surface = has_extension(offered, surface_extensions[0]) &&
+                has_extension(offered, surface_extensions[1]);
+  if (dev.surface) ic.enabledExtensionCount = 2, ic.ppEnabledExtensionNames = surface_extensions;
   *why = "vkCreateInstance failed (Vulkan 1.3)";
   if (create(&ic, nullptr, &dev.instance) != VK_SUCCESS) return false;
 #define VKGL_LOAD(name) vk.name = reinterpret_cast<PFN_##name>(get(dev.instance, #name));
   VKGL_INSTANCE_FUNCTIONS(VKGL_LOAD)
+  if (dev.surface) {
+    VKGL_SURFACE_FUNCTIONS(VKGL_LOAD)
+#ifdef __ANDROID__
+    VKGL_LOAD(vkCreateAndroidSurfaceKHR)
+#else
+    VKGL_LOAD(vkCreateHeadlessSurfaceEXT)
+#endif
+  }
 #undef VKGL_LOAD
 
   uint32_t n = 0;
@@ -212,6 +264,9 @@ bool open_once(const char** why) {
   dev.custom_border = has_border && border.customBorderColors;
   dev.border_without_format = dev.custom_border && border.customBorderColorWithoutFormat;
   dev.transform_feedback = has_xfb && xfb.transformFeedback;
+  dev.swapchain = dev.surface && has_extension(ext, VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+  dev.display_timing =
+      dev.swapchain && has_extension(ext, VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME);
 
   VkPhysicalDeviceCustomBorderColorFeaturesEXT on_border = {
       VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT};
@@ -235,14 +290,17 @@ bool open_once(const char** why) {
     enabled.push_back(VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME);
     *tail = &on_border, tail = &on_border.pNext;
   }
+  if (dev.swapchain) enabled.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+  if (dev.display_timing) enabled.push_back(VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME);
   if (dev.transform_feedback) {
     enabled.push_back(VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME);
     *tail = &on_xfb, tail = &on_xfb.pNext;
   }
 
-  const float priority = 1.0f;
+  const float priority[2] = {1.0f, 1.0f};
+  const uint32_t queues = family[dev.family].queueCount > 1 ? 2 : 1;
   VkDeviceQueueCreateInfo qc = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
-  qc.queueFamilyIndex = dev.family, qc.queueCount = 1, qc.pQueuePriorities = &priority;
+  qc.queueFamilyIndex = dev.family, qc.queueCount = queues, qc.pQueuePriorities = priority;
   VkDeviceCreateInfo dc = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
   dc.pNext = &on;
   dc.queueCreateInfoCount = 1, dc.pQueueCreateInfos = &qc;
@@ -257,8 +315,15 @@ bool open_once(const char** why) {
   if (dev.transform_feedback) {
     VKGL_XFB_FUNCTIONS(VKGL_LOAD)
   }
+  if (dev.swapchain) {
+    VKGL_SWAPCHAIN_FUNCTIONS(VKGL_LOAD)
+  }
+  if (dev.display_timing) {
+    VKGL_TIMING_FUNCTIONS(VKGL_LOAD)
+  }
 #undef VKGL_LOAD
   vk.vkGetDeviceQueue(dev.device, dev.family, 0, &dev.queue);
+  vk.vkGetDeviceQueue(dev.device, dev.family, queues - 1, &dev.present);
   make_layouts();
   make_cache();
   // One barrier submitted and waited for before at_exit() is registered: a layer's statics that
@@ -272,6 +337,13 @@ bool open_once(const char** why) {
   finish();
   g_stats = Stats();
   atexit(at_exit);
+  if (g_cache_path[0] != '\0')
+    std::thread([] {
+      for (;;) {
+        sleep(kSaveEverySeconds);
+        save_pipeline_cache();
+      }
+    }).detach();
   return true;
 }
 
@@ -287,19 +359,40 @@ bool open_device(const char** why) {
   return state == 1;
 }
 
+namespace {
+std::atomic<uint64_t> g_made{0}, g_made_all{0}, g_longest{0}, g_all_ns{0};
+std::mutex g_save_mu;
+uint64_t g_saved = 0;  // g_made_all when the file was last written; under g_save_mu
+}  // namespace
+
+void count_pipeline(uint64_t ns) {
+  g_made.fetch_add(1);
+  g_all_ns.fetch_add(ns);
+  if (ns > g_longest.load()) g_longest.store(ns);  // one thread makes pipelines
+  g_made_all.fetch_add(1);
+}
+
+PipelineTimes take_pipeline_times() {
+  return {g_made.exchange(0), g_longest.exchange(0), g_all_ns.exchange(0)};
+}
+
 void save_pipeline_cache() {
   if (g_cache_path[0] == '\0' || dev.cache == VK_NULL_HANDLE) return;
+  std::lock_guard<std::mutex> lock(g_save_mu);
+  const uint64_t made = g_made_all.load();
+  if (made == g_saved) return;
   size_t size = 0;
   if (vk.vkGetPipelineCacheData(dev.device, dev.cache, &size, nullptr) != VK_SUCCESS || size == 0)
     return;
   std::vector<uint8_t> data(size);
-  if (vk.vkGetPipelineCacheData(dev.device, dev.cache, &size, data.data()) != VK_SUCCESS) return;
+  // VK_INCOMPLETE where the cache grew between the two: what is there is taken.
+  if (vk.vkGetPipelineCacheData(dev.device, dev.cache, &size, data.data()) < 0) return;
   char part[1040];
   snprintf(part, sizeof part, "%s.part", g_cache_path);
   FILE* f = fopen(part, "wb");
   if (f == nullptr) return;
   const bool ok = fwrite(data.data(), 1, size, f) == size;
-  if (fclose(f) == 0 && ok) rename(part, g_cache_path);
+  if (fclose(f) == 0 && ok && rename(part, g_cache_path) == 0) g_saved = made;
   else remove(part);
 }
 
@@ -568,7 +661,7 @@ struct QueryUse {
 
 struct Slot {
   VkCommandPool pool;
-  VkCommandBuffer main, pre;
+  VkCommandBuffer main, pre, tail;  // tail: what waits for a swapchain image
   VkFence fence;
   uint64_t serial;  // the submission it holds or ran last
   bool submitted;   // the fence is pending or signalled and not yet retired
@@ -586,7 +679,9 @@ struct Slot {
 Slot g_slot[kSlots];
 uint32_t g_at = 0;
 uint64_t g_serial = 0, g_completed = 0, g_epoch = 1;
-bool g_open = false, g_pre = false;
+bool g_open = false, g_pre = false, g_tail = false;
+std::vector<VkSemaphore> g_waits;  // of the tail
+std::mutex g_queue_mu;
 
 void destroy(const Garbage& g) {
   switch (g.kind) {
@@ -642,6 +737,7 @@ void make_slot(Slot& s) {
   ai.commandPool = s.pool, ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, ai.commandBufferCount = 1;
   check(vk.vkAllocateCommandBuffers(dev.device, &ai, &s.main), "vkAllocateCommandBuffers");
   check(vk.vkAllocateCommandBuffers(dev.device, &ai, &s.pre), "vkAllocateCommandBuffers");
+  check(vk.vkAllocateCommandBuffers(dev.device, &ai, &s.tail), "vkAllocateCommandBuffers");
   VkFenceCreateInfo fc = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
   check(vk.vkCreateFence(dev.device, &fc, nullptr, &s.fence), "vkCreateFence");
   VkQueryPoolCreateInfo qc = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
@@ -684,7 +780,7 @@ Slot& open() {
   check(vk.vkResetCommandPool(dev.device, s.pool, 0), "vkResetCommandPool");
   begin(s.main);
   s.serial = ++g_serial;
-  g_open = true, g_pre = false;
+  g_open = true, g_pre = false, g_tail = false;
   forget_bound();
   return s;
 }
@@ -697,7 +793,10 @@ void drop(Kind kind, uint64_t handle, const Alloc& mem = Alloc(), uint64_t handl
 }  // namespace
 
 uint64_t serial() { return open().serial; }
-VkCommandBuffer cmd() { return open().main; }
+VkCommandBuffer cmd() {
+  Slot& s = open();
+  return g_tail ? s.tail : s.main;
+}
 
 VkCommandBuffer pre_cmd() {
   Slot& s = open();
@@ -705,11 +804,65 @@ VkCommandBuffer pre_cmd() {
   return s.pre;
 }
 
-void submit() {
-  if (!g_open) return;
+namespace {
+constexpr uint32_t kTimePairs = 64;
+VkQueryPool g_times = VK_NULL_HANDLE;
+uint32_t g_time_at = 0;
+}  // namespace
+
+uint32_t time_begin() {
+  if (g_times == VK_NULL_HANDLE) {
+    VkQueryPoolCreateInfo qc = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+    qc.queryType = VK_QUERY_TYPE_TIMESTAMP, qc.queryCount = 2 * kTimePairs;
+    check(vk.vkCreateQueryPool(dev.device, &qc, nullptr, &g_times), "vkCreateQueryPool");
+  }
+  const uint32_t pair = g_time_at;
+  g_time_at = (g_time_at + 1) % kTimePairs;
+  end_pass();  // a tiler runs a pass as a whole: the times lie between passes
+  const VkCommandBuffer c = cmd();
+  vk.vkResetQueryPool(dev.device, g_times, 2 * pair, 2);
+  vk.vkCmdWriteTimestamp2(c, VK_PIPELINE_STAGE_2_NONE, g_times, 2 * pair);
+  return pair;
+}
+
+void time_end(uint32_t pair) {
+  end_pass();
+  vk.vkCmdWriteTimestamp2(cmd(), VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, g_times, 2 * pair + 1);
+}
+
+uint64_t time_result(uint32_t pair) {
+  uint64_t t[2] = {};
+  check(vk.vkGetQueryPoolResults(dev.device, g_times, 2 * pair, 2, sizeof t, t, sizeof t[0],
+                                 VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT),
+        "vkGetQueryPoolResults");
+  const uint64_t mask = dev.timestamp_bits >= 64 ? ~0ull : (1ull << dev.timestamp_bits) - 1;
+  return uint64_t(double((t[1] - t[0]) & mask) * double(dev.props.limits.timestampPeriod));
+}
+
+std::mutex& queue_mutex() { return g_queue_mu; }
+std::mutex& present_mutex() {
+  static std::mutex second;
+  return dev.present == dev.queue ? g_queue_mu : second;
+}
+
+void submit_after(VkSemaphore wait) {
+  Slot& s = open();
+  if (!g_tail) {
+    end_pass();
+    begin(s.tail);
+    g_tail = true;
+    forget_bound();
+  }
+  g_waits.push_back(wait);
+}
+
+void submit(VkSemaphore signal) {
+  if (!g_open && signal == VK_NULL_HANDLE) return;
+  open();
   end_pass();
   Slot& s = g_slot[g_at];
-  VkCommandBufferSubmitInfo buffers[2] = {{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO},
+  VkCommandBufferSubmitInfo buffers[3] = {{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO},
+                                          {VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO},
                                           {VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO}};
   uint32_t n = 0;
   if (g_pre) {
@@ -718,12 +871,36 @@ void submit() {
   }
   check(vk.vkEndCommandBuffer(s.main), "vkEndCommandBuffer");
   buffers[n++].commandBuffer = s.main;
-  VkSubmitInfo2 si = {VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
-  si.commandBufferInfoCount = n, si.pCommandBufferInfos = buffers;
-  check(vk.vkQueueSubmit2(dev.queue, 1, &si, s.fence), "vkQueueSubmit2");
+  // Two batches when a part waits for a swapchain image, so that the rest does not.
+  VkSubmitInfo2 si[2] = {{VK_STRUCTURE_TYPE_SUBMIT_INFO_2}, {VK_STRUCTURE_TYPE_SUBMIT_INFO_2}};
+  si[0].commandBufferInfoCount = n, si[0].pCommandBufferInfos = buffers;
+  uint32_t batches = 1;
+  VkSemaphoreSubmitInfo waits[4] = {}, done = {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
+  if (g_tail) {
+    check(vk.vkEndCommandBuffer(s.tail), "vkEndCommandBuffer");
+    buffers[n].commandBuffer = s.tail;
+    si[1].commandBufferInfoCount = 1, si[1].pCommandBufferInfos = &buffers[n];
+    if (g_waits.size() > 4) stop("glDraw", "into more than four window images at once");
+    for (size_t i = 0; i < g_waits.size(); ++i) {
+      waits[i] = {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
+      waits[i].semaphore = g_waits[i];
+      waits[i].stageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+    }
+    si[1].waitSemaphoreInfoCount = uint32_t(g_waits.size()), si[1].pWaitSemaphoreInfos = waits;
+    batches = 2;
+  }
+  if (signal != VK_NULL_HANDLE) {
+    done.semaphore = signal, done.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    si[batches - 1].signalSemaphoreInfoCount = 1, si[batches - 1].pSignalSemaphoreInfos = &done;
+  }
+  {
+    std::lock_guard<std::mutex> lock(g_queue_mu);
+    check(vk.vkQueueSubmit2(dev.queue, batches, si, s.fence), "vkQueueSubmit2");
+  }
+  g_waits.clear();
   ++g_stats.submits;
   s.submitted = true;
-  g_open = false;
+  g_open = false, g_tail = false;
   g_at = (g_at + 1) % kSlots;
 }
 
