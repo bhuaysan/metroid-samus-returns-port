@@ -8,6 +8,8 @@ tracking opens ahead of a fault.
 
   capture-history-check.py DIR predict   the same for tests/guest/f_fault_predict.c's recording
                                   and its 20 commands
+  capture-history-check.py DIR caps      the same for tests/guest/f_predict_caps.c's, 600 pages
+                                  and 281 commands
 
 Prints "CAPTURE HISTORY: PASS ..." (exit 0) or "CAPTURE HISTORY: FAIL <reason>" (exit 1).
 """
@@ -54,15 +56,31 @@ def predict_heaps():
     return out
 
 
+def caps_heaps():
+    """The heap f_predict_caps.c holds at its RequestDMAs."""
+    heap = bytearray(600 * 0x1000)
+    for n in range(600):
+        heap[n * 0x1000] = (n + 1) & 0xFF
+    out = [bytes(heap)]
+    for f in range(1, 5):
+        for n in range(600):
+            heap[n * 0x1000 + 1] = f
+        out.append(bytes(heap))
+        for k in range(1, 70):
+            heap[k * 0x1000 + 2] = f
+            out.append(bytes(heap))
+    return out
+
+
 def check(directory, want=None, quiet_frame=13):
     frames = cc.parse(directory)
     want = want or expected_heaps()
-    commands = len(want)
-    model = bytearray(HEAP_SIZE)
+    commands, size = len(want), len(want[0])
+    model = bytearray(size)
     seen = 0
     for frame, records in frames:
         for k, r in enumerate(records):
-            if r[0] == cc.MEMORY and LINEAR <= r[1] < LINEAR + HEAP_SIZE:
+            if r[0] == cc.MEMORY and LINEAR <= r[1] < LINEAR + size:
                 a = r[1] - LINEAR
                 model[a:a + len(r[2])] = r[2]
                 if frame == quiet_frame:
@@ -77,11 +95,12 @@ def check(directory, want=None, quiet_frame=13):
 
 
 def main(argv):
-    if len(argv) != 2 and argv[2:] != ['predict']:
-        print('usage: capture-history-check.py DIR [predict]', file=sys.stderr)
+    heaps = {'predict': predict_heaps, 'caps': caps_heaps}
+    if len(argv) != 2 and (len(argv) != 3 or argv[2] not in heaps):
+        print('usage: capture-history-check.py DIR [predict|caps]', file=sys.stderr)
         return 2
     try:
-        print(check(argv[1]) if len(argv) == 2 else check(argv[1], predict_heaps(), None))
+        print(check(argv[1]) if len(argv) == 2 else check(argv[1], heaps[argv[2]](), None))
     except (cc.Bad, OSError) as e:
         print('CAPTURE HISTORY: FAIL %s' % e)
         return 1

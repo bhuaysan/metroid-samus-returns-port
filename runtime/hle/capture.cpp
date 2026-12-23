@@ -130,10 +130,11 @@ uint32_t g_shadow_size = 0;
 // compare skipped it: a freed linear range is never committed again, since svc_memory.cpp hands
 // linear memory out upwards). Writes that do not fault: the kernel's own, into a system call's
 // buffer (a failed user copy returns EFAULT instead of faulting); the one such call into guest
-// memory is FSFile Read's pread, which calls capture_will_write first. The fault-ahead and the
-// bridged re-guard (below) keep this invariant: a page unguarded ahead of a fault is dirty, a
-// freed or not-writable page is never unguarded, and a bridged re-guard never makes a dirty or a
-// freed page read-only. The store runs again after the handler returns.
+// memory is FSFile Read's pread, which calls capture_will_write first. The fault-ahead, the
+// bridged re-guard, the predicted pages and the pages left open (below) keep this invariant: a
+// page unguarded ahead of a fault or as predicted is dirty, one left open stays dirty, a freed or
+// not-writable page is never unguarded, and a bridged re-guard never makes a dirty or a freed
+// page read-only. The store runs again after the handler returns.
 constexpr uint32_t kPages = (kLinearEnd - kLinear) / kPage;
 bool g_flushed = false;   // a flush inside the linear heap since the last record_changes()
 uint32_t g_dirty[kPages / 32];     // bit i: page i may differ from the shadow (compare it)
@@ -194,26 +195,31 @@ void bit_clear(uint32_t* set, uint32_t i) { set[i >> 5] &= ~(1u << (i & 31)); }
 //     (PROT_NONE, svc_memory.cpp) keeps a stale guard bit, hence the writable check: a bridge never
 //     makes a freed or a dirty page read-only. Measured as above: an mprotect to read-only costs
 //     37-45 us a call, and bridging only gaps of up to 8 pages made 43 such calls a guest frame.
+// ASSUMPTION (a): the game writes the pages it wrote before again, in buffers it fills upwards;
+// flips if the pages compared a frame grow far beyond the pages changed, or the faults rise.
+// kAhead and kGap, chosen with (a) and (b) alone (before (c) and (d) below, and not measured
+// again with them), on the host from a savestate in play (issue #295), guest frames 4907-5506,
+// the faults and pages compared a frame: 8 ahead whatever was written 83 and 607; history with
+// 8/0 107 and 185, 16/2 91 and 234, 16/8 80 and 306, 32/8 78 and 322, 32/16 74 and 372, 64/16
+// 72 and 394.
+constexpr uint32_t kAhead = 32, kGap = 8;
 // (c) and (d), issue #309: a fault that does not happen is worth more than a cheap one. A frame's
-// faults are on pages of 2 frames before, so (a) and (b), which look back 8 compares of a page,
-// cannot foresee the first of a run. On the RG DS in play before this (frames 10001-11600): 82 to
-// 88 faults a frame, about 40 us each in the handler, 65 to 72 distinct pages, 17 re-faults.
+// faults are on pages of 2 frames before, so (a), which looks back 8 compares of a page, cannot
+// foresee the first of a run. On the RG DS in play with (a) and (b) alone (frames 10001-11600):
+// 82 to 88 faults a frame, about 40 us each in the handler, 65 to 72 distinct pages, 17
+// re-faults.
 // (c) Predicted pages (capture_predict.h) are opened right after a compare, in one call for
 //     each run of them; a run goes over up to kJoin pages not on the list, since a page opened
 //     and not written costs a compare (5-7 us) and a call of its own about 30 us.
 // (d) A page written at kOften of its last 8 compares is not guarded again: it stays dirty and
 //     is compared at every command. These are the pages that fault again and again in a frame.
+// ASSUMPTION (c): the game fills its buffers in turn, two of them, at the same compares of a
+// frame; flips if the faults rise toward those of (a) and (b) alone.
 // kJoin, kOften and the predictor's kCredit: chosen by a model of these costs run over traces of
-// a recorded play on the host (issue #309); by the model they save about 3 ms a guest frame.
-// (a) to (d) keep the invariant of the write tracking (below): every page below g_seen_end is guarded,
-// dirty or freed.
-// ASSUMPTION: the game writes the pages it wrote before again, in buffers it fills upwards; flips
-// if the pages compared a frame grow far beyond the pages changed, or the faults rise.
-// kAhead and kGap, on the host from a savestate in play (issue #295), guest frames 4907-5506, the
-// faults and pages compared a frame: 8 ahead whatever was written 83 and 607; history with 8/0
-// 107 and 185, 16/2 91 and 234, 16/8 80 and 306, 32/8 78 and 322, 32/16 74 and 372, 64/16 72
-// and 394.
-constexpr uint32_t kAhead = 32, kGap = 8;
+// a recorded play on the host (issue #309). On the RG DS (frames 10001-11400 without
+// 10901-11100) they took the faults from 85 to 21 a frame.
+// (a) to (d) keep the invariant of the write tracking (below): every page below g_seen_end is
+// guarded, dirty or freed.
 constexpr uint32_t kJoin = 4, kOften = 7;
 capture_predict::Predictor g_predict;
 // GUEST_TEST_CAPTURE_PREDICT=off: neither (c) nor (d), for the tests that count the faults and

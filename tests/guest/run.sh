@@ -24,6 +24,18 @@ else
   echo "FAIL: tests/guest/svctrace-check.py:"; cat "$FIX/svctrace.txt"; fail=1
 fi
 
+# The prediction of written pages (issue #309) on the host, with the sanitizers where they link.
+PREDICT_SAN="-fsanitize=address,undefined -fno-sanitize-recover=all"
+echo 'int main() { return 0; }' | c++ -x c++ $PREDICT_SAN - -o "$FIX/capture_predict" >/dev/null 2>&1 || PREDICT_SAN=
+if c++ -std=c++20 -O1 -g -Wall -Wextra -Werror $PREDICT_SAN -Iruntime/hle \
+     -o "$FIX/capture_predict" tests/capture_predict.cpp >"$FIX/capture_predict.txt" 2>&1 &&
+   "$FIX/capture_predict" >"$FIX/capture_predict.txt" 2>&1 &&
+   [ "$(cat "$FIX/capture_predict.txt")" = "PASS capture_predict" ]; then
+  echo "ok:   the capture's prediction lists a frame of 33 compares and stays inside its caps${PREDICT_SAN:+ (ASan, UBSan)}"
+else
+  echo "FAIL: tests/capture_predict.cpp:"; cat "$FIX/capture_predict.txt"; fail=1
+fi
+
 GUEST_NDK=${ANDROID_NDK:-$HOME/Tools/android-sdk/ndk/27.2.12479018}
 if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
    command -v qemu-arm >/dev/null 2>&1 && unshare -Urpf true 2>/dev/null; then
@@ -1039,6 +1051,19 @@ PY
       echo "ok:   under --capture a predicted page that was freed still kills the process"
     else
       echo "FAIL: c_predict_freed under --capture was not killed (exit $fpf):"; tail -n 3 "$FIX/guest-fpf.txt"; fail=1
+    fi
+    # Past the prediction's caps (f_predict_caps: 70 compares a frame, 600 pages written in an
+    # interval) every write is recorded all the same.
+    rm -rf "$FIX/cap-pc"
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/f_predict_caps.elf" 60 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 5 --capture "$FIX/cap-pc" >"$FIX/guest-pc.txt" 2>&1; pcr=$?
+    set -e
+    python3 tests/capture-history-check.py "$FIX/cap-pc" caps >"$FIX/capture-caps.txt" 2>&1
+    if [ "$pcr" -eq 4 ] && grep -aqx 'debug: PASS predict_caps' "$FIX/guest-pc.txt" &&
+       grep -qx 'CAPTURE HISTORY: PASS the model equals the guest heap at 281 commands' "$FIX/capture-caps.txt"; then
+      echo "ok:   past the prediction's caps every write is recorded"
+    else
+      echo "FAIL: the prediction's caps (exit $pcr):"; cat "$FIX/capture-caps.txt"; grep -a '^debug:\|^guest: STOP' "$FIX/guest-pc.txt" | cut -c1-200 | tail -n 5; fail=1
     fi
     # Every writer of the linear heap reaches the recording: the program's own store, FSFile
     # Read's pread, a service's memcpy, a page committed after the tracking began, and a second
