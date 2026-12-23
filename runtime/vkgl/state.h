@@ -315,6 +315,7 @@ struct Target {  // the images a framebuffer draws into, by its draw buffers
   VkImageView colour_view[kColours] = {}, depth_view = VK_NULL_HANDLE;
   uint32_t width = 0, height = 0, colours = 0;
   bool flip = false;  // a window's image: rows top down, GL's row 0 the last
+  bool depth_idle = false;  // the draw neither tests nor writes the depth image
 };
 Framebuffer* framebuffer_of(GLuint name, const char* call);
 Image* attachment_image(const Attachment& a);
@@ -326,6 +327,10 @@ bool pass_running();
 // Before a draw into `t` records anything: hands the work over when enough has gathered and the
 // pass changes.
 void maybe_submit(const Target& t);
+// Marks the target of a draw that neither tests nor writes its depth image: a pass that begins
+// with one leaves the image in memory (no load, no store), and is begun again for a draw or a
+// clear that needs it.
+void mark_depth_idle(const Context& ctx, Target* t);
 // Ends the pass if it, or its pending clears, touch `im`.
 void flush_image(const Image* im);
 // gl_program.cpp

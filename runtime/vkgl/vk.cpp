@@ -18,6 +18,8 @@
 #include <mutex>
 #include <thread>
 
+#include "trace.h"
+
 namespace vkgl {
 
 Functions vk;
@@ -269,6 +271,7 @@ bool open_once(const char** why) {
   dev.border_without_format = dev.custom_border && border.customBorderColorWithoutFormat;
   dev.transform_feedback = has_xfb && xfb.transformFeedback;
   dev.swapchain = dev.surface && has_extension(ext, VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+  dev.load_none = has_extension(ext, VK_EXT_LOAD_STORE_OP_NONE_EXTENSION_NAME);
   dev.display_timing =
       dev.swapchain && has_extension(ext, VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME);
 
@@ -294,6 +297,7 @@ bool open_once(const char** why) {
     enabled.push_back(VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME);
     *tail = &on_border, tail = &on_border.pNext;
   }
+  if (dev.load_none) enabled.push_back(VK_EXT_LOAD_STORE_OP_NONE_EXTENSION_NAME);
   if (dev.swapchain) enabled.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
   if (dev.display_timing) enabled.push_back(VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME);
   if (dev.transform_feedback) {
@@ -601,6 +605,12 @@ VkImageView level_view(Image* im, uint32_t level) {
 void transition(VkCommandBuffer cmd_buffer, Image* im, VkImageLayout layout,
                 VkPipelineStageFlags2 stage, VkAccessFlags2 access, bool write) {
   const bool change = im->layout != layout;
+  if (trace::on) {
+    if (layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) trace::use(im, "then sampled");
+    else if (layout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) trace::use(im, "then copied");
+    else if (layout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL) trace::use(im, "then copied over");
+    else if (layout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR) trace::use(im, "then presented");
+  }
   VkPipelineStageFlags2 src_stage;
   VkAccessFlags2 src_access = im->write_access;
   if (write || change) {

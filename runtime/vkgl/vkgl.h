@@ -66,6 +66,11 @@ struct HeadlessWindow {
 // first) instead of GL's (the bottom one first).
 void read_window_rows_as_shown(bool on);
 
+// The GPU's time pass by pass over the next `frames` frames (trace.h): after the last of them the
+// GPU is waited for and a table is logged. trace_frame() marks the end of a frame.
+void trace_passes(uint32_t frames);
+void trace_frame();
+
 // Called with the line of a stop, before the process ends: for the app to keep it.
 void set_stop_handler(void (*handler)(const char* line));
 

@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "state.h"
+#include "trace.h"
 #include "window.h"
 
 namespace vkgl {
@@ -26,13 +27,16 @@ struct Pass {
 constexpr uint64_t kSubmitDraws = 48;
 uint64_t g_submitted_draws = 0;
 
-bool same_target(const Target& a, const Target& b) {
-  return a.colour_view[0] == b.colour_view[0] && a.colour_view[1] == b.colour_view[1] &&
-         a.depth_view == b.depth_view && a.colours == b.colours;
+// Whether the pass of `pass`'s images can take a draw or a clear of `t`'s.
+bool same_target(const Target& pass, const Target& t) {
+  return pass.colour_view[0] == t.colour_view[0] && pass.colour_view[1] == t.colour_view[1] &&
+         pass.depth_view == t.depth_view && pass.colours == t.colours &&
+         (!pass.depth_idle || t.depth_idle);
 }
 
 void begin_rendering() {
   Pass& p = g_pass;
+  if (p.clears & (kClearDepth | kClearStencil)) p.t.depth_idle = false;
   const VkCommandBuffer c = cmd();
   VkRenderingAttachmentInfo colour[kColours] = {};
   for (uint32_t i = 0; i < kColours; ++i) {
@@ -40,6 +44,8 @@ void begin_rendering() {
     Image* im = p.t.colour[i];
     if (im == nullptr) continue;
     const bool fresh = im->layout == VK_IMAGE_LAYOUT_UNDEFINED;
+    if (trace::on)
+      trace::use(im, p.clears & (kClearColour0 << i) ? "then cleared" : "then drawn on (loaded)");
     transition(c, im, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, true);
@@ -57,6 +63,12 @@ void begin_rendering() {
   if (p.t.depth != nullptr) {
     Image* im = p.t.depth;
     const bool fresh = im->layout == VK_IMAGE_LAYOUT_UNDEFINED;
+    if (trace::on) {
+      const uint32_t both = p.clears & (kClearDepth | kClearStencil);
+      trace::use(im, both == (kClearDepth | kClearStencil) ? "then cleared"
+                     : both != 0                          ? "then half cleared"
+                                                          : "then drawn on (loaded)");
+    }
     transition(c, im, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
                VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
                    VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
@@ -73,6 +85,10 @@ void begin_rendering() {
     depth.clearValue.depthStencil = {p.depth, p.stencil};
     stencil = depth;
     stencil.loadOp = p.clears & kClearStencil ? VK_ATTACHMENT_LOAD_OP_CLEAR : keep;
+    if (p.t.depth_idle && (p.clears & (kClearDepth | kClearStencil)) == 0) {
+      depth.loadOp = stencil.loadOp = VK_ATTACHMENT_LOAD_OP_NONE_EXT;
+      depth.storeOp = stencil.storeOp = VK_ATTACHMENT_STORE_OP_NONE;
+    }
   }
   VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO};
   ri.renderArea = {{0, 0}, {p.t.width, p.t.height}};
@@ -81,6 +97,10 @@ void begin_rendering() {
   ri.pColorAttachments = colour;
   if (p.t.depth != nullptr) ri.pDepthAttachment = &depth, ri.pStencilAttachment = &stencil;
   timestamp_begin();
+  if (trace::on) {
+    const Image* const both[2] = {p.t.colour[0], p.t.colour[1]};
+    trace::pass_begin(c, both, p.t.depth, p.t.width, p.t.height, ri);
+  }
   vk.vkCmdBeginRendering(c, &ri);
   p.begun = true;
   p.clears = 0;
@@ -105,6 +125,7 @@ void end_pass() {
   if (p.begun) {
     query_pass_end();
     vk.vkCmdEndRendering(cmd());
+    if (trace::on) trace::pass_end(cmd());
     timestamp_end();
   }
   p.current = p.begun = false;
@@ -115,6 +136,12 @@ void maybe_submit(const Target& t) {
   if (g_stats.draws - g_submitted_draws < kSubmitDraws) return;
   g_submitted_draws = g_stats.draws;
   submit();
+}
+
+void mark_depth_idle(const Context& ctx, Target* t) {
+  // The test off, or passing everything and writing nothing (how pica-replay turns it off).
+  const bool uses = ctx.cap[kCapDepth] && (ctx.depth_func != GL_ALWAYS || ctx.depth_mask);
+  t->depth_idle = !uses && t->depth != nullptr && dev.load_none;
 }
 
 void begin_pass(const Target& t) {
@@ -271,6 +298,7 @@ void clear(Context& ctx, const Target& t, const Clear& want) {
   }
   const VkClearRect r = {rect, 0, 1};
   vk.vkCmdClearAttachments(cmd(), n, a, 1, &r);
+  if (trace::on) trace::clear_draw();
 }
 
 bool draw_target(Context& ctx, Target* t, const char* call) {
