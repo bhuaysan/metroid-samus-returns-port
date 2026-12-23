@@ -146,6 +146,23 @@ int main() {
   EXPECT(a, 14);
   EXPECT(b, 8);
 
+  // A clear and then a draw that samples an image drawn before, while the other pass waits: the
+  // clear stays the start of the draw's pass, not a pass of its own. The image sampled is in no
+  // pass (round 0) or in the one that waits (round 1).
+  for (int round = 0; round < 2; ++round) {
+    clear(c, 9);
+    draw(c, 1);  // c = 10
+    EXPECT(c, 10);
+    clear(a, 0), clear(b, 0);
+    draw(a, 3);
+    const uint64_t before = vkgl::stats().passes;
+    clear(b, 0);  // a's pass waits
+    draw(b, 0, round == 0 ? c.colour : a.colour);
+    CHECK(vkgl::stats().passes == before + 1);
+    EXPECT(b, round == 0 ? 10 : 3);
+    EXPECT(a, 3);
+  }
+
   // A clear of one while the other waits, before and after its pass began.
   clear(a, 0), clear(b, 0);
   draw(a, 1), draw(b, 1), draw(a, 1);

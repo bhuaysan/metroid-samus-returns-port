@@ -135,6 +135,19 @@ bool may_park() {
   return !dev.timestamps && !trace::on && (t_context == nullptr || t_context->query == 0);
 }
 
+// Ends the pass set aside; the recording goes on after both. The current pass has not begun, or
+// has just been ended.
+void end_parked() {
+  swap_buffers();
+  vk.vkCmdEndRendering(cmd());
+  join_buffers();
+  g_parked.current = g_parked.begun = false;
+}
+
+bool uses(const Pass& p, const Image* im) {
+  return p.current && (p.t.colour[0] == im || p.t.colour[1] == im || p.t.depth == im);
+}
+
 // Makes `t` the pass's images, without beginning it.
 void select(const Target& t) {
   Pass& p = g_pass;
@@ -169,12 +182,7 @@ void end_pass() {
     timestamp_end();
   }
   p.current = p.begun = false;
-  if (g_parked.current) {
-    swap_buffers();
-    vk.vkCmdEndRendering(cmd());
-    join_buffers();
-    g_parked.current = g_parked.begun = false;
-  }
+  if (g_parked.current) end_parked();
 }
 
 void maybe_submit(const Target& t) {
@@ -203,17 +211,15 @@ void pass_detach() { g_pass.current = g_pass.begun = false; }
 
 bool pass_running() { return g_pass.current && g_pass.begun; }
 
-bool pass_parked() { return g_parked.current; }
-
-bool pass_uses(const Image* im) {
-  for (const Pass* p : {&g_pass, &g_parked})
-    if (p->current && (p->t.colour[0] == im || p->t.colour[1] == im || p->t.depth == im))
-      return true;
-  return false;
-}
+bool pass_uses(const Image* im) { return uses(g_pass, im) || uses(g_parked, im); }
 
 void flush_image(const Image* im) {
-  if (pass_uses(im)) end_pass();
+  if (!pass_uses(im)) return;
+  // Only the one set aside uses it: a clear waiting for the current pass stays that pass's start.
+  if (!g_pass.begun && !uses(g_pass, im))
+    end_parked();
+  else
+    end_pass();
 }
 
 Framebuffer* framebuffer_of(GLuint name, const char* call) {
