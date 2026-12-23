@@ -18,9 +18,10 @@
 namespace capture_predict {
 
 constexpr uint32_t kCredit = 3;
-// Compares of a frame that have a list (17 in play, issue #309) and pages on one; what is past
-// either is not predicted.
-constexpr uint32_t kSlots = 32, kPagesPerSlot = 512;
+// Compares of a frame that have a list and pages on one; what is past either is not predicted.
+// In play (issue #309) a frame has 33 compares or 1, and the interval after the 33rd, up to the
+// next frame's only compare, is the one with the most writes: 32 lists left it out.
+constexpr uint32_t kSlots = 64, kPagesPerSlot = 512;
 
 struct List {
   uint32_t n;
