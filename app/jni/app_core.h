@@ -155,6 +155,9 @@ struct Start {
   // place by the guest; never with `romfs`. nullptr or "": none.
   const char* absolute_romfs;
   int stop_frame, pica_stop_frame;
+  // 1: the sink plays a slow guest's sound slower at the same pitch (stretch.h), 0: with gaps.
+  // Android gives 1; msr-linux's sink has no stretcher.
+  int stretch;
   // Parts of a profiled run's profile (profile 1 or 2) left out, ProfileOff bits (0: all of them).
   // Android gives 0; the Linux app gives kProfileOffGpuTimer unless asked.
   int profile_off;

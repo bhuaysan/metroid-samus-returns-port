@@ -100,6 +100,7 @@ struct Options {
   int preload; // core::Start's: 1 loads preload.keys' linked pairs before the guest starts
   int preload_reserve_mb; // core::Start's: the MemAvailable the preload leaves (0: no bound)
   int audio, audio_hw; // 1 plays the audio ring; its high-water mark in frames
+  int stretch;         // --ei stretch (audio::set_stretch)
   int quiet_ms; // a guest that publishes no frame for this long is ended (0: never)
   int skip; // which replayed frames go unshown (SkipRule)
   int display[2]; // the display id each screen is on (top, bottom), for the log
@@ -1688,6 +1689,19 @@ struct Causes {
 // pictures on the display against the guest's VBlanks (ontime.h) are counted when their present
 // time became known. The window's last part (from the last whole second to the window's end, or
 // to the run's end when that comes first) has its WINDOW line too.
+// The sound between two readings of the sink's counts: the time stretcher's ratio (input samples
+// a sample played, 1 at full speed) and what waited ahead of the stream's buffer, ms.
+double audio_ratio(const audio::Counts& from, const audio::Counts& to) {
+  const uint64_t out = to.src_out - from.src_out;
+  // A reopened stream starts the counts over: that reading says nothing.
+  if (out == 0 || to.src_out < from.src_out) return 1.0;
+  return double(int64_t(to.src_in - from.src_in)) / double(out);
+}
+double audio_delay_ms(const audio::Counts& from, const audio::Counts& to) {
+  const uint32_t n = to.ahead_n - from.ahead_n;
+  return n == 0 ? 0.0 : double(to.ahead_sum - from.ahead_sum) / n * 1e3 / boundary::kAudioRate;
+}
+
 struct Window {
   static constexpr uint64_t kNs = 1000000000ull;
   uint64_t next = 0, longest = 0, last_shown = 0;
@@ -1767,7 +1781,7 @@ struct Window {
         "display top: on time %llu, late %llu (2+ %llu), early %llu, load pauses %llu; bottom: on "
         "time %llu, late %llu (2+ %llu), early %llu, load pauses %llu; audio callback us p50 %u p95 "
         "%u max %u (%u callbacks); display refresh top %.5f ms (%llu), bottom %.5f ms (%llu); "
-        "guest VBlanks %.4f a second (%u)",
+        "guest VBlanks %.4f a second (%u); audio stretch ratio %.3f, delay %.1f ms",
         double(t - since) / 1e9, from_k, k, a.read - a0.read, a.underruns - a0.underruns,
         (unsigned long long)(a.silent - a0.silent), double(wait) / 1e6, ms(profile::kParse),
         ms(profile::kDraw) + ms(profile::kDrawArrays) + ms(profile::kDrawConfig) +
@@ -1788,7 +1802,8 @@ struct Window {
         (unsigned long long)v[1].late, (unsigned long long)v[1].late2,
         (unsigned long long)v[1].early, (unsigned long long)v[1].pauses, cb.p50, cb.p95, cb_max,
         cb.count, period[0], (unsigned long long)refreshes[0], period[1],
-        (unsigned long long)refreshes[1], span > 0 ? double(vblanks) / span : 0.0, vblanks);
+        (unsigned long long)refreshes[1], span > 0 ? double(vblanks) / span : 0.0, vblanks,
+        audio_ratio(a0, a), audio_delay_ms(a0, a));
 // The render thread's whole wall second by part, with its CPU time (ledger.h); the replay's
 // stages are the ones the WINDOW line shows. Its own line, so that WINDOW's fields keep their
 // places.
@@ -2916,6 +2931,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   }
   // The stream first, so that the boundary says the app reads the ring only when a stream exists to
   // read it (audio_consumer; without it the guest neither writes nor waits).
+  audio::set_stretch(g_opt.stretch != 0);
   r.sink = g_opt.audio != 0 && audio::open();
   bool& sound = r.sound;
   sound = r.sink;
@@ -2931,7 +2947,8 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     m.control->audio_consumer = 0; // before the guest starts: it never waits on a silent stream
     sound = false;
   }
-  LOG("audio %s, high-water %d frames", sound ? "on" : "off", g_opt.audio_hw);
+  LOG("audio %s, high-water %d frames, stretch %s", sound ? "on" : "off", g_opt.audio_hw,
+      g_opt.stretch != 0 ? "on" : "off");
   LOG("present: skip rule %d (%s)", g_opt.skip, kSkipName[g_opt.skip]);
   input_attach(m.control); // the UI thread's input goes into the block from now on
   if (r.from[0] == '\0') { // (a run from a state has its session already)
@@ -3235,12 +3252,15 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       const cbtime::Stats cb = window.all(sound);
       LOG("MEASURE audio over the window (%.1f s): read %u frames, %.2f a second (204.55 is real "
           "time), underruns %u, silence %llu of %.0f output frames at %d Hz (%.2f %%), xruns %d; "
-          "the data callback: p50 %u us, p95 %u us, max %u us over %u callbacks",
+          "the data callback: p50 %u us, p95 %u us, max %u us over %u callbacks; stretch %s: ratio "
+          "%.3f, delay %.1f ms, %u jumps, %u holds",
           s, a.read - audio_at_window.read, double(a.read - audio_at_window.read) / s,
           a.underruns - audio_at_window.underruns,
           (unsigned long long)(a.silent - audio_at_window.silent), out, a.rate,
           out > 0 ? 100.0 * double(a.silent - audio_at_window.silent) / out : 0.0, a.xruns, cb.p50,
-          cb.p95, window.cb_max_all, cb.count);
+          cb.p95, window.cb_max_all, cb.count, g_opt.stretch != 0 ? "on" : "off",
+          audio_ratio(audio_at_window, a), audio_delay_ms(audio_at_window, a),
+          a.jumps - audio_at_window.jumps, a.holds - audio_at_window.holds);
     }
     if (gpu_timer.usable) {
       gpu_timer.poll(true);
@@ -4226,6 +4246,7 @@ uint64_t start(const Start& a) {
   g_opt.preload = a.preload;
   g_opt.preload_reserve_mb = a.preload_reserve_mb;
   g_opt.audio = a.audio, g_opt.audio_hw = a.audio_hw;
+  g_opt.stretch = a.stretch;
   g_opt.quiet_ms = a.quiet_ms;
   g_opt.skip = a.skip;
   g_opt.stop_frame = a.stop_frame;
