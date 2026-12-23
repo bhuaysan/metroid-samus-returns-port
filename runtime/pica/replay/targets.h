@@ -332,6 +332,8 @@ class Targets final : public pica::Renderer {
     // draw or other write since: a copy of its rows is then a clear.
     bool one_value = false;
     uint32_t value = 0;
+    // A new number at every write of the texture's pixels: equal numbers, equal pixels.
+    uint64_t content = 0;
   };
   // A pair of held buffers (colour surf[0], depth and stencil surf[1]) joined by a framebuffer
   // object. Held while both surfaces are and hold the buffers `fb` names.
@@ -401,6 +403,8 @@ class Targets final : public pica::Renderer {
     uint32_t addr = 0, bytes = 0, width = 0, height = 0, stride = 0, texture = 0, fbo = 0;
     bool owed = false;
     uint64_t made = 0;
+    // The Surface::content the texture holds the reduction of, 0 none.
+    uint64_t content = 0;
   };
   bool write_copy(Copy& c);
   // A tiled to tiled RGBA8 to RGBA8 transfer with the 2x2 downscale from held copies
@@ -497,6 +501,7 @@ class Targets final : public pica::Renderer {
   Output output_[kOutputs];
   Copy copy_[kCopies];
   uint64_t copies_ = 0;
+  uint64_t contents_ = 0;  // Surface::content
   Watcher* watcher_ = nullptr;
   void (*before_)(void*) = nullptr;  // before_gl()
   void* before_ctx_ = nullptr;

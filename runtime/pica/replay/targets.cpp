@@ -931,6 +931,7 @@ void Targets::allocate(Surface& x, bool depth, uint32_t gw, uint32_t gh) {
     }
   }
   x.depth = depth, x.gw = gw, x.gh = gh;
+  x.content = ++contents_;  // what the caller puts there
 }
 
 bool Targets::set_aside(int u, const int keep[2], const bool* keep_surf, const char* why) {
@@ -966,6 +967,7 @@ bool Targets::set_aside(int u, const int keep[2], const bool* keep_surf, const c
   a.held = a.unwritten = a.aside = true;
   a.changed = false;
   a.one_value = x.one_value, a.value = x.value;
+  a.content = x.content;
   a.used = x.used, a.pair = 0;
   x.unwritten = false;
   if (profile::on) ++profile::gl_asides;
@@ -1007,6 +1009,7 @@ void Targets::drawn(Set& s, const pica::Framebuffer& fb) {
     Surface& u = surf(s, b);
     u.changed |= write[b];
     u.one_value &= !write[b];
+    if (write[b]) u.content = ++contents_;
   }
 }
 
@@ -1365,13 +1368,38 @@ bool Targets::texture_copy(const pica::TextureCopy& c, uint32_t src, uint32_t in
     restore(saved);
     ++restores_;  // state_restores()
     o.addr = dst, o.width = u.width, o.height = u.height;
+    o.content = 0;
   }
   o.bytes = out_bytes, o.stride = line + out_gap;
-  // The reduction to 1x that a write-back makes, into the copy's texture (at 1x the same texels).
-  profile::record(profile::kGlCopies, "TextureCopy pass %ux%u", u.width, u.height);
-  if (!read_colour(u.texture, u.width, u.height, u.scale, nullptr, o.fbo)) {
-    gl_failure_ = "the TextureCopy's reduction into its texture failed in GL";
-    return false;
+  // The buffer as it was copied last, so the same texels: the game copies one buffer twice over
+  // where draw-once draws the second eye's only once. A texture that holds them already stays, one
+  // that another copy holds is copied, and only else is the pass made: 3 of 6 such passes a
+  // picture of a recorded play fall away (#277).
+  if (o.content != u.content) {
+    const Copy* same = nullptr;
+    for (const Copy& other : copy_)
+      if (other.content == u.content && other.width == u.width && other.height == u.height)
+        same = &other;
+    o.content = 0;  // not known while it is written
+    if (same != nullptr) {
+      glcompat::copy_image_sub_data(same->texture, GL_TEXTURE_2D, 0, 0, 0, 0, o.texture,
+                                    GL_TEXTURE_2D, 0, 0, 0, 0, GLsizei(u.width), GLsizei(u.height),
+                                    1);
+      profile::record(profile::kGlCopies, "TextureCopy from another %ux%u", u.width, u.height);
+      if (!gl_ok()) {
+        gl_failure_ = "copying one TextureCopy's texture into another failed in GL";
+        return false;
+      }
+    } else {
+      // The reduction to 1x that a write-back makes, into the copy's texture (at 1x the same
+      // texels).
+      profile::record(profile::kGlCopies, "TextureCopy pass %ux%u", u.width, u.height);
+      if (!read_colour(u.texture, u.width, u.height, u.scale, nullptr, o.fbo)) {
+        gl_failure_ = "the TextureCopy's reduction into its texture failed in GL";
+        return false;
+      }
+    }
+    o.content = u.content;
   }
   o.owed = true;
   o.made = ++copies_;
@@ -1518,6 +1546,7 @@ bool Targets::transfer_downscale2(const pica::Transfer& t, uint32_t src, uint32_
   }
   o.addr = dst, o.width = out_w, o.height = out_h;
   o.bytes = out_bytes, o.stride = out_w * 32;
+  o.content = 0;  // no surface's reduction
   // Oldest copy first, so that a newer copy over the same tiles wins.
   for (int i = 1; i < n; ++i) {
     const Src s = srcs[i];
@@ -1909,6 +1938,7 @@ bool Targets::clear_colour(Surface& u, uint32_t rgba, bool loading, uint32_t in)
   restore(saved);
   ++restores_;  // state_restores()
   u.one_value = ok, u.value = rgba;
+  u.content = ++contents_;
   if (!ok) gl_failure_ = "clearing a colour buffer for a fill failed in GL";
   return ok;
 }
@@ -1942,6 +1972,7 @@ bool Targets::clear_depth(Surface& u, uint32_t word, bool loading, uint32_t in) 
   ++restores_;  // state_restores()
   ok = loading || (gl_ok() && ok);
   u.one_value = ok, u.value = word;
+  u.content = ++contents_;
   if (!ok) gl_failure_ = "clearing a depth buffer for a fill failed in GL";
   return ok;
 }
