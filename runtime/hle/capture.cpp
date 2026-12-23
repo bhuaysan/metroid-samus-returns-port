@@ -72,9 +72,10 @@ uint32_t g_records = 0;
 // of capture.bin, the wait for a free frame slot of the ring and the publish into it (the boundary
 // stages, zero without --boundary; the publish copies nothing when the record was built in the
 // slot, whose writes are then the copies'). The rest of the frame's wall time is the game's code
-// and every other service call. Two parts of that rest are named on the line's end, "in the game": the DSP's audio frames, as ms per frame, and the write
-// tracking's fault handler (on_sigsegv), as the faults it let through and their time in us, both
-// summed over the block ("over the block": the per-frame "write faults" before is their mean).
+// and every other service call. Two parts of that rest are named on the line's end, "in the
+// game": the DSP's audio frames, as ms per frame, and the write tracking's fault handler
+// (on_sigsegv), as the faults it let through and their time in us, both summed over the block
+// ("over the block": the per-frame "write faults" before is their mean).
 uint32_t g_measure = 0;       // N, 0 while off
 uint64_t g_measure_at = 0;    // when the window began (0: at the next frame boundary)
 uint32_t g_measure_from = 0;  // its first frame
