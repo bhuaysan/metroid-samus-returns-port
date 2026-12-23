@@ -338,6 +338,9 @@ foreach(src ${PICA_GL_TESTS})
                         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/pica")
 endforeach()
 
+# The Vulkan renderer's shaders (runtime/vkgl/shader.h).
+include(runtime/vkgl/shader.cmake)
+
 # Optional guest target. With tools/build-guest.sh and an NDK compiler present,
 # build/guest/guest is part of ALL; without either one the target is simply absent, so the
 # host-only build stays green.
