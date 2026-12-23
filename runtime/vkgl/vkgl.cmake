@@ -18,7 +18,8 @@ endforeach()
 set(VKGL_DIR "${CMAKE_CURRENT_LIST_DIR}")
 set(VKGL_SOURCES ${VKGL_DIR}/vk.cpp ${VKGL_DIR}/gl_state.cpp ${VKGL_DIR}/gl_buffer.cpp
     ${VKGL_DIR}/gl_texture.cpp ${VKGL_DIR}/gl_framebuffer.cpp ${VKGL_DIR}/gl_program.cpp
-    ${VKGL_DIR}/gl_draw.cpp ${VKGL_DIR}/egl.cpp ${VKGL_DIR}/window.cpp)
+    ${VKGL_DIR}/gl_draw.cpp
+    ${VKGL_DIR}/gl_pipelines.cpp ${VKGL_DIR}/egl.cpp ${VKGL_DIR}/window.cpp)
 get_target_property(VKGL_PICA_SOURCES pica_gl SOURCES)
 # vkgl and pica_gl's sources against it, static. A second pair, `_so`, has vkgl as a shared
 # library, for the tests that put their own functions in front of GL's and reach the real ones

@@ -66,6 +66,7 @@
 //            the renderer cannot draw - in a player's build it is left out, told once and the
 //            game plays on; in the developer build the run ends with "pica: STOP DRAWELEMENTS
 //            (0x22F) forced by the test hook ..."; 0 or less: none
+//   pipetest  1: the run does not read the pipeline cache, 2: nor the pipeline list (3 both)
 //   shaders  1: link the program list before a developer run of an image and a RomFS in files/
 //            (default 0)
 // and (am start ... --ez <name> true):
@@ -206,6 +207,8 @@ public final class Main extends Activity {
     private static native int shaderTotal();
     private static native void shaderStop(long id);
     private static final AtomicLong SHADER_IDS = new AtomicLong();
+    // --ei pipetest (app/jni/pipeline_files.h).
+    private static native void pipelineTest(int bits);
     // Whether the run is still going on; and the activity's end, which ends a run that still goes
     // on and releases what the run left (app/jni/app.cpp). pause() when the activity leaves the
     // screen (it returns once the render thread no longer touches either surface), resume() when
@@ -1010,6 +1013,8 @@ public final class Main extends Activity {
             return;
         }
         String sharedSave = "", gameRomfs = "";
+        // A developer's: a start without the pipeline cache or list (app/jni/pipeline_files.h).
+        pipelineTest(i.getIntExtra("pipetest", 0));
         try {
             cfg = settings(i);
             if (asked.kind == Start.IMPORT_SCREEN) {

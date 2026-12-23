@@ -568,6 +568,7 @@ bool compile(Stage stage, const char* source, Module* out, std::string* log) {
   log->clear();
   *out = Module();
   out->stage = stage;
+  out->source = source;
   Rewrite r{stage, {}, {}, log, out};
   std::string text;
   if (!rewrite(r, source, &text)) return false;
@@ -710,7 +711,7 @@ namespace {
 // Magic, version, the payload's size and its FNV-1a. A change of what write() puts after them
 // takes a new version.
 constexpr uint32_t kBytesMagic = 0x53474B56;  // "VKGS"
-constexpr uint32_t kBytesVersion = 1;
+constexpr uint32_t kBytesVersion = 2;
 constexpr size_t kBytesHeader = 4 + 4 + 4 + 8;
 
 uint64_t fnv(const uint8_t* p, size_t n) {
@@ -797,6 +798,7 @@ void write(const Module& m, std::vector<uint8_t>* out) {
   for (const Block& b : m.blocks) w.str(b.name), w.u32(b.binding), w.u32(b.size);
   w.vars(m.inputs);
   w.vars(m.outputs);
+  w.str(m.source);
   const uint64_t hash = fnv(body.data(), body.size());
   Writer head{*out};
   head.u32(kBytesMagic);
@@ -849,6 +851,7 @@ bool read(const uint8_t* bytes, size_t size, Module* out, size_t* used) {
   }
   r.vars(&m.inputs);
   r.vars(&m.outputs);
+  m.source = r.str();
   if (!r.ok || r.left != 0 || m.blocks.size() > 1 || m.samplers.size() > kMaxSamplers) return false;
   *out = std::move(m);
   *used = kBytesHeader + n;
