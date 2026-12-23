@@ -130,3 +130,40 @@ A pipeline made in a draw stalls it: RG DS, in play from a savestate, no `VkPipe
 
 What the Okarina port learned about this order of things on the same GPU family is in its
 document on Vulkan frame pacing; numbers here are only ever this game's on the RG DS.
+
+## Early depth for the W-buffer: tried, no gain (#294)
+
+The scene's programs write `gl_FragDepth`, so a hidden fragment is shaded before the depth test
+rejects it. Tried: compute the W depth first, read the depth in the tile
+(`VK_EXT_shader_tile_image`), and `discard` when the draw's test is certain to fail, before the
+textures and combiners. The depth test and write stayed as they were. It made the RG DS slower
+and is not in the code.
+
+RG DS, in play from the quick savestate at 2x, 15 s windows, 2026-12-23. Scene pass: the
+480x800 pass of 112 draws (`--ei profile 3`). GPU: the replay's timer query per guest frame.
+
+| Reading in | Scene pass, ms | GPU, ms | Guest frames/s |
+| --- | --- | --- | --- |
+| no program (before) | 10.9, 11.1, 11.1 | 17.0, 17.1, 17.1 | 54.7, 54.3, 54.5 |
+| every W program | 14.8, 14.7 | 19.6, 19.6 | 48.2, 48.2 |
+| every W program, switched off by push constant | 11.2, 11.3 | 17.5, 17.5 | not noted |
+| lit, or two textures or more | 13.2, 13.2, 13.0 | 18.4, 18.2, 18.3 | 50.6, 50.8, 50.7 |
+| lit with a texture | 13.1, 13.0, 13.0 | 18.4, 18.4, 18.2 | 50.9, 51.0, 50.9 |
+
+What was learned, for another try:
+
+- The driver offers `shaderTileImageDepthReadAccess` and reads from helper invocations.
+- The cost comes with the reads that run (the switched-off row). Inference, not measured: a
+  coherent read waits for the earlier fragments of the pixel, which write their depth late here.
+- The non-coherent read is no way out for a draw that writes depth: the Vulkan specification,
+  "Fragment Shader Tile Image Reads", has nothing to synchronise it with writes inside a draw.
+- A fragment shader with implicit-LOD `texture()` cannot discard single fragments without
+  changing its neighbours' derivatives. Tried: discard only a whole 2x2 quad (fine derivatives of
+  the test's result).
+- The NDK's glslang has no `GL_EXT_shader_tile_image`: `OpDepthAttachmentReadEXT` was put into
+  the SPIR-V by hand. lavapipe (Mesa 26.3.2) does not have the extension, so the host cannot run
+  such a path.
+- Not checked: that the pictures stay the same on the device. The path was dropped before that.
+
+Specifications: <https://registry.khronos.org/vulkan/specs/latest/html/vkspec.html>,
+<https://registry.khronos.org/SPIR-V/specs/unified1/SPIRV.html>.
