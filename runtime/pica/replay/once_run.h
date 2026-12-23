@@ -32,6 +32,8 @@ class Run final : public pica::Renderer {
  public:
   // The plans are made on a thread of their own from now on; before the first record.
   void thread() { ahead_.start(); }
+  // Ahead::cpus().
+  void thread_cpus(uint32_t cpus) { ahead_.cpus(cpus); }
   // Record `k`, checked, before it is replayed (`next`: the record the replay takes next): with
   // thread(), its plan is made meanwhile. The
   // bytes must stay as they are until the frame has been replayed or the Run is gone. `gpu`,

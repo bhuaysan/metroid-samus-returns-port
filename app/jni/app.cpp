@@ -77,6 +77,7 @@
 #include "cbtime.h"
 #include "pipeline.h"
 #include "profile.h"
+#include "../../runtime/shared/blocked.h"
 #include "replay.h"
 #include "targets.h"
 #include "app_log.h"
@@ -1794,6 +1795,11 @@ struct Window {
     char led[900];
     ledger::format(led, sizeof led, double(t - since) / 1e9, sheet, double(stage_ns) / 1e6);
     LOG("%s", led);
+    if (blocked::on) {
+      blocked::format(led, sizeof led, unsigned(double(t - since) / 1e9 + 0.5));
+      LOG("%s", led);
+      blocked::reset();
+    }
   }
 // the callback over the measure window, for the MEASURE audio line (after the last
 // part's log).
@@ -2281,6 +2287,10 @@ void guest_cores(Run& r) {
   const int e = sched_setaffinity(r.child, sizeof g, &g) == 0 ? 0 : errno;
   LOG("PLACE cores: the render thread on core %d, the guest on cores 0-%d%s%s", kRenderCore,
       kCores - 2, e != 0 ? ", failed for the guest: " : "", e != 0 ? strerror(e) : "");
+  // Draw-once's plan thread on the guest's cores too: woken on the render thread's core it ran
+  // in that thread's place, up to 10 ms at a time (#302).
+  session_plan_cpus(r.session, (1u << kRenderCore) - 1);
+  static_assert(kRenderCore == kCores - 1);
 }
 
 // one step of the sound after a resume (wake_audio), at the top of the frame loop and
@@ -2751,6 +2761,25 @@ void plan_ahead(Session* session, const boundary::Map& m, uint32_t k, const uint
     session_plan_ahead(session, record, size, k + d);
   }
 }
+
+// The same for the frames published while frame `k` is replayed (replay.h, session_poll): a
+// record is given as soon as the guest has published it, not only between frames, so that its
+// plan is made while the frame before is drawn (#302). Unchanged part_seq: one load.
+struct PlanPoll {
+  Session* session;
+  const boundary::Map* m;
+  uint32_t k;
+  const uint8_t* record;
+  uint32_t size;
+  uint32_t seen;  // part_seq at the last look
+  static void call(void* ctx) {
+    PlanPoll& p = *static_cast<PlanPoll*>(ctx);
+    const uint32_t seq = boundary::load(p.m->control->part_seq);
+    if (seq == p.seen) return;
+    p.seen = seq;
+    plan_ahead(p.session, *p.m, p.k, p.record, p.size);
+  }
+};
 
 void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint program,
           GLuint vao, GpuTimer& gpu_timer, DisplayClock& clock) {
@@ -3353,6 +3382,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       window.start_all(sound);
       window.begin(w0, k, sound, clock);
       ledger::render().take(); // the ledger's first second starts with the window
+      blocked::reset();
       if (profile_has(core::kProfileOffLate)) { // the LATE lines from here, measured runs only
         acc = LateAcc();
         sched.start(child);
@@ -3389,11 +3419,19 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     const uint64_t q0 = profile::query_count, qns0 = profile::query_ns;
     if (late_on) memcpy(st, profile::ns, sizeof st);
     ledger::render().enter(ledger::kReplay);
-    plan_ahead(session, m, k, record, size);
-    const int rc = session_frame(session, record, size, k, nullptr);
-    // Frames published while this one was replayed: planned while it is presented. The frame
-    // itself is taken already, so only those after it are given.
-    if (rc == 0) plan_ahead(session, m, k, record, size);
+    int rc;
+    {
+      const blocked::Section section;  // --ei profile 4: what the replay waits for (#302)
+      // What is published after this load is given by the poll or below.
+      PlanPoll poll = {session, &m, k, record, size, boundary::load(c.part_seq)};
+      plan_ahead(session, m, k, record, size);
+      session_poll(session, &PlanPoll::call, &poll);
+      rc = session_frame(session, record, size, k, nullptr);
+      session_poll(session, nullptr, nullptr);
+      // Frames published after the last look: planned while this one is presented. The frame
+      // itself is taken already, so only those after it are given.
+      if (rc == 0) plan_ahead(session, m, k, record, size);
+    }
     ledger::render().enter(ledger::kLoop);
     gpu_timer.stop();
     if (late_on) {
@@ -3801,6 +3839,7 @@ void* run(void*) {
 #else
   LOG("renderer: OpenGL ES");
 #endif
+  blocked::on = g_opt.profile == 4; // before the device opens: the Vulkan calls are marked then
   eglInitialize(display, nullptr, nullptr);
   const EGLint config_attribs[] = {EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT, EGL_SURFACE_TYPE,
                                    EGL_WINDOW_BIT,      EGL_RED_SIZE,        8,

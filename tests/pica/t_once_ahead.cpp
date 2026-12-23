@@ -2,6 +2,7 @@
 // those of synthetic frames of two eyes (once_test.h) are the ones made where they are taken,
 // however far ahead the records are given, and a record given out of turn ends the planning.
 // No GL; also built with ThreadSanitizer (run.sh).
+#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -84,6 +85,24 @@ int main() {
     a.start();
     CHECK(a.open(pica::Gpu(), vram, linear, kLinearBytes, 10));
     for (uint32_t k = 10; k < 14; ++k) a.submit(at(k), size(k), k);
+  }
+  {  // the thread asked onto one CPU is on it from its next record on, and plans the same
+    cpu_set_t mine;
+    CHECK(sched_getaffinity(0, sizeof mine, &mine) == 0);
+    int cpu = 0;
+    while (cpu < 31 && !CPU_ISSET(cpu, &mine)) ++cpu;
+    once::Ahead a;
+    a.start();
+    CHECK(a.open(pica::Gpu(), vram, linear, kLinearBytes, 10));
+    a.cpus(1u << cpu);
+    once::Made made;
+    a.submit(at(10), size(10), 10);
+    a.take(at(10), size(10), 10, &made);
+    CHECK(equal(made, here[0]));
+    cpu_set_t its;
+    CHECK(a.tid() != 0 && sched_getaffinity(a.tid(), sizeof its, &its) == 0);
+    CHECK(CPU_COUNT(&its) == 1 && CPU_ISSET(cpu, &its));
+    CHECK(sched_getaffinity(0, sizeof its, &its) == 0 && CPU_EQUAL(&its, &mine));
   }
   {  // a record taken out of turn: the feed is not where the replay is, every plan gives up
     once::Ahead a;

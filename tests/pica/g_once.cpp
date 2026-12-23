@@ -57,6 +57,7 @@ std::vector<uint8_t> top_screen(Session* s) {
 // What a run does besides replaying the frames.
 struct How {
   bool ahead = false;       // plans made on their own thread, each record given two early
+  bool polled = false;      // with ahead: the two later records given by session_poll's calls
   uint32_t drawn = ~0u;     // this frame drawn completely: the switch set for it alone
   uint32_t reload = ~0u;    // before this frame the state is saved, and a new session loads it
   uint32_t left_out = ~0u;  // the first draw from this frame on is left out (the test hook)
@@ -72,12 +73,30 @@ Session* prepared(Session* s, const How& how) {
   return s;
 }
 
+uint64_t polls;  // session_poll's calls in the last run()
+
+// session_poll's caller: the two records after frame `k`, given from inside its replay.
+struct Polled {
+  Session* s;
+  const Frames* frames;
+  const How* how;
+  uint32_t k;
+  static void call(void* ctx) {
+    Polled& p = *static_cast<Polled*>(ctx);
+    ++polls;
+    for (uint32_t j = p.k + 1; j < p.k + 3 && j < p.frames->size(); ++j)
+      if (p.how->reload == ~0u || j < p.how->reload || p.k >= p.how->reload)
+        session_plan_ahead(p.s, (*p.frames)[j].data(), uint32_t((*p.frames)[j].size()), j);
+  }
+};
+
 std::vector<uint8_t> run(const Frames& frames, bool on, once::Counts* counts, const How& how = {}) {
   pipeline::levers = on ? 0 : pipeline::kLeverBothEyes;
   Session* s = prepared(session_open(), how);
   once::Counts before;  // of the sessions closed
   profile::reset();
   profile::on = true;
+  polls = 0;
   for (uint32_t k = 0; k < frames.size(); ++k) {
     if (k == how.reload) {
       CHECK(session_save(s, "g_once.reload"));
@@ -90,7 +109,9 @@ std::vector<uint8_t> run(const Frames& frames, bool on, once::Counts* counts, co
       prepared(s, how);
     }
     if (on) pipeline::levers = k == how.drawn ? pipeline::kLeverBothEyes : 0;
-    for (uint32_t j = k; how.ahead && j < k + 3 && j < frames.size(); ++j)
+    Polled polled = {s, &frames, &how, k};
+    session_poll(s, how.polled ? &Polled::call : nullptr, &polled);
+    for (uint32_t j = k; how.ahead && j < (how.polled ? k + 1 : k + 3) && j < frames.size(); ++j)
       if (how.reload == ~0u || j < how.reload || k >= how.reload)
         session_plan_ahead(s, frames[j].data(), uint32_t(frames[j].size()), j);
     const int rc = session_frame(s, frames[k].data(), uint32_t(frames[k].size()), k, nullptr);
@@ -146,6 +167,15 @@ once::Counts same(const Frames& frames, const char* name) {
     if (a != b) printf("%s (%dx): the states differ\n", name, twice + 1);
     CHECK(a == b);
     CHECK(none.skipped == 0 && none.frames == 0);
+    if (how.ahead) {
+      // The later records given while a frame is replayed (session_poll): the same again.
+      How polled = how;
+      polled.polled = true;
+      once::Counts by_poll;
+      CHECK(run(frames, true, &by_poll, polled) == b);
+      CHECK(polls > frames.size());  // at records and at draws
+      CHECK(by_poll.differ == 0 && by_poll.skipped == on.skipped && by_poll.restores == on.restores);
+    }
     CHECK(twice == 0 || (on.skipped == counts.skipped && on.restores == counts.restores));
     counts = on;
   }

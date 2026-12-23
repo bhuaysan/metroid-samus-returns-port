@@ -3,6 +3,7 @@
 #include <android/log.h>
 #endif
 
+#include "../shared/blocked.h"
 #include "pipelines.h"
 #include "vk.h"
 
@@ -165,6 +166,58 @@ void make_cache() {
   // The driver checks the header itself and starts empty on a cache of another device.
   ci.initialDataSize = data.size(), ci.pInitialData = data.data();
   check(vk.vkCreatePipelineCache(dev.device, &ci, nullptr, &dev.cache), "vkCreatePipelineCache");
+}
+
+// The calls that may block, marked (runtime/shared/blocked.h, #302).
+constexpr bool has(const char* text, const char* part) {
+  for (; *text != '\0'; ++text) {
+    int i = 0;
+    while (part[i] != '\0' && text[i] == part[i]) ++i;
+    if (part[i] == '\0') return true;
+  }
+  return false;
+}
+
+constexpr blocked::Cause cause_of(const char* call) {
+  if (has(call, "vkCmd")) return blocked::kCmd;
+  if (has(call, "QueueSubmit")) return blocked::kSubmit;
+  if (has(call, "Fence")) return blocked::kFence;
+  if (has(call, "Memory") && !has(call, "Requirements") && !has(call, "Bind"))
+    return blocked::kMemory;
+  if (has(call, "Descriptor")) return blocked::kDescriptor;
+  if (has(call, "CommandBuffer") || has(call, "CommandPool")) return blocked::kCommandBuffer;
+  if (has(call, "Create") || has(call, "Destroy")) return blocked::kCreate;
+  return blocked::kOtherVk;
+}
+
+// One of Functions' pointers: the driver's function behind a mark.
+template <class F>
+struct Marked;
+template <class R, class... A>
+struct Marked<R(VKAPI_PTR*)(A...)> {
+  template <auto Member, blocked::Cause C>
+  struct Call {
+    static inline R(VKAPI_PTR* real)(A...) = nullptr;
+    static VKAPI_ATTR R VKAPI_CALL call(A... a) {
+      const blocked::Scope mark(C);
+      return real(a...);
+    }
+    static void put() {
+      if (vk.*Member == nullptr || vk.*Member == &call) return;
+      real = vk.*Member;
+      vk.*Member = &call;
+    }
+  };
+};
+
+// Only when the marks are on: otherwise the driver's pointers stay as they are.
+void mark_calls() {
+  if (!blocked::on) return;
+#define VKGL_MARK(name) Marked<PFN_##name>::Call<&Functions::name, cause_of(#name)>::put();
+  VKGL_DEVICE_FUNCTIONS(VKGL_MARK)
+  VKGL_XFB_FUNCTIONS(VKGL_MARK)
+  VKGL_SWAPCHAIN_FUNCTIONS(VKGL_MARK)
+#undef VKGL_MARK
 }
 
 bool open_once(const char** why) {
@@ -330,6 +383,7 @@ bool open_once(const char** why) {
     VKGL_TIMING_FUNCTIONS(VKGL_LOAD)
   }
 #undef VKGL_LOAD
+  mark_calls();
   vk.vkGetDeviceQueue(dev.device, dev.family, 0, &dev.queue);
   vk.vkGetDeviceQueue(dev.device, dev.family, queues - 1, &dev.present);
   make_layouts();
@@ -900,7 +954,11 @@ void submit(VkSemaphore signal) {
     si[batches - 1].signalSemaphoreInfoCount = 1, si[batches - 1].pSignalSemaphoreInfos = &done;
   }
   {
-    std::lock_guard<std::mutex> lock(g_queue_mu);
+    std::unique_lock<std::mutex> lock(g_queue_mu, std::defer_lock);
+    {
+      const blocked::Scope mark(blocked::kSubmitLock);
+      lock.lock();
+    }
     check(vk.vkQueueSubmit2(dev.queue, batches, si, s.fence), "vkQueueSubmit2");
   }
   g_waits.clear();

@@ -119,6 +119,9 @@ struct State {
   uint32_t force_from = 0;
   bool force_done = false;
   const char* forced = nullptr;
+  // session_poll().
+  void (*poll)(void*) = nullptr;
+  void* poll_ctx = nullptr;
 };
 
 // The STOP line of `st` (a register's or the vertex shader's) as the replay ends with it: the
@@ -651,8 +654,10 @@ bool one_frame(State& s, const uint8_t* frame, uint32_t size, uint32_t k, const 
                  (pipeline::levers & pipeline::kLeverBothEyes) != 0 || s.force != nullptr ||
                      s.pipeline->unknown_buffers() != 0,
                  (pipeline::levers & pipeline::kLeverBothEyes) != 0);
-  for (uint32_t p = 16, n = 0; ok && p < size; p += u32(frame + p + 4), ++n)
+  for (uint32_t p = 16, n = 0; ok && p < size; p += u32(frame + p + 4), ++n) {
+    if (s.poll != nullptr) s.poll(s.poll_ctx);
     ok = act(s, frame + p, k, n, stop);
+  }
   // The draw the pipeline holds (pipeline.h, repeats) is drawn before the frame ends:
   // the app draws its own between frames.
   if (s.force != nullptr && s.force_done) {  // the test hook has stopped its draw
@@ -847,6 +852,7 @@ const char* session_line(const Session*) { return g_line; }
 const once::Counts& session_once_counts(const Session* session) { return session->s.once.counts(); }
 
 void session_plan_thread(Session* session) { session->s.once.thread(); }
+void session_plan_cpus(Session* session, uint32_t cpus) { session->s.once.thread_cpus(cpus); }
 
 void session_plan_ahead(Session* session, const uint8_t* frame, uint32_t size, uint32_t k) {
   State& s = session->s;
@@ -854,6 +860,11 @@ void session_plan_ahead(Session* session, const uint8_t* frame, uint32_t size, u
   if (session->over || k < session->next || !check_frame(frame, size, k)) return;
   s.once.plan_ahead(frame, size, k, session->next, s.gpu, s.vram, s.linear, kLinearSize,
                     (pipeline::levers & pipeline::kLeverBothEyes) != 0);
+}
+
+void session_poll(Session* session, void (*fn)(void*), void* ctx) {
+  session->s.poll = fn, session->s.poll_ctx = ctx;
+  session->s.pipeline->poll(fn, ctx);
 }
 
 void session_leave_out_draws(Session* session) {
