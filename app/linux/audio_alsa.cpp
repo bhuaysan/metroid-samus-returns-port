@@ -1,12 +1,15 @@
 // msr-linux's audio sink (audio.h, audio_linux.h): a thread of its own reads the boundary's audio
 // ring, resamples it from 32728 Hz to the device's rate (resample.h) and writes it to an ALSA
-// playback PCM (pcm.h) one period at a time. The blocking write waits while the device's buffer
+// playback PCM (pcm.h) one period at a time (at most kMaxChunk). Between the ring and the
+// resampler sits the time stretcher (stretch.h), as in audio.cpp: a guest below full speed is
+// played slower at the same pitch, one at full speed is copied as it is, and --stretch 0
+// (set_stretch) leaves it out. The blocking write waits while the device's buffer
 // is full, so the thread reads the ring as fast as the device plays it; that real-time pace is
 // what paces the guest, as the AAudio callback does on Android (app/jni/audio.cpp).
 //
 // What a period holds matches an AAudio callback (audio.cpp's fill()): the ring's frames
-// resampled; when the ring runs short while the guest runs, the end of the sound is ramped down
-// and followed by silence, counted as an underrun and its frames as silence; a 5 ms fade-in at
+// resampled; when the sound runs short while the guest runs, its end is ramped down (with the
+// stretcher, past the last sample if it has to) and followed by silence, counted as an underrun and its frames as silence; a 5 ms fade-in at
 // every start and after every short period; on pause() a 5 ms fade-out, then silence until a
 // whole buffer of it is written (the ramp has been played), then the stream is dropped (its
 // silence discarded) and the thread waits for resume(), which prepares it and fades in. The
@@ -33,12 +36,22 @@
 #include "audio_linux.h"
 #include "cbtime.h"
 #include "resample.h"
+#include "stretch.h"
 
 namespace audio {
 namespace {
 
 constexpr uint32_t kFrame = boundary::kAudioFrameSamples;
-constexpr unsigned long kMaxChunk = 4096;  // the most frames one write takes (the period, capped)
+static_assert(kFrame == stretch::kFrame && boundary::kAudioRate == stretch::kRate);
+// The most one write takes, in frames of the device and in ring samples (32728 Hz): a write
+// takes at most kMaxChunk frames and at most kMaxNeed samples, whatever the period. The
+// stretcher's margins are counted past one write's samples, so kMaxNeed keeps its target within
+// what it takes ahead, and what it keeps while held within its store.
+constexpr unsigned long kMaxChunk = 1024;
+constexpr uint32_t kMaxNeed = 800;
+static_assert(kMaxNeed + stretch::kTargetMargin <= stretch::kAheadCap);
+static_assert(kMaxNeed + stretch::kStartMargin + stretch::kFrame + stretch::kLagMax +
+                  stretch::kOverlap <= stretch::kCapacity);
 constexpr uint32_t kFadeMs = 5;            // audio.cpp's ramp
 constexpr int kFadeWaitMs = 250;           // pause() waits at most this long for the fade-out
 // ASSUMPTION: SCHED_FIFO priority 10 lets the sink's thread wake for each period ahead of the
@@ -58,7 +71,7 @@ bool g_configured = false;
 const char* g_name = "default";
 unsigned long g_want_buffer = kBuffer;  // configure()'s
 pcm::Params g_got;        // the open stream's
-unsigned long g_chunk = 0;  // frames a write: the period, at most kMaxChunk
+unsigned long g_chunk = 0;  // frames a write: the period, capped (kMaxChunk, kMaxNeed)
 bool g_open = false;      // under g_mu: the device is open
 
 // The thread and its requests. Under g_mu: g_running, g_quit, g_pause_req, g_paused_ack.
@@ -70,8 +83,11 @@ std::atomic<boundary::Map*> g_map{nullptr};
 
 // The thread's own state (only it touches these while it runs).
 resample::Linear g_rs;
-int16_t g_pending[kFrame * 2];
-uint32_t g_pos = 0, g_count = 0;
+int16_t g_pending[stretch::kChunk * 2];  // the ring frame (or stretched chunk) being resampled
+uint32_t g_pos = 0, g_count = 0;          // its frames consumed, its frames
+stretch::Stretcher g_st;
+int16_t g_last[2] = {0, 0};  // the last frame of the last period
+std::atomic<bool> g_stretch{true};  // set_stretch()
 int16_t g_out[kMaxChunk * 2];
 uint32_t g_ramp_frames = 240, g_ramp_in = 0, g_ramp_out = 0;
 uint64_t g_ramp_tail = 0;
@@ -83,6 +99,9 @@ std::atomic<uint32_t> c_read{0}, c_underruns{0}, c_callbacks{0};
 std::atomic<uint64_t> c_silent{0}, c_first{0}, c_last{0};
 std::atomic<int32_t> c_xruns{0}, c_min{0}, c_max{0}, c_rate{0};
 std::atomic<bool> c_bad{false};
+// The stretcher's measure (audio.h, Counts).
+std::atomic<uint64_t> c_src_in{0}, c_src_out{0}, c_ahead_sum{0};
+std::atomic<uint32_t> c_ahead_n{0}, c_jumps{0}, c_holds{0};
 cbtime::Histogram g_times;
 
 template <typename Gain>
@@ -113,22 +132,55 @@ void fill(size_t want, bool fading) {
   if (g_fade_in) g_fade_in = false, g_ramp_in = 0, g_ramp_out = 0, g_ramp_tail = 0;
   const uint32_t n = g_ramp_frames;
   const size_t limit = !fading ? want : g_ramp_out >= n ? 0 : std::min<size_t>(want, n - g_ramp_out);
-  while (done < limit && m != nullptr && !c_bad.load(std::memory_order_relaxed)) {
-    if (g_pos == g_count) {
-      bool bad = false;
-      if (boundary::read_audio(*m, g_pending, 1, &bad) != 1) {
-        if (bad) c_bad.store(true, std::memory_order_relaxed);
-        break;
-      }
-      const uint64_t t = now_ns();
-      if (c_read.fetch_add(1, std::memory_order_relaxed) == 0) c_first.store(t, std::memory_order_relaxed);
-      c_last.store(t, std::memory_order_relaxed);
-      g_pos = 0, g_count = kFrame;
+  // One ring entry into `f`; false when there is none (or the ring is broken).
+  const auto pull = [m](int16_t* f) {
+    if (m == nullptr || c_bad.load(std::memory_order_relaxed)) return false;
+    bool bad = false;
+    if (boundary::read_audio(*m, f, 1, &bad) != 1) {
+      if (bad) c_bad.store(true, std::memory_order_relaxed);
+      return false;
+    }
+    const uint64_t t = now_ns();
+    if (c_read.fetch_add(1, std::memory_order_relaxed) == 0) c_first.store(t, std::memory_order_relaxed);
+    c_last.store(t, std::memory_order_relaxed);
+    return true;
+  };
+  const bool stretching = g_stretch.load(std::memory_order_relaxed);
+  bool held = false;
+  if (!fading && m != nullptr && c_read.load(std::memory_order_relaxed) > 0) {
+    const uint32_t written = boundary::load(m->control->audio_written);
+    const uint32_t unread = written - boundary::load(m->control->audio_read);
+    const uint32_t ring = unread <= boundary::kAudioRingFrames ? unread * kFrame : 0;
+    const uint32_t left = g_count - g_pos;
+    c_ahead_sum.fetch_add(ring + left + g_st.ahead(), std::memory_order_relaxed);
+    c_ahead_n.fetch_add(1, std::memory_order_relaxed);
+    if (stretching && guest_runs(m)) {
+      const uint32_t need = uint32_t((uint64_t(want) * boundary::kAudioRate + g_rs.out_rate - 1) /
+                                     g_rs.out_rate);
+      held = !g_st.steer(ring + left, need, written * kFrame);
+      g_st.take_ahead(pull);
+    }
+  }
+  while (done < limit && !held && m != nullptr && !c_bad.load(std::memory_order_relaxed)) {
+    if (g_pos == g_count) {  // the resampler took every frame it was given: the next ones
+      uint32_t got = 0;
+      if (stretching) got = g_st.next(g_pending, pull, !fading);
+      else if (pull(g_pending)) got = kFrame;
+      if (got == 0) break;
+      c_src_out.fetch_add(got, std::memory_order_relaxed);
+      g_pos = 0, g_count = got;
     }
     size_t used = 0;
     done += resample::run(&g_rs, g_pending + g_pos * 2, g_count - g_pos, out + done * 2,
                           limit - done, &used);
     g_pos += uint32_t(used);
+  }
+  // With the stretcher off every sample given to the resampler is one passed.
+  if (!stretching) c_src_in.store(c_src_out.load(std::memory_order_relaxed), std::memory_order_relaxed);
+  else {
+    c_src_in.store(g_st.position(), std::memory_order_relaxed);
+    c_jumps.store(g_st.jumps(), std::memory_order_relaxed);
+    c_holds.store(g_st.holds(), std::memory_order_relaxed);
   }
   if (g_dead) {  // nothing reaches the device: all of it is silence
     if (guest_runs(m)) {
@@ -154,14 +206,27 @@ void fill(size_t want, bool fading) {
   }
   if (done < want) {
     const size_t k = std::min<size_t>(done, n);
-    ramp(out, done - k, done, uint32_t(k), [done](size_t i) { return done - i - 1; });
-    g_ramp_in = 0;
     memset(out + done * 2, 0, (want - done) * 2 * sizeof(int16_t));
+    if (stretching && k < n) {
+      // Less than a ramp of sound is left (the stretcher plays to the last sample): the ramp
+      // goes on from the last frame written, after the sound.
+      const int16_t last[2] = {done > 0 ? out[done * 2 - 2] : g_last[0],
+                               done > 0 ? out[done * 2 - 1] : g_last[1]};
+      const size_t tail = std::min<size_t>(n, want - done);
+      for (size_t i = 0; i < tail; ++i)
+        for (int c = 0; c < 2; ++c)
+          out[(done + i) * 2 + c] = int16_t(int32_t(last[c]) * int32_t(tail - 1 - i) / int32_t(tail));
+    } else {
+      ramp(out, done - k, done, uint32_t(k), [done](size_t i) { return done - i - 1; });
+    }
+    g_ramp_in = 0;
     if (guest_runs(m)) {
+      if (stretching) g_st.ran_out();
       c_underruns.fetch_add(1, std::memory_order_relaxed);
       c_silent.fetch_add(want - done, std::memory_order_relaxed);
     }
   }
+  if (want > 0) g_last[0] = out[want * 2 - 2], g_last[1] = out[want * 2 - 1];
 }
 
 // Writes g_out's `frames` to the device; the device's underruns are recovered and counted. One it
@@ -246,6 +311,8 @@ bool open() {
   for (std::atomic<uint64_t>* c : {&c_silent, &c_first, &c_last}) c->store(0);
   for (std::atomic<int32_t>* c : {&c_xruns, &c_min, &c_max, &c_rate}) c->store(0);
   c_bad.store(false);
+  for (std::atomic<uint64_t>* c : {&c_src_in, &c_src_out, &c_ahead_sum}) c->store(0);
+  for (std::atomic<uint32_t>* c : {&c_ahead_n, &c_jumps, &c_holds}) c->store(0);
   if (!g_configured) {
     LOG("AUDIO FAIL no output device configured (audio::configure)");
     return false;
@@ -271,9 +338,20 @@ bool open() {
     g_ops.close(g_ops.ctx);
     return false;
   }
+  // Frames of the device that take at most kMaxNeed samples.
+  const unsigned long most = static_cast<unsigned long>(uint64_t(kMaxNeed) * got.rate /
+                                                        boundary::kAudioRate);
+  if (most == 0) {
+    LOG("AUDIO FAIL the device %s opened at %u Hz: one frame takes more than %u ring samples",
+        g_name, got.rate, kMaxNeed);
+    g_ops.close(g_ops.ctx);
+    return false;
+  }
   g_got = got;
-  g_chunk = std::min(got.period, kMaxChunk);
+  g_chunk = std::min({got.period, kMaxChunk, most});
   g_pos = g_count = 0;
+  g_st.reset();
+  g_last[0] = g_last[1] = 0;
   g_ramp_frames = got.rate * kFadeMs / 1000;
   g_fade_in = true, g_faded = false, g_dead = false;
   g_quit = g_pause_req = g_paused_ack = false;
@@ -363,11 +441,16 @@ Counts counts() {
   c.reopened = 0;
   c.rate = c_rate.load(std::memory_order_relaxed);
   c.bad = c_bad.load(std::memory_order_relaxed);
+  c.src_in = c_src_in.load(std::memory_order_relaxed);
+  c.src_out = c_src_out.load(std::memory_order_relaxed);
+  c.ahead_sum = c_ahead_sum.load(std::memory_order_relaxed);
+  c.ahead_n = c_ahead_n.load(std::memory_order_relaxed);
+  c.jumps = c_jumps.load(std::memory_order_relaxed);
+  c.holds = c_holds.load(std::memory_order_relaxed);
   return c;
 }
 
-// msr-linux's sink has no time stretcher (audio.cpp's, stretch.h): a slow guest's sound has gaps.
-void set_stretch(bool) {}
+void set_stretch(bool on) { g_stretch.store(on); }
 
 void callback_times(uint32_t* out) { g_times.copy(out); }
 uint32_t callback_max_take() { return g_times.take_max(); }

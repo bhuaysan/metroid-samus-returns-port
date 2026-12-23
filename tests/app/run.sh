@@ -180,7 +180,7 @@ else
   echo "FAIL: t_linux_clock (exit $tlx):"; sed 's/^/      /' "$FIX/t_linux_clock.txt" | tail -n 12; fail=1
 fi
 if [ "$tla" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_audio.txt")" = "PASS linux_audio" ]; then
-  echo "ok:   the Linux shell's sound over a fake ALSA PCM: DSP-rate pacing, fade-in/out, underruns and xruns, dead device, pause/resume, startup silence, buffer and period edges (t_linux_audio)"
+  echo "ok:   the Linux shell's sound over a fake ALSA PCM: DSP-rate pacing, fade-in/out, underruns and xruns, dead device, pause/resume, startup silence, buffer and period edges, a slow guest's sound stretched at its pitch without gaps and left alone at full speed (t_linux_audio)"
 else
   echo "FAIL: t_linux_audio (exit $tla):"; sed 's/^/      /' "$FIX/t_linux_audio.txt" | tail -n 12; fail=1
 fi

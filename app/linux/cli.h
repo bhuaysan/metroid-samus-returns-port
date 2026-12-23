@@ -82,6 +82,8 @@ struct Options {
   // frames and 40 ms (audio_linux.h's ASSUMPTION); sound then lags the picture by up to about
   // 120 ms.
   int audio_hw = 16, audio_buffer_ms = 40;
+  // 1: a slow guest's sound is played slower at the same pitch (stretch.h); 0: it has gaps.
+  int stretch = 1;
   // The input (evdev.h): the bottom touchscreen is the one whose sysfs path holds `touch`
   // (BananaOS's BANANADS_TOUCH default); input_log 1 logs every event of an opened device as it
   // arrives; input_check > 0 runs no game: the devices are opened and every event logged with

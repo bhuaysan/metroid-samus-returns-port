@@ -63,6 +63,7 @@ const char* usage() {
          "  --audio-device NAME  the ALSA playback PCM (default: default, the system's output)\n"
          "  --audio-hw N     the guest's sound ahead of the sink, in audio frames (1-32, default: 16)\n"
          "  --audio-buffer MS  the ALSA buffer asked for (10-500, default: 40)\n"
+         "  --stretch N      1: a slow guest's sound plays slower at its pitch; 0: with gaps (default: 1)\n"
          "  --touch PATH     the bottom touchscreen: the one whose sysfs path holds PATH\n"
          "                   (default: fe5e0000.i2c)\n"
          "  --input-log N    1: a log line for every input event of the devices used (default: 0)\n"
@@ -129,6 +130,7 @@ int parse(int argc, char** argv, Options* o, char* err, size_t err_size) {
                        : strcmp(a, "--audio") == 0   ? &o->audio
                        : strcmp(a, "--audio-hw") == 0 ? &o->audio_hw
                        : strcmp(a, "--audio-buffer") == 0 ? &o->audio_buffer_ms
+                       : strcmp(a, "--stretch") == 0 ? &o->stretch
                        : strcmp(a, "--input-log") == 0 ? &o->input_log
                        : strcmp(a, "--input-check") == 0 ? &o->input_check
                        : strcmp(a, "--message-timeout") == 0 ? &o->message_timeout
@@ -138,7 +140,7 @@ int parse(int argc, char** argv, Options* o, char* err, size_t err_size) {
                      : to == &o->audio_hw ? 1 : to == &o->audio_buffer_ms ? 10 : 0;
       const int hi = to == &o->audio_hw ? 32 : to == &o->audio_buffer_ms ? 500
                      : to == &o->input_check || to == &o->message_timeout ? 3600
-                     : to == &o->profile || to == &o->flip ? 2 : to == &o->audio || to == &o->input_log || to == &o->smooth ? 1 : to == &o->profile_off ? int(core::kProfileOffAll) : 999999999;
+                     : to == &o->profile || to == &o->flip ? 2 : to == &o->audio || to == &o->stretch || to == &o->input_log || to == &o->smooth ? 1 : to == &o->profile_off ? int(core::kProfileOffAll) : 999999999;
       if (!number(v, lo, hi, to)) {
         snprintf(err, err_size, "msr-linux: %s %s is not a number from %d to %d", a, v, lo, hi);
         return 2;
@@ -200,6 +202,7 @@ core::Start start(const Options& o) {
   a.preload = separable(o.lever) ? 0 : 1;
   a.preload_reserve_mb = kPreloadReserveMb;
   a.audio = o.audio, a.audio_hw = o.audio_hw;  // default 16 frames (78 ms), cli.h
+  a.stretch = o.stretch;
   a.image = o.image, a.save = o.save, a.input = o.input, a.fault = "";
   a.quiet_ms = 5000, a.skip = 4, a.counter_on = 0, a.place = o.place;
   a.lever = o.lever < 0 ? kShipLever : o.lever, a.native_res = o.native;

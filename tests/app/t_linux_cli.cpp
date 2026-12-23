@@ -61,6 +61,7 @@ int main() {
   check(a.audio == 1 && a.audio_hw == 16 && o.audio_buffer_ms == 40 &&
             strcmp(o.audio_device, "default") == 0 && strcmp(o.pan_debug, "-") == 0,
         "a player's run with sound on the system's ALSA output (\"default\"), high-water 16, 40 ms");
+  check(a.stretch == 1, "a player's run stretches a slow guest's sound");
   check(a.gyro == 0 && a.measure_s == 0 && a.profile == 0 && a.input[0] == '\0' &&
             a.state[0] == '\0' && a.shared_save[0] == '\0' && a.game_romfs[0] == '\0',
         "a player's run without gyro, measurement, script, state or shared folder");
@@ -149,6 +150,14 @@ int main() {
               sizeof err) == 2 &&
             strcmp(err, "msr-linux: --audio 2 is not a number from 0 to 1") == 0,
         "an audio switch beyond 1 refused");
+  check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--stretch", "0"}, &o, err,
+              sizeof err) == 0 &&
+            o.stretch == 0 && cli::start(o).stretch == 0,
+        "--stretch 0 passed to the core");
+  check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--stretch", "2"}, &o, err,
+              sizeof err) == 2 &&
+            strcmp(err, "msr-linux: --stretch 2 is not a number from 0 to 1") == 0,
+        "--stretch outside 0 and 1 refused");
   check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--measure", "-5"}, &o, err,
               sizeof err) == 2 &&
             strcmp(err, "msr-linux: --measure -5 is not a number from 0 to 999999999") == 0,
