@@ -619,12 +619,16 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
   // kLeverDirect) draw into the one bound now and read the textures as they are, so they go first.
   if (i == kSets || i != current_) held();
   bool keep[kSurfaces] = {};
-  // Loads that are one value over the whole buffer: cleared in the pair's own framebuffer object
-  // below, so that the clear is part of the pass of the draws that follow. A pass of its own counts
-  // against the passes the driver keeps in flight: at the 21st unfinished one the render thread
-  // sleeps until the oldest is done (measured on the RG DS, Mali-G52 r25, #277).
-  bool fill[2] = {};
-  uint32_t value[2] = {};
+  // A load that is one value is not cleared at once: its surface is due the clear (Surface::due),
+  // made below in the pair's own framebuffer object, so that it is part of the pass of the draws
+  // that follow. A pass of its own counts against the passes the driver keeps in flight: at the
+  // 21st unfinished one the render thread sleeps until the oldest is done (measured on the RG DS,
+  // Mali-G52 r25, #277). Where a buffer takes two values, one for rows from memory and one for
+  // the rows of another height's buffer, the second is cleared there too, inside a scissor:
+  // GL rows y to y + n - 1.
+  struct Rows {
+    uint32_t value, y, n;
+  } part[2] = {};
   if (i == kSets) {
     const uint32_t new_at[2] = {fb.colour_addr, fb.depth_addr};
     // A buffer held already, of the same kind, address and size, is used as GL holds it: memory
@@ -790,11 +794,8 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
           if (memcmp(from_vram, from_vram + 4, n - 4) == 0 &&
               (b == 0 || (v & 0xFFFFFF) == 0 || (v & 0xFFFFFF) == 0xFFFFFF)) {
             profile::Scope scope(profile::kLoad);
-            // Unchecked: bind()'s own check below meets an error, as after an upload.
-            if (from[b] < 0 && rows == h)
-              fill[b] = true, value[b] = b == 0 ? to_gl(v, true) : v;
-            else
-              b == 0 ? clear_colour(x, to_gl(v, true), true) : clear_depth(x, v, true);
+            x.due = x.one_value = true, x.value = b == 0 ? to_gl(v, true) : v;
+            x.content = ++contents_;
             profile::record_load(cause, b == 1, uint64_t(n));
             profile::record(profile::kClearedLoads, "%s %ux%u, %u rows", b == 0 ? "colour" : "depth",
                             w, h, rows);
@@ -808,20 +809,29 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
         if (shared && surf_[from[b]].one_value && rows == 0) {
           const Surface& f = surf_[from[b]];
           profile::Scope scope(profile::kLoad);
-          fill[b] = x.one_value = true, value[b] = x.value = f.value;
+          x.due = x.one_value = true, x.value = f.value;
         }
         // Counted as resized in GL however the rows came (profile.h).
         if (shared && profile::on) ++profile::gl_resizes;
         if (shared && !x.one_value) {
-          const Surface& f = surf_[from[b]];
+          Surface& f = surf_[from[b]];
           const uint32_t n = h < f.height ? h : f.height;
-          x.one_value = false;
-          glcompat::copy_image_sub_data(
-              f.texture, GL_TEXTURE_2D, 0, 0, int32_t((f.height - n) * scale.yn / scale.yd), 0,
-              x.texture, GL_TEXTURE_2D, 0, 0, int32_t(rows * scale.yn / scale.yd), 0, int32_t(gw),
-              int32_t(n * scale.yn / scale.yd), 1);
-          profile::record(profile::kGlCopies, "%s rows of another height %ux%u",
-                          b == 0 ? "colour" : "depth", gw, n * scale.yn / scale.yd);
+          const uint32_t below = rows * scale.yn / scale.yd, both = n * scale.yn / scale.yd;
+          if (cleared && f.due) {
+            // The shared rows are one value that GL does not hold yet either: nothing is copied,
+            // they are cleared over the clear of the whole buffer below.
+            part[b] = {f.value, below, both};
+          } else {
+            if (!realize(f)) return 0x111;
+            glcompat::copy_image_sub_data(
+                f.texture, GL_TEXTURE_2D, 0, 0, int32_t((f.height - n) * scale.yn / scale.yd), 0,
+                x.texture, GL_TEXTURE_2D, 0, 0, int32_t(below), 0, int32_t(gw), int32_t(both), 1);
+            profile::record(profile::kGlCopies, "%s rows of another height %ux%u",
+                            b == 0 ? "colour" : "depth", gw, both);
+            // A clear of the whole buffer would undo the copy: only the rows below it.
+            if (cleared) part[b] = {x.value, 0, below}, x.due = false;
+            x.one_value = false;
+          }
         }
         if (rows == 0 || cleared) {
           x.held = true;
@@ -875,17 +885,21 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
       glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D,
                              texture[1], 0);
     s.attached[0] = texture[0], s.attached[1] = texture[1];
-    for (int b = 0; b < 2; ++b) {
-      if (!fill[b]) continue;  // counted and timed as a load above
-      Surface& x = surf_[use[b]];
-      b == 0 ? clear_colour(x, value[b], true, s.fbo) : clear_depth(x, value[b], true, s.fbo);
-    }
     s.surf[0] = use[0], s.surf[1] = use[1];
     s.width = w, s.height = h, s.gw = gw, s.gh = gh, s.scale = scale;
     s.held = true;
     s.made = ++pairs_;
   }
   Set& s = set_[i];
+  // The clears the pair's buffers are due, counted and timed as loads or fills before.
+  for (int b = 0; b < 2; ++b) {
+    Surface& u = surf(s, b);
+    if (!realize(u, s.fbo)) return 0x111;
+    if (part[b].n == 0) continue;
+    b == 0 ? clear_colour(u, part[b].value, true, s.fbo, part[b].y, part[b].n)
+           : clear_depth(u, part[b].value, true, s.fbo, part[b].y, part[b].n);
+    u.one_value = false;
+  }
   // A buffer that owes VRAM a flush's bytes from another pair writes them there first, as the
   // draws move to buffers that share bytes with it (as when each pair held buffers of its own):
   // draws into it may follow, and a reader then finds the flushed bytes in VRAM, not a buffer
@@ -932,6 +946,7 @@ void Targets::allocate(Surface& x, bool depth, uint32_t gw, uint32_t gh) {
   }
   x.depth = depth, x.gw = gw, x.gh = gh;
   x.content = ++contents_;  // what the caller puts there
+  x.due = false;
 }
 
 bool Targets::set_aside(int u, const int keep[2], const bool* keep_surf, const char* why) {
@@ -957,8 +972,11 @@ bool Targets::set_aside(int u, const int keep[2], const bool* keep_surf, const c
   glGetIntegerv(GL_TEXTURE_BINDING_2D, &was);
   allocate(a, x.depth, x.gw, x.gh);
   glBindTexture(GL_TEXTURE_2D, GLuint(was));
-  glcompat::copy_image_sub_data(x.texture, GL_TEXTURE_2D, 0, 0, 0, 0, a.texture, GL_TEXTURE_2D,
-                                0, 0, 0, 0, int32_t(x.gw), int32_t(x.gh), 1);
+  // A buffer that is due a clear: so is its copy, and nothing is copied.
+  a.due = x.due;
+  if (!x.due)
+    glcompat::copy_image_sub_data(x.texture, GL_TEXTURE_2D, 0, 0, 0, 0, a.texture, GL_TEXTURE_2D,
+                                  0, 0, 0, 0, int32_t(x.gw), int32_t(x.gh), 1);
   if (!gl_ok()) {
     gl_failure_ = "setting a buffer's flushed bytes aside failed in GL";
     return false;
@@ -994,6 +1012,7 @@ bool Targets::redraw(const pica::Gpu& gpu) {
   Set& s = set_[current_];
   pica::Framebuffer fb;
   if (pica::framebuffer(gpu, &fb) != pica::kNumRegs || moved(s, fb) != pica::kNumRegs) return false;
+  if (surf(s, 0).due || surf(s, 1).due) return false;  // bind() clears them
   // What bind() does for the pair it finds held (below the load), but the bind of its framebuffer
   // object, which is bound still.
   s.bound = ++binds_;
@@ -1207,7 +1226,9 @@ bool Targets::sync_held(uint32_t addr, uint32_t size, bool write, const uint8_t*
       // 24 bits gives exactly; a float between may round to a neighbour.
       if (u.depth && (v & 0xFFFFFF) != 0 && (v & 0xFFFFFF) != 0xFFFFFF) continue;
       held();  // the pipeline's held draw first (before_gl)
-      if (!(u.depth ? clear_depth(u, v) : clear_colour(u, to_gl(v, true)))) return false;
+      // Nothing in GL yet: the next fill or a new load mostly comes before any use.
+      u.due = u.one_value = true, u.value = u.depth ? v : to_gl(v, true);
+      u.content = ++contents_;
       u.unwritten = false;
       filled[k] = true;
       if (profile::on) ++profile::gl_fills;
@@ -1396,6 +1417,7 @@ bool Targets::texture_copy(const pica::TextureCopy& c, uint32_t src, uint32_t in
       // The reduction to 1x that a write-back makes, into the copy's texture (at 1x the same
       // texels).
       profile::record(profile::kGlCopies, "TextureCopy pass %ux%u", u.width, u.height);
+      if (!realize(surf_[i])) return false;
       if (!read_colour(u.texture, u.width, u.height, u.scale, nullptr, o.fbo)) {
         gl_failure_ = "the TextureCopy's reduction into its texture failed in GL";
         return false;
@@ -1803,6 +1825,7 @@ bool Targets::transfer(const pica::Transfer& t, uint32_t src, uint32_t in_bytes,
   // A source that lacks input rows the transfer does not read: before it ran here, the source was
   // read back at 1x and the CPU made the output from those bytes. The write-out gives the same.
   o.mirrored = surf_[i].height < t.in_h;
+  if (!realize(surf_[i])) return false;
   // The same buffer, unchanged, through the same transfer: the second eye's output is the
   // first's where draw-once draws it only once. A texture that holds it stays, one that another
   // output holds is copied, and only else is the pass made: one of the 2 such passes a picture of
@@ -1994,7 +2017,18 @@ const char* Targets::save_refusal() const {
 // depth and stencil through read_depth_stencil(), the same on host and device). The buffers
 // themselves are read: every caller has made sure that no draw followed the flush in a buffer
 // that owes bytes (after_flush()), so they hold what the flush left.
-bool Targets::clear_colour(Surface& u, uint32_t rgba, bool loading, uint32_t in) {
+bool Targets::realize(Surface& u, uint32_t in) {
+  if (!u.due) return true;
+  u.due = false;
+  const uint64_t content = u.content;  // the texels it has stood for since
+  const bool ok = u.depth ? clear_depth(u, u.value, in != 0, in)
+                          : clear_colour(u, u.value, in != 0, in);
+  u.content = content;
+  return ok;
+}
+
+bool Targets::clear_colour(Surface& u, uint32_t rgba, bool loading, uint32_t in, uint32_t y,
+                           uint32_t rows) {
   if (in == 0 && profile::on) ++profile::gl_own_clears;
   const GLenum at = loading ? GL_DRAW_FRAMEBUFFER : GL_FRAMEBUFFER;
   if (read_fbo_ == 0) glGenFramebuffers(1, &read_fbo_);
@@ -2002,7 +2036,12 @@ bool Targets::clear_colour(Surface& u, uint32_t rgba, bool loading, uint32_t in)
   save(&saved);
   glBindFramebuffer(at, in != 0 ? in : read_fbo_);
   if (in == 0) glFramebufferTexture2D(at, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, u.texture, 0);
-  glDisable(GL_SCISSOR_TEST);
+  if (rows != 0) {
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(0, GLint(y), GLsizei(u.gw), GLsizei(rows));
+  } else {
+    glDisable(GL_SCISSOR_TEST);
+  }
   glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
   // k / 255 is converted to the 8-bit value k exactly (round to nearest).
   const GLfloat c[4] = {GLfloat(rgba & 0xFF) / 255.0f, GLfloat(rgba >> 8 & 0xFF) / 255.0f,
@@ -2018,7 +2057,8 @@ bool Targets::clear_colour(Surface& u, uint32_t rgba, bool loading, uint32_t in)
 }
 
 // The VRAM word `word` holds depth in bits 0-23 and stencil in 24-31 (copy(), to_gl()).
-bool Targets::clear_depth(Surface& u, uint32_t word, bool loading, uint32_t in) {
+bool Targets::clear_depth(Surface& u, uint32_t word, bool loading, uint32_t in, uint32_t y,
+                          uint32_t rows) {
   if (in == 0 && profile::on) ++profile::gl_own_clears;
   const GLenum at = loading ? GL_DRAW_FRAMEBUFFER : GL_FRAMEBUFFER;
   if (read_fbo_ == 0) glGenFramebuffers(1, &read_fbo_);
@@ -2033,7 +2073,12 @@ bool Targets::clear_depth(Surface& u, uint32_t word, bool loading, uint32_t in) 
     glFramebufferTexture2D(at, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
     glFramebufferTexture2D(at, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, u.texture, 0);
   }
-  glDisable(GL_SCISSOR_TEST);
+  if (rows != 0) {
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(0, GLint(y), GLsizei(u.gw), GLsizei(rows));
+  } else {
+    glDisable(GL_SCISSOR_TEST);
+  }
   glDepthMask(GL_TRUE);
   glStencilMask(0xFF);
   glClearBufferfi(GL_DEPTH_STENCIL, 0, (word & 0xFFFFFF) == 0 ? 0.0f : 1.0f, GLint(word >> 24));
@@ -2057,6 +2102,7 @@ bool Targets::write_back(Surface& u) {
     gl_failure_ = "a write-back met draws after a FLUSH (targets.cpp)";
     return false;
   }
+  if (!realize(u)) return false;
   uint32_t* linear = static_cast<uint32_t*>(malloc(size_t(u.width) * u.height * 4));
   if (linear == nullptr) {
     gl_failure_ = "out of memory for the read-back";

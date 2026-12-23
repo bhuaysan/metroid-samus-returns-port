@@ -334,6 +334,10 @@ class Targets final : public pica::Renderer {
     // draw or other write since: a copy of its rows is then a clear.
     bool one_value = false;
     uint32_t value = 0;
+    // The clear that makes it so is not made in GL yet: the texture holds something else. Made
+    // (realize()) before the texture is read or drawn into, at the latest when a pair with it is
+    // bound, and never for a buffer that is filled again or given up first.
+    bool due = false;
     // A new number at every write of the texture's pixels: equal numbers, equal pixels.
     uint64_t content = 0;
   };
@@ -395,9 +399,16 @@ class Targets final : public pica::Renderer {
   // Clears the colour surface `u` in GL to the GL word `rgba` (R in its low byte). With
   // `loading` (bind()'s load) no error is checked here and only the draw framebuffer is bound.
   // `in`: a framebuffer object that has `u` attached already, or 0 for one of this class's own.
-  bool clear_colour(Surface& u, uint32_t rgba, bool loading = false, uint32_t in = 0);
+  // With `rows`, only GL rows y to y + rows - 1; `u` is then not of one value, which the caller
+  // marks.
+  bool clear_colour(Surface& u, uint32_t rgba, bool loading = false, uint32_t in = 0,
+                    uint32_t y = 0, uint32_t rows = 0);
   // Clears the depth surface `u` in GL to the VRAM word `word` (depth 0 or 0xFFFFFF only).
-  bool clear_depth(Surface& u, uint32_t word, bool loading = false, uint32_t in = 0);
+  bool clear_depth(Surface& u, uint32_t word, bool loading = false, uint32_t in = 0,
+                   uint32_t y = 0, uint32_t rows = 0);
+  // Makes the clear `u` is due, in `in` as clear_colour() takes it. In a framebuffer object of a
+  // pair (`in` not 0) it is bind()'s, checked there.
+  bool realize(Surface& u, uint32_t in = 0);
   // `u` owes VRAM a flush's bytes and was drawn into since.
   static bool after_flush(const Surface& u) { return u.unwritten && u.changed; }
   bool write_output(Output& o);
