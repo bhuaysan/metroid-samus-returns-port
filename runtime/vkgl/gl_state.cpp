@@ -187,6 +187,19 @@ void glStencilMask(GLuint mask) {
   VKGL_CTX();
   ctx.stencil_mask = mask;
 }
+void glStencilFunc(GLenum func, GLint ref, GLuint mask) {
+  VKGL_CTX();
+  if (func < GL_NEVER || func > GL_ALWAYS) return ctx.set_error(GL_INVALID_ENUM);
+  ctx.stencil_func = func, ctx.stencil_ref = ref, ctx.stencil_value_mask = mask;
+}
+void glStencilOp(GLenum fail, GLenum zfail, GLenum zpass) {
+  VKGL_CTX();
+  for (GLenum op : {fail, zfail, zpass})
+    if (op != GL_KEEP && op != GL_ZERO && op != GL_REPLACE && op != GL_INCR && op != GL_DECR &&
+        op != GL_INVERT && op != GL_INCR_WRAP && op != GL_DECR_WRAP)
+      return ctx.set_error(GL_INVALID_ENUM);
+  ctx.stencil_fail = fail, ctx.stencil_zfail = zfail, ctx.stencil_zpass = zpass;
+}
 void glColorMask(GLboolean r, GLboolean g, GLboolean b, GLboolean a) {
   VKGL_CTX();
   for (auto& m : ctx.mask) m[0] = r, m[1] = g, m[2] = b, m[3] = a;

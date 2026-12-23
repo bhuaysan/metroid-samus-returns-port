@@ -141,7 +141,7 @@ void maybe_submit(const Target& t) {
 void mark_depth_idle(const Context& ctx, Target* t) {
   // The test off, or passing everything and writing nothing (how pica-replay turns it off).
   const bool uses = ctx.cap[kCapDepth] && (ctx.depth_func != GL_ALWAYS || ctx.depth_mask);
-  t->depth_idle = !uses && t->depth != nullptr && dev.load_none;
+  t->depth_idle = !uses && !ctx.cap[kCapStencil] && t->depth != nullptr && dev.load_none;
 }
 
 void begin_pass(const Target& t) {

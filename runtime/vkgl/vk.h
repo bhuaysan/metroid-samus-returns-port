@@ -90,6 +90,11 @@ namespace vkgl {
   X(vkCmdSetDepthTestEnable)         \
   X(vkCmdSetDepthWriteEnable)        \
   X(vkCmdSetDepthCompareOp)          \
+  X(vkCmdSetStencilTestEnable)       \
+  X(vkCmdSetStencilOp)               \
+  X(vkCmdSetStencilCompareMask)      \
+  X(vkCmdSetStencilWriteMask)        \
+  X(vkCmdSetStencilReference)        \
   X(vkCmdSetPrimitiveTopology)       \
   X(vkCmdSetBlendConstants)          \
   X(vkCmdSetRasterizerDiscardEnable) \
