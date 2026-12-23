@@ -10,6 +10,7 @@
 
 #include <mutex>
 
+#include "pipeline_files.h"
 #include "shader_link.h"
 #include "shader_prep.h"
 
@@ -42,6 +43,9 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_msr_app_Main_shaderPrepare(
   {
     std::lock_guard<std::mutex> l(g_mu);
     const shader_prep::Stop stop{&g_stops, int64_t(id)};
+#ifdef MSR_VULKAN
+    pipeline_files(f);  // the links open the device
+#endif
     shader_link::Args a = {};
     a.files = f;
     a.romfs = r;
@@ -58,6 +62,15 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_msr_app_Main_shaderPrepare(
   env->ReleaseStringUTFChars(romfs, r);
   env->ReleaseStringUTFChars(vertex, v);
   return env->NewStringUTF(result);
+}
+
+// --ei pipetest (pipeline_files.h), before shaderPrepare and start.
+extern "C" JNIEXPORT void JNICALL Java_dev_msr_app_Main_pipelineTest(JNIEnv*, jclass, jint bits) {
+#ifdef MSR_VULKAN
+  g_pipeline_test.store(bits);
+#else
+  (void)bits;
+#endif
 }
 
 // The running prepare's phase (shader_prep::Phase), and its jobs finished of all (0 before the

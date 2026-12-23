@@ -62,6 +62,7 @@
 #include "fshader.h"
 #include "glcompat.h"
 #include "pairlink.h"
+#include "pipeline_files.h"
 #include "preload_keys.h"
 #include "game_romfs.h"
 #include "shared_save.h"
@@ -3504,6 +3505,25 @@ void vk_stopped(const char* why) {
 }
 #endif
 
+#ifdef MSR_VULKAN
+// The pipelines earlier runs made are made again before the guest starts (vkgl.h). A start without the pipeline cache may take seconds; past
+// kWaitForPipelinesMs the run starts and the threads go on, a draw then waiting only for its own.
+constexpr uint64_t kWaitForPipelinesMs = 20000;
+constexpr unsigned kPipelineThreads = 3;
+void make_pipelines_ahead() {
+  const uint64_t t0 = now_ns();
+  vkgl::start_pipelines(kPipelineThreads);
+  bool done = false;
+  while (!(done = vkgl::wait_pipelines(50)) && !g_quit &&
+         now_ns() - t0 < kWaitForPipelinesMs * 1000000u) {
+  }
+  const vkgl::PipelinesAhead a = vkgl::pipelines_ahead();
+  LOG("vkgl: pipelines before play: %u of %u listed made, %u not, in %.0f ms%s, the longest "
+      "%.1f ms", a.made, a.listed, a.failed, double(now_ns() - t0) / 1e6,
+      done ? "" : " (still being made)", double(a.longest_ns) / 1e6);
+}
+#endif
+
 // Ends whatever play got as far as, then logs the END line with why the run ended.
 // how long finish waits for a guest to end by itself - after its own stop, or after
 // the app asked it to stop - before it kills it. A guest that is asked ends at its next publish
@@ -3689,11 +3709,7 @@ void* run(void*) {
 #ifdef MSR_VULKAN
   LOG("renderer: Vulkan (runtime/vkgl)");
   // The pipelines of earlier runs, beside the program binaries (play() makes the directory).
-  {
-    char cache[1300];
-    snprintf(cache, sizeof cache, "%s/shader-cache/pipelines.vk", g_opt.files);
-    vkgl::set_pipeline_cache(cache);
-  }
+  pipeline_files(g_opt.files);
   vkgl::set_stop_handler(vk_stopped);
 #else
   LOG("renderer: OpenGL ES");
@@ -3878,6 +3894,9 @@ void* run(void*) {
     LOG("END FAIL: start-up: an unknown fault");
     return nullptr;
   }
+#ifdef MSR_VULKAN
+  make_pipelines_ahead();
+#endif
   // A run the player plays (not measured, not profiled, no input script): after its end, a load
   // chord starts a run from the last state (wait_for_load).
   const bool player = g_opt.measure_s <= 0 && g_opt.profile == 0 && g_opt.input[0] == '\0';
@@ -3902,10 +3921,13 @@ void* run(void*) {
     {
       const vkgl::PipelineTimes made = vkgl::take_pipeline_times();
       const vkgl::Stats& now = vkgl::stats();
-      LOG("vkgl: pipelines made during the run %llu, the longest %.1f ms, all %.1f ms; draws %llu, "
+      LOG("vkgl: pipelines made during the run %llu, the longest %.1f ms, all %.1f ms, %llu of "
+          "them listed; draws that waited for one being made %llu, the longest %.1f ms; draws %llu, "
           "render passes %llu, submissions %llu, waits for a ring slot %llu (%.1f ms), for a "
           "result %llu, descriptor sets made %llu, uploads %llu (%.1f MiB)",
           (unsigned long long)made.made, double(made.longest_ns) / 1e6, double(made.all_ns) / 1e6,
+          (unsigned long long)made.listed, (unsigned long long)made.waits,
+          double(made.longest_wait_ns) / 1e6,
           (unsigned long long)(now.draws - before.draws),
           (unsigned long long)(now.passes - before.passes),
           (unsigned long long)(now.submits - before.submits),

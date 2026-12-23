@@ -39,6 +39,7 @@ The host's tests run on lavapipe (Mesa's software Vulkan).
 | --- | --- |
 | `shader.h`, `shader.cpp` | GLSL ES 3.10 to SPIR-V through glslang, with the reflection GL needs. No Vulkan call. |
 | `vk.h`, `vk.cpp` | libvulkan by `dlopen`, instance, device, memory, the ring of submissions. |
+| `pipelines.h`, `gl_pipelines.cpp` | The pipelines by content, the list of them and the threads that make them before play. |
 | `state.h`, `gl_*.cpp` | The GL objects and state, each `gl*` function. |
 | `egl.cpp` | The `egl*` functions: a context without a surface, and window surfaces as swapchains. |
 
@@ -84,7 +85,31 @@ and the host's build already need: `runtime/vkgl/shader.cmake` for the host,
 - Uniforms, vertices and indices are written into mapped rings; an unchanged uniform block keeps
   its offset.
 - Pipelines are kept by everything that is not dynamic state, in a `VkPipelineCache` saved beside
-  the program binaries. `glGetProgramBinary` returns the SPIR-V.
+  the program binaries. `glGetProgramBinary` returns the SPIR-V and the GLSL it came from.
+
+## Pipelines before play
+
+A pipeline made in a draw stalls it: RG DS, in play from a savestate, no `VkPipelineCache`,
+2026-12-23, ticket #290: 28 pipelines in 30 s, 5.7 s in all, the longest 0.63 s.
+
+- A pipeline is named by the FNV-1a of each stage's GLSL and by its state (`Key`,
+  `PipelineId`), not by a program: a program linked again, loaded from its binary or linked as a
+  pair instead of separate stages finds the pipeline made for the same text. Pipelines are kept
+  until the process ends.
+- `shader-cache/pipelines.list` holds the GLSL and the state of every pipeline the runs drew with,
+  written by the saving thread when it changed. An entry no draw took in 64 runs is left out. A
+  file that is damaged, of another version or device, or out of range is ignored with a line.
+- Before the guest starts, the app makes the listed pipelines on 3 threads (`start_pipelines`).
+  A draw waits only for its own, when a thread is making it. The threads compile the GLSL again,
+  so the list is good after a change of the SPIR-V translation, of the driver or of the cache.
+- Measured there with 28 listed: 0 pipelines in draws; before play 0.39 s with the cache, 3.5 to
+  3.7 s without it.
+- Not covered: a first run (no list), and an update that changes the GLSL the renderer writes
+  (the changed shaders' entries compile but no draw names them). Transform feedback pipelines
+  (the tests') are not listed.
+- The run's END is followed by the count of pipelines made in draws, their longest time, how
+  many of them were listed, and the waits. `--ei pipetest 1` runs without reading the cache,
+  `2` without the list, `3` without both; the files stay.
 
 What the Okarina port learned about this order of things on the same GPU family is in its
 document on Vulkan frame pacing; numbers here are only ever this game's on the RG DS.
