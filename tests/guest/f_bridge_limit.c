@@ -2,19 +2,20 @@
 #include "cfg_test.h"
 #include "dma_test.h"
 
-// capture.cpp's write tracking: the bridged re-guard (b) spans a gap of at most kBridgeMax = 8
-// guarded pages, and a page unguarded ahead (a) up to the 8th after the fault is dirty, so a write
-// to it that does not fault is still recorded. tests/guest/run.sh runs this program under
-// --capture --measure 1 and reads each frame's "guest: MEASURE faults" line (faults, re-guard
-// mprotect calls, pages). Heap pages P0..P29 (0x1000 bytes each, 0x30000000 + 0x1000 * n), all
-// read-write.
-//   frame 0: every page written; the compare guards them (not in a window).
-//   frame 1: P0, P8, P17, P25 written. The fault on P0 unguards P0..P8, the one on P17
-//            P17..P25 (P8 and P25, the 8th page ahead, are written without a fault): 2 faults;
-//            the gap P9..P16 is 8 guarded pages, bridged: one guard call of 26 pages.
-//   frame 2: P0, P18, P26 written: 2 faults (P0..P8, P18..P26); the gap P9..P17 is 9 pages, not
-//            bridged: 2 calls of 18 pages.
-//   frame 3: nothing written: no fault, no guard call.
+// capture.cpp's write tracking: the limits of the pages a fault opens ahead (a), at most 32 after
+// the faulting one and none past 8 in a row that were not written at one of their last 8 compares,
+// and the bridged re-guard (b), which spans a gap of guarded pages whatever its width. A page
+// opened ahead is dirty, so a write to it that does not fault is still compared. tests/guest/run.sh
+// runs this program under --capture --measure 1 and reads each frame's "guest: MEASURE faults"
+// line (faults, re-guard mprotect calls, pages). Heap pages P0..P59 (0x1000 bytes each,
+// 0x30000000 + 0x1000 * n), all read-write.
+//   frame 0: P0..P33, P41 and P50 written; the others never are (the compare finds them equal).
+//            Every page guarded (not in a window).
+//   frame 1: P0, P32, P33, P41, P50 written. The fault on P0 unguards P0..P32 (32 pages ahead,
+//            though P33 was written too); the one on P33 unguards P33..P41 (over the 7 pages
+//            P34..P40 to P41) and stops before the 8 pages P42..P49: 3 faults. One guard call of
+//            P0..P50 (51 pages), bridging those 8.
+//   frames 2 and 3: nothing written: no fault, no guard call.
 #define PAGE(n) ((volatile uint8_t*)(DT_LINEAR + 0x1000u * (n)))
 
 static void dma_wait(void) {
@@ -27,23 +28,23 @@ static void idle(void) { CHECK(vb_wait(vb_done) == 0); }   // the idle that rais
 
 void test_main(void) {
   dt_setup(1);                                        // P0, P1
-  struct Regs l = {{0x10003, 0, 0, 0x1000u * 28, 3, 0}};   // ControlMemory: commit P2..P29
+  struct Regs l = {{0x10003, 0, 0, 0x1000u * 58, 3, 0}};   // ControlMemory: commit P2..P59
   svc_call(0x01, &l);
   CHECK(l.r[0] == 0 && l.r[1] == DT_LINEAR + 0x2000);
   vb_done = gsp_new_event();
   CHECK(vb_start_reader() == 0);
-  for (uint32_t n = 0; n < 30; ++n) PAGE(n)[0] = (uint8_t)(n + 1);   // frame 0
+  for (uint32_t n = 0; n < 34; ++n) PAGE(n)[0] = (uint8_t)(n + 1);   // frame 0
+  PAGE(41)[0] = 42; PAGE(50)[0] = 51;
   dma_wait();
   idle();
-  PAGE(0)[1] = 1; PAGE(8)[1] = 8; PAGE(17)[1] = 17; PAGE(25)[1] = 25;   // frame 1
+  PAGE(0)[1] = 1; PAGE(32)[1] = 32; PAGE(33)[1] = 33; PAGE(41)[1] = 41; PAGE(50)[1] = 50;   // frame 1
   dma_wait();
   idle();
-  PAGE(0)[2] = 2; PAGE(18)[2] = 18; PAGE(26)[2] = 26;   // frame 2
-  dma_wait();
+  dma_wait();                                         // frame 2
   idle();
   dma_wait();                                         // frame 3
   idle();
-  CHECK(PAGE(8)[1] == 8 && PAGE(25)[1] == 25 && PAGE(26)[2] == 26 && PAGE(29)[0] == 30);
+  CHECK(PAGE(32)[1] == 32 && PAGE(41)[1] == 41 && PAGE(50)[1] == 50 && PAGE(59)[0] == 0);
   PASS("bridge_limit");
   for (;;) vb_wait(vb_done);                          // the next idle is the END
 }

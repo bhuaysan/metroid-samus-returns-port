@@ -918,8 +918,22 @@ PY
     else
       echo "FAIL: --measure's fault shape (exit $msr, $ms0r, counts $ms_ok):"; grep -a '^guest: MEASURE faults\|^debug:' "$FIX/guest-measure-shape.txt" | tail -n 5; fail=1
     fi
-    # A write fault unguards up to 8 pages ahead and the re-guard bridges up to 8 guarded pages,
-    # stops at a freed or read-only page, and does not bridge 9 pages.
+    # --lever 256, the write tracking's counters (capture_shape.h): a calibration line, the kernel
+    # line and a report per 100 frames; the recording is that of the run without it.
+    rm -rf "$FIX/cap-tr"
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/f_dsp_frame_count.elf" 60 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 400 --capture "$FIX/cap-tr" --lever 256 >"$FIX/guest-track.txt" 2>&1; trr=$?
+    set -e
+    if [ "$trr" -eq 4 ] && grep -aq '^guest: TRACK calibration: ' "$FIX/guest-track.txt" &&
+       grep -aq '^guest: TRACK kernel ' "$FIX/guest-track.txt" &&
+       [ "$(grep -ac '^guest: TRACK frames [0-9]*-[0-9]*, per frame: ' "$FIX/guest-track.txt")" -ge 3 ] &&
+       cmp -s "$FIX/cap-tr/capture.bin" "$FIX/cap-md/capture.bin"; then
+      echo "ok:   --lever 256 counts the write tracking every 100 frames and changes no record"
+    else
+      echo "FAIL: --lever 256 (exit $trr):"; grep -a '^guest: ' "$FIX/guest-track.txt" | cut -c1-160 | tail -n 6; fail=1
+    fi
+    # A write fault unguards pages ahead of it and the re-guard bridges the guarded pages between
+    # two runs, and stops at a freed or read-only page.
     rm -rf "$FIX/cap-fa" "$FIX/cap-fbl" "$FIX/cap-fca" "$FIX/cap-fcb"
     set +e
     sh tools/run-guest.sh "$FIX/guest/f_fault_ahead.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 5 --capture "$FIX/cap-fa" --measure 1 >"$FIX/guest-fa.txt" 2>&1; echo "$?" >"$FIX/guest-fa.rc"
@@ -931,8 +945,8 @@ PY
 import re, sys
 pat = re.compile(r"per frame: ([0-9.]+) faults, .* re-guard per frame: ([0-9.]+) mprotect calls, ([0-9.]+) pages,")
 want = {  # per frame 1..: faults, guard calls, guard pages
-    0: [(2, 1, 18), (3, 3, 3), (2, 1, 19), (0, 0, 0)],
-    1: [(2, 1, 26), (2, 2, 18), (0, 0, 0)]}
+    0: [(1, 1, 20), (3, 3, 3), (1, 1, 20), (0, 0, 0)],
+    1: [(3, 1, 51), (0, 0, 0), (0, 0, 0)]}
 ok = True
 for k, path in enumerate(sys.argv[1:3]):
     got = [pat.search(l) for l in open(path, errors="replace") if l.startswith("guest: MEASURE faults ")]
@@ -944,9 +958,32 @@ PY
     if [ "$(cat "$FIX/guest-fa.rc")" -eq 4 ] && [ "$(cat "$FIX/guest-fbl.rc")" -eq 4 ] &&
        grep -aqx 'debug: PASS fault_ahead' "$FIX/guest-fa.txt" && grep -aqx 'debug: PASS bridge_limit' "$FIX/guest-fbl.txt" &&
        [ "$fa_ok" = 1 ]; then
-      echo "ok:   a write fault unguards up to 8 pages ahead and the re-guard bridges up to 8 guarded pages (fewer faults and mprotect calls), stops at a freed or read-only page, not 9 pages"
+      echo "ok:   a write fault unguards pages ahead of it and the re-guard bridges the guarded pages between two runs (fewer faults and mprotect calls), stops at a freed or read-only page"
     else
       echo "FAIL: the fault ahead and the bridged re-guard (exit $(cat "$FIX/guest-fa.rc") $(cat "$FIX/guest-fbl.rc"), counts $fa_ok):"; grep -a '^guest: MEASURE faults\|^debug:' "$FIX/guest-fa.txt" "$FIX/guest-fbl.txt" | cut -c1-160 | tail -n 10; fail=1
+    fi
+    # The pages a fault opens ahead follow the last 8 compares (f_fault_history), and every write
+    # is recorded.
+    rm -rf "$FIX/cap-fhi"
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/f_fault_history.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 15 --capture "$FIX/cap-fhi" --measure 1 >"$FIX/guest-fhi.txt" 2>&1; fhr=$?
+    set -e
+    python3 tests/capture-history-check.py "$FIX/cap-fhi" >"$FIX/capture-history.txt" 2>&1
+    fh_ok=$(python3 - "$FIX/guest-fhi.txt" <<'PY'
+import re, sys
+pat = re.compile(r"per frame: ([0-9.]+) faults, .* re-guard per frame: ([0-9.]+) mprotect calls, ([0-9.]+) pages,")
+want = [(1, 1, 16)] * 8 + [(1, 1, 1), (2, 1, 6), (1, 1, 6), (1, 1, 6), (1, 1, 1), (1, 1, 5)]
+got = [pat.search(l) for l in open(sys.argv[1], errors="replace") if l.startswith("guest: MEASURE faults ")]
+ok = len(got) >= len(want) and all(got) and \
+    [tuple(float(m.group(j)) for j in (1, 2, 3)) for m in got[:len(want)]] == [tuple(float(x) for x in w) for w in want]
+print(1 if ok else 0)
+PY
+)
+    if [ "$fhr" -eq 4 ] && grep -aqx 'debug: PASS fault_history' "$FIX/guest-fhi.txt" && [ "$fh_ok" = 1 ] &&
+       grep -qx 'CAPTURE HISTORY: PASS the model equals the guest heap at 15 commands' "$FIX/capture-history.txt"; then
+      echo "ok:   a write fault opens ahead the pages written at their last 8 compares, and every write is recorded"
+    else
+      echo "FAIL: the fault history (exit $fhr, counts $fh_ok):"; cat "$FIX/capture-history.txt"; grep -a '^guest: MEASURE faults\|^debug:' "$FIX/guest-fhi.txt" | cut -c1-200 | tail -n 16; fail=1
     fi
     for c in a b; do
       eval "rc=\$f${c}r"

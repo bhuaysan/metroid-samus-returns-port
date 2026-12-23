@@ -2,22 +2,21 @@
 #include "cfg_test.h"
 #include "dma_test.h"
 
-// capture.cpp's write tracking: (a) a write fault unguards up to 8 guarded, writable pages after
-// the faulting one with it, (b) the re-guard bridges a gap of guarded pages. tests/guest/run.sh
+// capture.cpp's write tracking: (a) a write fault unguards the guarded, writable pages after the
+// faulting one with it that were written before (all of them here, frame 0 wrote every page), (b) the re-guard bridges a gap of guarded pages. tests/guest/run.sh
 // runs this program under --capture --measure 1 and reads each frame's "guest: MEASURE faults"
 // line (faults, re-guard mprotect calls, pages). Heap pages P0..P23 (0x1000 bytes each,
 // 0x30000000 + 0x1000 * n): P0..P19 read-write, P20 read-write and freed in frame 1 after a
 // compare guarded it (its guard bit stays, stale), P21 read-write, P22 committed read-only (never
 // guarded, compared at every command), P23 read-write; nothing is committed after P23.
 //   frame 0: every writable page written; the compare guards them (not in a window).
-//   frame 1: P20 freed; P0..P11 written in order. The fault on P0 unguards P0..P8, the one on P9
-//            P9..P17: 2 faults; one guard call of the 18 pages (the 6 written ahead compare
+//   frame 1: P20 freed; P0..P11 written in order. The fault on P0 unguards P0..P19 (up to the
+//            freed P20): 1 fault; one guard call of the 20 pages (the 8 written ahead compare
 //            equal, no record).
 //   frame 2: P19, P21, P23 written. 3 faults (P19's run stops at the freed P20, P21's at the
 //            read-only P22, P23's at the end), and 3 guard calls of one page each (no bridge over
 //            the freed P20 nor over the dirty P22).
-//   frame 3: P0 and P10 written: 2 faults (P0..P8, P10..P18), one guard call of 19 pages bridging
-//            the guarded P9.
+//   frame 3: P0 and P10 written: 1 fault (P0..P19), one guard call of 20 pages.
 //   frame 4: nothing written: no fault, no guard call.
 #define PAGE(n) ((volatile uint8_t*)(DT_LINEAR + 0x1000u * (n)))
 
