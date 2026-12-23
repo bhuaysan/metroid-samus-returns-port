@@ -1,6 +1,9 @@
 // Textures, samplers, renderbuffers, uploads and copies between images.
 #include <string.h>
 
+#include <string_view>
+#include <unordered_map>
+
 #include "state.h"
 
 namespace vkgl {
@@ -99,18 +102,22 @@ void replace_image(Image** at, Image* made) {
   *at = made;
 }
 
-struct Made {
-  SamplerState state;
-  bool mipmapped;
-  VkSampler sampler;
+// The samplers made, one a state: kept for good (a game has few distinct states, and a descriptor
+// set may name any of them).
+struct SamplerKey {
+  SamplerState state;  // 4-byte members only: compared and hashed as bytes
+  uint32_t mipmapped;
 };
-std::vector<Made> g_samplers;
-
-bool same_state(const SamplerState& a, const SamplerState& b) {
-  return a.min == b.min && a.mag == b.mag && a.wrap_s == b.wrap_s && a.wrap_t == b.wrap_t &&
-         a.min_lod == b.min_lod && a.max_lod == b.max_lod &&
-         memcmp(a.border, b.border, sizeof a.border) == 0;
-}
+static_assert(sizeof(SamplerKey) == sizeof(SamplerState) + 4, "no padding");
+struct SamplerKeys {
+  size_t operator()(const SamplerKey& k) const {
+    return std::hash<std::string_view>{}({reinterpret_cast<const char*>(&k), sizeof k});
+  }
+  bool operator()(const SamplerKey& a, const SamplerKey& b) const {
+    return memcmp(&a, &b, sizeof a) == 0;
+  }
+};
+std::unordered_map<SamplerKey, VkSampler, SamplerKeys, SamplerKeys> g_samplers;
 
 VkSamplerAddressMode address(GLenum wrap) {
   switch (wrap) {
@@ -229,12 +236,11 @@ Texture* texture_of(Context& ctx, const char* call) {
 
 VkSampler sampler_for(const SamplerState& s, bool mipmapped, VkSampler made[2], const char* call) {
   if (made[mipmapped] != VK_NULL_HANDLE) return made[mipmapped];
-  for (const Made& m : g_samplers)
-    if (m.mipmapped == mipmapped && same_state(m.state, s)) return made[mipmapped] = m.sampler;
-  // Kept for good: a game has few distinct states, and a descriptor set may name any of them.
+  const SamplerKey key = {s, mipmapped};
+  const auto found = g_samplers.find(key);
+  if (found != g_samplers.end()) return made[mipmapped] = found->second;
   if (g_samplers.size() >= 2000) stop(call, "more than 2000 distinct samplers");
-  g_samplers.push_back({s, mipmapped, make_sampler(s, mipmapped, call)});
-  return made[mipmapped] = g_samplers.back().sampler;
+  return made[mipmapped] = g_samplers.emplace(key, make_sampler(s, mipmapped, call)).first->second;
 }
 
 }  // namespace vkgl

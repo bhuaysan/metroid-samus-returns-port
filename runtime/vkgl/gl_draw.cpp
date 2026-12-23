@@ -32,6 +32,11 @@ struct Bytes {
   bool operator()(const T& a, const T& b) const { return memcmp(&a, &b, sizeof a) == 0; }
 };
 
+struct SetKey {
+  uint64_t view[kMaxSamplers];  // twice the image's id, plus one for its stencil
+  uint64_t sampler[kMaxSamplers];
+};
+
 // A vertex and a fragment stage that draw together.
 struct Linkage {
   uint64_t vs_id, fs_id;
@@ -39,14 +44,15 @@ struct Linkage {
   std::unordered_map<Key, VkPipeline, Bytes<Key>, Bytes<Key>> pipelines;
   Key last;
   VkPipeline last_pipeline = VK_NULL_HANDLE;
+  SetKey last_key = {};  // of the last draw's textures, and their descriptor set
+  VkDescriptorSet last_set = VK_NULL_HANDLE;
 };
-std::vector<Linkage*> g_linkages;
+struct LinkKey {
+  uint64_t vs_id, fs_id;
+};
+std::unordered_map<LinkKey, Linkage*, Bytes<LinkKey>, Bytes<LinkKey>> g_linkages;
 Linkage* g_linkage = nullptr;  // the last draw's
 
-struct SetKey {
-  uint64_t view[kMaxSamplers];  // twice the image's id, plus one for its stencil
-  uint64_t sampler[kMaxSamplers];
-};
 struct SetEntry {
   VkDescriptorSet set;
   VkDescriptorPool pool;
@@ -96,8 +102,8 @@ VkShaderModule make_module(const std::vector<uint32_t>& spirv) {
 Linkage* linkage_of(Program* v, Program* f) {
   if (g_linkage != nullptr && g_linkage->vs_id == v->id && g_linkage->fs_id == f->id)
     return g_linkage;
-  for (Linkage* l : g_linkages)
-    if (l->vs_id == v->id && l->fs_id == f->id) return g_linkage = l;
+  const auto found = g_linkages.find({v->id, f->id});
+  if (found != g_linkages.end()) return g_linkage = found->second;
   std::vector<uint32_t> spirv;
   std::string log;
   if (!join(v->stage[0].module, f->stage[1].module, &spirv, &log))
@@ -108,7 +114,7 @@ Linkage* linkage_of(Program* v, Program* f) {
   if (v->stage[0].handle == VK_NULL_HANDLE)
     v->stage[0].handle = make_module(v->stage[0].module.spirv);
   v->drawn = f->drawn = true;
-  g_linkages.push_back(l);
+  g_linkages.emplace(LinkKey{v->id, f->id}, l);
   return g_linkage = l;
 }
 
@@ -357,12 +363,15 @@ uint32_t gather(Context& ctx, const Program& f, const Target& t, Sampled out[kMa
   return used;
 }
 
-VkDescriptorSet set_of(const Sampled* sampled, uint32_t used) {
+VkDescriptorSet set_of(Linkage& l, const Sampled* sampled, uint32_t used) {
   SetKey key = {};
   for (uint32_t i = 0; i < kMaxSamplers; ++i)
     if (used >> i & 1) key.view[i] = sampled[i].id + 1, key.sampler[i] = uint64_t(sampled[i].sampler);
+  if (l.last_set != VK_NULL_HANDLE && memcmp(&key, &l.last_key, sizeof key) == 0)
+    return l.last_set;
+  l.last_key = key;
   const auto found = g_sets.find(key);
-  if (found != g_sets.end()) return found->second.set;
+  if (found != g_sets.end()) return l.last_set = found->second.set;
   SetEntry e;
   e.set = make_set(dev.set_layout[1], &e.pool);
   VkDescriptorImageInfo info[kMaxSamplers] = {};
@@ -379,7 +388,7 @@ VkDescriptorSet set_of(const Sampled* sampled, uint32_t used) {
   }
   vk.vkUpdateDescriptorSets(dev.device, n, write, 0, nullptr);
   g_sets.emplace(key, e);
-  return e.set;
+  return l.last_set = e.set;
 }
 
 VkDescriptorSet uniform_set(UniformChunk* chunk, const Buf* named) {
@@ -567,7 +576,7 @@ void draw(const Draw& d, const char* call) {
     buffer->store->used = serial();
   }
   const VkDescriptorSet set0 = uniform_set(chunk, named);
-  const VkDescriptorSet set1 = used != 0 ? set_of(sampled, used) : VK_NULL_HANDLE;
+  const VkDescriptorSet set1 = used != 0 ? set_of(*l, sampled, used) : VK_NULL_HANDLE;
 
   VkBuffer index = VK_NULL_HANDLE;
   VkIndexType index_type = VK_INDEX_TYPE_UINT16;
@@ -738,17 +747,17 @@ Query* query_of(Context& ctx, GLuint name) {
 void forget_bound() { g_bound.valid = false; }
 
 void forget_program(uint64_t id) {
-  for (size_t i = 0; i < g_linkages.size();) {
-    Linkage* l = g_linkages[i];
+  for (auto it = g_linkages.begin(); it != g_linkages.end();) {
+    Linkage* l = it->second;
     if (l->vs_id != id && l->fs_id != id) {
-      ++i;
+      ++it;
       continue;
     }
     for (const auto& p : l->pipelines) drop_pipeline(p.second);
     drop_shader(l->fragment);
     if (l->capture != VK_NULL_HANDLE) drop_shader(l->capture);
     if (g_linkage == l) g_linkage = nullptr;
-    g_linkages.erase(g_linkages.begin() + long(i));
+    it = g_linkages.erase(it);
     delete l;
   }
   g_bound.valid = false;
@@ -761,6 +770,8 @@ void forget_image(uint64_t id) {
       if (view != 0 && (view - 1) / 2 == id) has = true;
     if (has) {
       drop_set(it->second.set, it->second.pool);
+      for (auto& l : g_linkages)
+        if (l.second->last_set == it->second.set) l.second->last_set = VK_NULL_HANDLE;
       it = g_sets.erase(it);
       g_bound.valid = false;
     } else {
