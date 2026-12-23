@@ -306,10 +306,10 @@ int main() {
   body = strstr(src, "void main()");
   CHECK(body != nullptr);
   CHECK(count(body, ") * (") == 2);                              // instructions 1 and 8
-  CHECK(count(body, "pmul(") == 1 && strstr(body, "pmul(r[0].xyzw, r[0].xyzw)") != nullptr);
-  CHECK(count(body, "pmulf(") == 2 && strstr(body, "pmulf(c[2].xyzw, r[0].xyzw)") != nullptr);
-  CHECK(strstr(body, "pmulf(r[5].xyzw, r[1].xyzw)") != nullptr);  // the finite factor first
-  CHECK(count(body, "pdot4f(c[2].xyzw, r[1].xyzw)") == 1 && count(body, "pdot4(") == 0);
+  CHECK(count(body, "pmul(") == 1 && strstr(body, "pmul(r0.xyzw, r0.xyzw)") != nullptr);
+  CHECK(count(body, "pmulf(") == 2 && strstr(body, "pmulf(c[2].xyzw, r0.xyzw)") != nullptr);
+  CHECK(strstr(body, "pmulf(r5.xyzw, r1.xyzw)") != nullptr);  // the finite factor first
+  CHECK(count(body, "pdot4f(c[2].xyzw, r1.xyzw)") == 1 && count(body, "pdot4(") == 0);
   free(src);
 
   // Program G: one IF for two, the same for every value of the bools.

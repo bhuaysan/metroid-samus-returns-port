@@ -151,6 +151,7 @@ void make_layouts() {
 }
 
 void make_cache() {
+  if (const char* threads = getenv("VKGL_DRAW_THREADS")) set_draw_threads(unsigned(atoi(threads)));
   const char* env = getenv("VKGL_PIPELINE_CACHE");
   if (env != nullptr && env[0] != '\0') set_pipeline_cache(env, true);
   std::vector<uint8_t> data;
@@ -722,6 +723,12 @@ struct QueryUse {
 struct Slot {
   VkCommandPool pool;
   VkCommandBuffer main, pre, tail;  // tail: what waits for a swapchain image
+  // The buffers of `main`'s and `tail`'s parts in their order (more than one with late draws),
+  // the one being recorded, and those made for them, reused with the pool.
+  std::vector<VkCommandBuffer> body, after, more;
+  size_t more_at;
+  VkCommandBuffer at, on;  // on: where to go on after the late draw being recorded
+  std::vector<std::pair<VkCommandBuffer, LateDraw>> late;
   VkFence fence;
   uint64_t serial;  // the submission it holds or ran last
   bool submitted;   // the fence is pending or signalled and not yet retired
@@ -834,6 +841,8 @@ Slot& open() {
     retire(s);
   }
   s.stage_at = 0, s.stage_used = 0, s.uniform_at = 0;
+  s.body.assign(1, s.main), s.after.clear(), s.late.clear();
+  s.more_at = 0, s.at = s.main;
   for (UniformChunk* c : s.uniform) c->used = 0;
   ++g_epoch;
   check(vk.vkResetFences(dev.device, 1, &s.fence), "vkResetFences");
@@ -845,6 +854,35 @@ Slot& open() {
   return s;
 }
 
+// A further command buffer of the slot's pool, begun.
+VkCommandBuffer further(Slot& s) {
+  if (s.more_at == s.more.size()) {
+    VkCommandBufferAllocateInfo ai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    ai.commandPool = s.pool, ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, ai.commandBufferCount = 1;
+    VkCommandBuffer c;
+    check(vk.vkAllocateCommandBuffers(dev.device, &ai, &c), "vkAllocateCommandBuffers");
+    s.more.push_back(c);
+  }
+  const VkCommandBuffer c = s.more[s.more_at++];
+  begin(c);
+  return c;
+}
+
+// What is left of the late draws, then every buffer of the submission is ended.
+void record_late(Slot& s) {
+  for (const auto& l : s.late) {
+    const VkCommandBuffer c = l.first;
+    const LateDraw& d = l.second;
+    vk.vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_wait(d.job));
+    if (d.indexed)
+      vk.vkCmdDrawIndexed(c, d.count, d.instances, 0, 0, 0);
+    else
+      vk.vkCmdDraw(c, d.count, d.instances, d.first, 0);
+    vk.vkCmdEndRendering(c);
+  }
+  s.late.clear();
+}
+
 void drop(Kind kind, uint64_t handle, const Alloc& mem = Alloc(), uint64_t handle2 = 0) {
   // To the open submission: it runs after every earlier one.
   open().garbage.push_back({kind, handle, handle2, mem});
@@ -853,10 +891,26 @@ void drop(Kind kind, uint64_t handle, const Alloc& mem = Alloc(), uint64_t handl
 }  // namespace
 
 uint64_t serial() { return open().serial; }
-VkCommandBuffer cmd() {
+VkCommandBuffer cmd() { return open().at; }
+
+void late_begin() {
   Slot& s = open();
-  return g_tail ? s.tail : s.main;
+  const VkCommandBuffer own = further(s);
+  s.on = further(s);
+  std::vector<VkCommandBuffer>& list = g_tail ? s.after : s.body;
+  list.push_back(own), list.push_back(s.on);
+  s.at = own;
+  forget_bound();
 }
+
+void late_end(const LateDraw& draw) {
+  Slot& s = g_slot[g_at];
+  s.late.emplace_back(s.at, draw);
+  s.at = s.on;
+  forget_bound();
+}
+
+bool late_pending() { return g_open && !g_slot[g_at].late.empty(); }
 
 VkCommandBuffer pre_cmd() {
   Slot& s = open();
@@ -910,6 +964,7 @@ void submit_after(VkSemaphore wait) {
   if (!g_tail) {
     end_pass();
     begin(s.tail);
+    s.after.assign(1, s.tail), s.at = s.tail;
     g_tail = true;
     forget_bound();
   }
@@ -921,25 +976,27 @@ void submit(VkSemaphore signal) {
   open();
   end_pass();
   Slot& s = g_slot[g_at];
-  VkCommandBufferSubmitInfo buffers[3] = {{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO},
-                                          {VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO},
-                                          {VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO}};
-  uint32_t n = 0;
-  if (g_pre) {
-    check(vk.vkEndCommandBuffer(s.pre), "vkEndCommandBuffer");
-    buffers[n++].commandBuffer = s.pre;
-  }
-  check(vk.vkEndCommandBuffer(s.main), "vkEndCommandBuffer");
-  buffers[n++].commandBuffer = s.main;
+  record_late(s);
+  static std::vector<VkCommandBufferSubmitInfo> buffers;  // the drawing thread's
+  buffers.clear();
+  const auto add = [](VkCommandBuffer c) {
+    check(vk.vkEndCommandBuffer(c), "vkEndCommandBuffer");
+    VkCommandBufferSubmitInfo info = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
+    info.commandBuffer = c;
+    buffers.push_back(info);
+  };
+  if (g_pre) add(s.pre);
+  for (const VkCommandBuffer c : s.body) add(c);
+  const uint32_t n = uint32_t(buffers.size());
+  for (const VkCommandBuffer c : s.after) add(c);
   // Two batches when a part waits for a swapchain image, so that the rest does not.
   VkSubmitInfo2 si[2] = {{VK_STRUCTURE_TYPE_SUBMIT_INFO_2}, {VK_STRUCTURE_TYPE_SUBMIT_INFO_2}};
-  si[0].commandBufferInfoCount = n, si[0].pCommandBufferInfos = buffers;
+  si[0].commandBufferInfoCount = n, si[0].pCommandBufferInfos = buffers.data();
   uint32_t batches = 1;
   VkSemaphoreSubmitInfo waits[4] = {}, done = {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
   if (g_tail) {
-    check(vk.vkEndCommandBuffer(s.tail), "vkEndCommandBuffer");
-    buffers[n].commandBuffer = s.tail;
-    si[1].commandBufferInfoCount = 1, si[1].pCommandBufferInfos = &buffers[n];
+    si[1].commandBufferInfoCount = uint32_t(buffers.size()) - n;
+    si[1].pCommandBufferInfos = buffers.data() + n;
     if (g_waits.size() > 4) stop("glDraw", "into more than four window images at once");
     for (size_t i = 0; i < g_waits.size(); ++i) {
       waits[i] = {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};

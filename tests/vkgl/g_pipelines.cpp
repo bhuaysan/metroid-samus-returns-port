@@ -1,7 +1,8 @@
 // vkgl's pipelines before play (runtime/vkgl/pipelines.h): the list a run writes and a later one
 // makes its pipelines from, so that no draw makes one; programs from binaries; a cold pipeline
 // cache; a draw while its pipeline is being made; programs deleted and the process ended while the
-// threads run; and files that are damaged, foreign, of another version, out of range or hold a
+// threads run; draws recorded before their pipeline is there (the threads held by a gate, not by
+// time); and files that are damaged, foreign, of another version, out of range or hold a
 // shader that no longer compiles. Each run is a process of its own (this program again with the
 // phase's name): the pipelines are the process's.
 #ifndef GL_GLEXT_PROTOTYPES
@@ -195,6 +196,71 @@ void slow_threads(unsigned ms) {
   vkgl::vk.vkCreateGraphicsPipelines = slow_create;
 }
 
+// Threads other than the drawing one stay in vkCreateGraphicsPipelines until the drawing thread
+// makes a pipeline itself, which it does at the submit for those none has taken: so at the
+// submit's first wait no thread's job can be done, whatever the machine's load.
+std::atomic<bool> g_gate{false}, g_open_on_main{false};
+VkResult g_thread_result = VK_SUCCESS;
+
+VKAPI_ATTR VkResult VKAPI_CALL gated_create(VkDevice d, VkPipelineCache c, uint32_t n,
+                                            const VkGraphicsPipelineCreateInfo* ci,
+                                            const VkAllocationCallbacks* a, VkPipeline* out) {
+  if (std::this_thread::get_id() != g_main) {
+    g_entered.fetch_add(1);
+    while (!g_gate.load()) usleep(1000);
+    if (g_thread_result != VK_SUCCESS) return g_thread_result;
+  } else if (g_open_on_main) {
+    g_gate = true;
+  }
+  return g_create(d, c, n, ci, a, out);
+}
+
+void gate_threads() {
+  g_main = std::this_thread::get_id();
+  g_create = vkgl::vk.vkCreateGraphicsPipelines;
+  vkgl::vk.vkCreateGraphicsPipelines = gated_create;
+}
+
+// Draws of every pipeline, each into a pixel of its own, and two pixels whose value depends on
+// the order of their three draws. Nothing is read back: it is all one submission.
+void late_draws(const Scene& s) {
+  glBindFramebuffer(GL_FRAMEBUFFER, s.fbo[0]);
+  glClearColor(0, 0, 0, 0);
+  glClear(GL_COLOR_BUFFER_BIT);
+  const auto at = [&](int pixel, int program, int state) {
+    glBindFramebuffer(GL_FRAMEBUFFER, s.fbo[state == 3]);
+    glViewport(pixel % 4, pixel / 4, 1, 1);
+    if (state == 1) glEnable(GL_BLEND), glBlendFunc(GL_ONE, GL_ONE);
+    else glDisable(GL_BLEND);
+    glColorMask(state != 2, GL_TRUE, GL_TRUE, GL_TRUE);
+    glUseProgram(s.program[program]);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+  };
+  // The first is made in its draw; yellow, cyan added, yellow without its red: yellow.
+  at(8, 0, 0), at(8, 1, 1), at(8, 0, 2);
+  // Yellow, then twice the same pipeline, asked for before it can be there: white.
+  at(9, 0, 0), at(9, 1, 1), at(9, 1, 1);
+  for (int p = 0; p < kPrograms; ++p)
+    for (int st = 0; st < kStates; ++st) at(p * kStates + st, p, st);
+  glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+  glDisable(GL_BLEND);
+  glViewport(0, 0, 4, 4);
+}
+
+void check_late_pixels(const Scene& s) {
+  uint32_t pixel[16] = {};
+  glBindFramebuffer(GL_FRAMEBUFFER, s.fbo[0]);
+  glReadPixels(0, 0, 4, 4, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+  for (int p = 0; p < kPrograms; ++p)
+    for (int st = 0; st < kStates; ++st)
+      if (pixel[p * kStates + st] != kWant[p][st])
+        printf("FAIL %s: pixel of program %d state %d is %08x\n", g_phase, p, st,
+               pixel[p * kStates + st]),
+            ++g_failed;
+  CHECK(pixel[8] == 0xFF00FFFF);
+  CHECK(pixel[9] == 0xFFFFFFFF);
+}
+
 // --- the runs ------------------------------------------------------------------------------------
 
 void open_gl() {
@@ -220,7 +286,10 @@ vkgl::PipelinesAhead ahead(unsigned threads) {
 int phase(const std::string& name) {
   const bool cold = name == "cold";
   vkgl::set_pipeline_cache(kCache, !cold);
-  vkgl::set_pipeline_list(kList);
+  // The draws' own threads have phases of their own, with a list that stays empty.
+  const bool late = name.rfind("late", 0) == 0;
+  vkgl::set_pipeline_list(late ? "late.list" : kList, !late);
+  vkgl::set_draw_threads(late && name != "late-off" ? 3 : 0);
   open_gl();
 
   if (name == "first" || name == "binary-first") {
@@ -305,6 +374,56 @@ int phase(const std::string& name) {
     draw_all(s);
     CHECK(vkgl::take_pipeline_times().made == kPipelines);
     vkgl::save_pipeline_cache();
+  } else if (name == "late" || name == "late-delete" || name == "late-fail") {
+    // The draws return while the threads are held: recorded before their pipelines are there.
+    const Scene s = scene(true);
+    gate_threads();
+    if (name == "late-fail") g_thread_result = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    late_draws(s);
+    CHECK(vkgl::take_pipeline_times().made == 1);
+    CHECK(vkgl::stats().pipelines == kPipelines);
+    if (name == "late-delete") {
+      for (const GLuint p : s.program) glDeleteProgram(p);
+      glUseProgram(0);
+    }
+    // At least one is a thread's: the drawing thread makes what none has taken at the submit.
+    while (g_entered.load() == 0) usleep(1000);
+    g_open_on_main = true;
+    check_late_pixels(s);  // late-fail ends by name in here
+    CHECK(name != "late-fail");
+    const vkgl::PipelineTimes t = vkgl::take_pipeline_times();
+    CHECK(t.made == kPipelines - 1 && t.held >= 1 && t.longest_held_ns > 0 && t.waits == 0);
+    CHECK(vkgl::stats().pipelines == kPipelines);
+  } else if (name == "late-off" || name == "late-query") {
+    // No threads, or a query counting: each is made in its draw.
+    const Scene s = scene(true);
+    gate_threads();
+    GLuint query = 0;
+    glGenQueries(1, &query);
+    if (name == "late-query") {
+      // The first before the query: after it a draw may be recorded early where it can be.
+      draw(s, 0, 0);
+      vkgl::take_pipeline_times();
+      glBeginQuery(GL_ANY_SAMPLES_PASSED, query);
+    }
+    late_draws(s);
+    if (name == "late-query") glEndQuery(GL_ANY_SAMPLES_PASSED);
+    CHECK(vkgl::take_pipeline_times().made == uint64_t(kPipelines - (name == "late-query")));
+    check_late_pixels(s);
+    CHECK(g_entered.load() == 0);
+  } else if (name == "late-exit") {
+    // The process ends with draws waiting and threads at work.
+    slow_threads(100);
+    const Scene s = scene(true);
+    late_draws(s);
+    while (g_entered.load() == 0) usleep(1000);
+  } else if (name == "profile") {
+    // The profile instead of the threads: every measurement, nothing kept.
+    vkgl::set_pipeline_profile(31);
+    CHECK(ahead(3).made == 0);
+    const Scene s = scene(true);
+    draw_all(s);
+    CHECK(vkgl::take_pipeline_times().made == kPipelines);
   } else if (name == "stale") {
     // One shader of the list does not compile: its pipelines are left to their draws.
     const vkgl::PipelinesAhead a = ahead(3);
@@ -344,8 +463,8 @@ std::vector<uint8_t> sealed(std::vector<uint8_t> d) {
   return d;
 }
 
-// This program again for `name`; its stderr into `name`.err.
-void run(const char* name) {
+// This program again for `name`, which must exit with `want`; its stderr into `name`.err.
+void run_to(const char* name, int want) {
   const pid_t child = fork();
   if (child == 0) {
     char err[64];
@@ -356,7 +475,7 @@ void run(const char* name) {
   }
   int status = 0;
   waitpid(child, &status, 0);
-  if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+  if (!WIFEXITED(status) || WEXITSTATUS(status) != want) {
     printf("FAIL the run %s ended with status 0x%x\n", name, status);
     const std::vector<uint8_t> e = read_file((std::string(name) + ".err").c_str());
     fwrite(e.data(), 1, e.size(), stdout);
@@ -364,6 +483,8 @@ void run(const char* name) {
   }
   fflush(stdout);
 }
+
+void run(const char* name) { run_to(name, 0); }
 
 bool said(const char* name, const char* what) {
   const std::vector<uint8_t> e = read_file((std::string(name) + ".err").c_str());
@@ -394,7 +515,16 @@ int main(int argc, char** argv) {
   run("delete");
   run("stop");
   run("exit");
+  run("profile");
+  CHECK(said("profile", "vkgl: profile done") && said("profile", "profile 7 split: "));
   run("again");
+  run("late");
+  run("late-delete");
+  run("late-off");
+  run("late-query");
+  run("late-exit");
+  run_to("late-fail", 3);
+  CHECK(said("late-fail", "vkgl: STOP vkCreateGraphicsPipelines"));
   // The list of a run whose programs all came from binaries.
   remove(kList);
   run("binary-first");

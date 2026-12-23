@@ -70,6 +70,7 @@ namespace vkgl {
   X(vkFreeDescriptorSets)            \
   X(vkUpdateDescriptorSets)          \
   X(vkCreatePipelineCache)           \
+  X(vkDestroyPipelineCache)          \
   X(vkGetPipelineCacheData)          \
   X(vkCreateGraphicsPipelines)       \
   X(vkDestroyPipeline)               \
@@ -243,8 +244,24 @@ uint64_t serial();
 // open submission has not used).
 VkCommandBuffer cmd();
 VkCommandBuffer pre_cmd();
+// A draw whose pipeline a thread is still making (pipelines.h) is recorded in a command buffer of
+// its own, all but the pipeline's bind and the draw itself, which submit() adds once the
+// pipeline is there. late_begin(): between passes; cmd() is that buffer until late_end(), after
+// which the recording goes on in a further one, in order after it. The caller records a whole
+// pass up to the draw between the two and leaves it open.
+struct PipelineJob;
+struct LateDraw {
+  PipelineJob* job;
+  uint32_t count, instances, first;
+  bool indexed;
+};
+void late_begin();
+void late_end(const LateDraw& draw);
+bool late_pending();  // the open submission holds such draws
+
 // Ends the render pass and submits what is recorded; the next slot's fence is waited for when it
-// is needed. Nothing when nothing is recorded and there is nothing to signal.
+// is needed. Nothing when nothing is recorded and there is nothing to signal. Waits for the
+// pipelines of the late draws.
 void submit(VkSemaphore signal = VK_NULL_HANDLE);
 // What is recorded from here to the next submit() waits for `wait` (a swapchain image's acquire)
 // before it writes colour; what was recorded before does not.

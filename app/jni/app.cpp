@@ -4048,12 +4048,14 @@ void* run(void*) {
       const vkgl::PipelineTimes made = vkgl::take_pipeline_times();
       const vkgl::Stats& now = vkgl::stats();
       LOG("vkgl: pipelines made during the run %llu, the longest %.1f ms, all %.1f ms, %llu of "
-          "them listed; draws that waited for one being made %llu, the longest %.1f ms; draws %llu, "
+          "them listed; draws that waited for one being made %llu, the longest %.1f ms; submissions held "
+          "for one %llu, %.1f ms, the longest %.1f ms; draws %llu, "
           "render passes %llu, submissions %llu, waits for a ring slot %llu (%.1f ms), for a "
           "result %llu, descriptor sets made %llu, uploads %llu (%.1f MiB)",
           (unsigned long long)made.made, double(made.longest_ns) / 1e6, double(made.all_ns) / 1e6,
           (unsigned long long)made.listed, (unsigned long long)made.waits,
-          double(made.longest_wait_ns) / 1e6,
+          double(made.longest_wait_ns) / 1e6, (unsigned long long)made.held,
+          double(made.held_ns) / 1e6, double(made.longest_held_ns) / 1e6,
           (unsigned long long)(now.draws - before.draws),
           (unsigned long long)(now.passes - before.passes),
           (unsigned long long)(now.submits - before.submits),
