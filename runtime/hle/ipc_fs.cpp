@@ -170,10 +170,15 @@ void archive_clear_changed() { g_archive_changed = false; }
 // the NUL, descriptor (size << 14) | 2, and a guest buffer. The first unit is '/', the final
 // unit is NUL, and between them are letters, digits, '_', '-', or '.' (not at the start of a
 // component), with '/' separating components; any other unit stops with `what` in the message.
-// ASSUMPTION: these UTF-16 path bounds and character rules hold for this title; no saved page
-// lists them; flips if a saved page or the game shows another.
+// An empty component ("//") stops too, except the first one with `empty_first`: OpenFile's
+// "//<dir>/<name>" names "/<dir>/<name>". The game joins the root "/" and a name that begins
+// with '/' that way once a save exists (#304; Azahar, unchanged, answers that call with success
+// and a file handle, read through its GDB stub at the call's svc). `out` holds the path as sent.
+// ASSUMPTION: these UTF-16 path bounds and character rules hold for this title, and an empty
+// component occurs only where named above (the game was not seen to send one elsewhere or in
+// another command); no saved page lists them; flips if a saved page or the game shows another.
 void save_path_text(const char* what, uint32_t type, uint32_t size, uint32_t desc, uint32_t addr,
-                    uint32_t min_size, char* out) {
+                    uint32_t min_size, char* out, bool empty_first = false) {
   if (type != 4 || size < min_size || size > 0x200 || size % 2 != 0 ||
       desc != ((size << 14) | 2) || !guest_range_ok(addr, size))
     hle_stop("%s path type %u size %u", what, unsigned(type), unsigned(size));
@@ -189,7 +194,7 @@ void save_path_text(const char* what, uint32_t type, uint32_t size, uint32_t des
     else if (i == 0)
       ok = c == '/';
     else if (c == '/')
-      ok = out[i - 1] != '/';
+      ok = out[i - 1] != '/' || (empty_first && i == 1);
     else
       ok = letter || (c == '.' && out[i - 1] != '/');
     if (!ok)
@@ -694,8 +699,11 @@ void fs_request(uint32_t* cmd) {
       if ((flags != 1 && flags != 6) || cmd[7] != 0)
         hle_stop("OpenFile open flags 0x%x attributes 0x%x", unsigned(flags),
                  unsigned(cmd[7]));
-      char name[0x100];
-      save_path_text("OpenFile", cmd[4], cmd[5], cmd[8], cmd[9], 6, name);
+      char sent[0x100];
+      save_path_text("OpenFile", cmd[4], cmd[5], cmd[8], cmd[9], 6, sent, true);
+      // An empty first component names nothing: the file, its host path, the open-file record
+      // and the anchor all use the path without it.
+      const char* name = sent[1] == '/' ? sent + 1 : sent;
       if (!save_file_path_ok(name)) {
         if (save_path_components(name) > 2)
           hle_stop("OpenFile path %s: more than one directory level", name);
