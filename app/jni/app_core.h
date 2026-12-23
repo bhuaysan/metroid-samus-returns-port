@@ -61,6 +61,9 @@ struct DisplayTimes {
   bool frames;        // per picture: next_frame, frame_times, frame_time_supported
   bool compositor;    // compositor_timing
   bool presentation;  // present_at
+  // A picture's times are told only after later pictures were presented: a time still pending
+  // says nothing about the display then.
+  bool late = false;
 };
 // Once per run, before the first surface is used, with the EGL display's extension string. May log.
 DisplayTimes display_times(const char* egl_ext);

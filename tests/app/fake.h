@@ -171,6 +171,16 @@ void at_spawn(int* nice_calls, int* affinity_calls);
 // 10th and 11th of every 10 (counting from 1: 9, 10, 11, 19, 20, 21, ...) are shown a refresh
 // earlier, later and earlier than (1) would: an early picture, a late one, an early one.
 void present_queue(int mode);
+// A display whose present times are told late, as VK_GOOGLE_display_timing's are: a frame's time
+// is pending until `presents` later frames of its surface were swapped, and the extensions name
+// EGL_VKGL_late_present_times. 0 (the default): told when shown.
+void late_times(int presents);
+// The choreographer (vsync.h, fake_choreographer.cpp): 0 the platform has none (the default),
+// 1 a callback at every refresh of the fake display, its timelines' present times the refreshes
+// and their deadlines 8 ms before, 2 one that never calls. With 1 or 2, EGL offers no compositor
+// timing but vkgl's refresh period. `stops_after_ms` not 0: no callback from that far ahead on.
+void choreographer(int mode, int stops_after_ms = 0);
+bool has_choreographer();
 int presentation_times(int64_t* out, int max);
 // How many swaps so far were given a presentation time less than `ns` after the swap itself.
 int queue_leads_below(int64_t ns);

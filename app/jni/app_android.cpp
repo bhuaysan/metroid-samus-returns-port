@@ -1,8 +1,8 @@
 // The app's Android glue: what ties the portable core (app.cpp, app_core.h) to Android -
 // Main.java's and Input.java's native methods (JNI), the native windows of Main.java's surfaces
 // and the EGL window surfaces on them, the display's clock by
-// EGL_ANDROID_get_frame_timestamps and EGL_ANDROID_presentation_time, and the log by liblog
-// (app_log.h). The audio sink (audio.cpp), input (input.cpp) and the gyroscope (motion.cpp) are
+// EGL_ANDROID_get_frame_timestamps and EGL_ANDROID_presentation_time (on the Vulkan build the
+// deadlines from the choreographer, vsync.h), and the log by liblog (app_log.h). The audio sink (audio.cpp), input (input.cpp) and the gyroscope (motion.cpp) are
 // Android's behind their own headers.
 #include <android/log.h>
 #include <android/native_window_jni.h>
@@ -16,6 +16,7 @@
 
 #include "app_core.h"
 #include "app_log.h"
+#include "vsync.h"
 
 // app_log.h on Android: one liblog line, tag "MSR", priority INFO. The line is formatted here
 // and handed to liblog as "%s", which formats it again into its own buffer (a line longer than
@@ -34,6 +35,9 @@ namespace {
 // render thread runs.
 ANativeWindow* g_window[2];
 std::atomic<int> g_battery{-1};
+// The display clock's deadlines come from the choreographer's timelines (display_times, below).
+bool g_vsync = false;
+constexpr int kFirstVsyncMs = 200;  // how long a start waits for a callback (one every 16.7 ms)
 }  // namespace
 
 // app_core.h's windows: the native windows and EGL window surfaces on them.
@@ -43,9 +47,12 @@ EGLDisplay egl_display() { return eglGetDisplay(EGL_DEFAULT_DISPLAY); }
 bool swap(int, EGLDisplay display, EGLSurface s) { return eglSwapBuffers(display, s) == EGL_TRUE; }
 bool has_window(int i) { return g_window[i] != nullptr; }
 EGLSurface window_surface(int i, EGLDisplay display, EGLConfig config) {
+  // Back after release_window: the callbacks again, before the surface's timing is asked.
+  if (g_vsync) vsync::start(kFirstVsyncMs);
   return eglCreateWindowSurface(display, config, g_window[i], nullptr);
 }
 void release_window(int i) {
+  if (g_vsync) vsync::stop();
   if (g_window[i] != nullptr) ANativeWindow_release(g_window[i]);
   g_window[i] = nullptr;
 }
@@ -78,6 +85,25 @@ FrameTimes g_frame_times = nullptr;
 Supported g_supported = nullptr;
 Compositor g_compositor = nullptr;
 PresentationTime g_presentation_time = nullptr;
+// Where EGL has no compositor timing (the Vulkan build): the deadlines and present times are the
+// choreographer's (vsync.h), the refresh period the swapchain's (vkgl's own name).
+using RefreshPeriod = EGLBoolean (*)(EGLDisplay, EGLSurface, int64_t*);
+RefreshPeriod g_refresh = nullptr;
+
+// Starts the callbacks and says what they give; false when they give nothing.
+bool open_vsync() {
+  vsync::Timeline t;
+  if (!vsync::start(kFirstVsyncMs) || !vsync::latest(&t) || t.expected <= t.deadline) {
+    vsync::stop();
+    LOG("display clock: no frame timeline from the choreographer (AChoreographer_postVsyncCallback,"
+        " API 33): no deadline to queue against");
+    return false;
+  }
+  LOG("display clock: deadlines and present times from the app's choreographer (one vsync for both "
+      "panels): %zu timelines, the first's present %.3f ms after its deadline; refresh period from "
+      "the swapchain", t.count, double(t.expected - t.deadline) / 1e6);
+  return true;
+}
 constexpr EGLint kTimestamps = 0x3430, kCompositeDeadline = 0x3431, kCompositeInterval = 0x3432,
                  kCompositeToPresent = 0x3433;
 // platform::Stamp's tokens, in its order.
@@ -88,6 +114,7 @@ namespace platform {
 DisplayTimes display_times(const char* egl_ext) {
   g_next_id = nullptr, g_frame_times = nullptr, g_supported = nullptr;
   g_compositor = nullptr, g_presentation_time = nullptr;
+  g_refresh = nullptr, g_vsync = false;
   bool usable =
       egl_ext != nullptr && strstr(egl_ext, "EGL_ANDROID_get_frame_timestamps") != nullptr;
   if (usable) {
@@ -103,7 +130,15 @@ DisplayTimes display_times(const char* egl_ext) {
   if (pt)
     g_presentation_time =
         reinterpret_cast<PresentationTime>(eglGetProcAddress("eglPresentationTimeANDROID"));
-  return DisplayTimes{usable, g_compositor != nullptr, g_presentation_time != nullptr};
+  // vkgl (VK_GOOGLE_display_timing) tells the times only after later presents.
+  const bool late = egl_ext != nullptr && strstr(egl_ext, "EGL_VKGL_late_present_times") != nullptr;
+  if (usable && g_compositor == nullptr && g_presentation_time != nullptr) {
+    g_refresh =
+        reinterpret_cast<RefreshPeriod>(eglGetProcAddress("eglGetRefreshCycleDurationVKGL"));
+    g_vsync = g_refresh != nullptr && open_vsync();
+  }
+  return DisplayTimes{usable, g_compositor != nullptr || g_vsync, g_presentation_time != nullptr,
+                      late};
 }
 bool frame_times_on(EGLDisplay display, EGLSurface s) {
   return eglSurfaceAttrib(display, s, kTimestamps, EGL_TRUE) == EGL_TRUE;
@@ -123,6 +158,15 @@ bool frame_times(EGLDisplay display, EGLSurface s, uint64_t id, int n, const Sta
 // eglGetCompositorTimingSupportedANDROID is not asked; a name the surface does not support makes
 // the query fail ("If any error is generated the function will return EGL_FALSE").
 bool compositor_timing(EGLDisplay display, EGLSurface s, int64_t v[3]) {
+  if (g_vsync) {
+    vsync::Timeline t;
+    int64_t period = 0;
+    if (!vsync::latest(&t) || t.expected <= t.deadline ||
+        g_refresh(display, s, &period) != EGL_TRUE)
+      return false;
+    v[0] = t.deadline, v[1] = period, v[2] = t.expected - t.deadline;
+    return true;
+  }
   const EGLint names[3] = {kCompositeDeadline, kCompositeInterval, kCompositeToPresent};
   return g_compositor(display, s, 3, names, v) == EGL_TRUE;
 }

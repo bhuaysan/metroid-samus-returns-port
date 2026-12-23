@@ -84,6 +84,17 @@ int main() {
     run(r, 120, 181, 2);
     CHECK(r.last == 30);
   }
+  {  // a source that tells times late (VK_GOOGLE_display_timing: after four later presents): the
+     // app closes seconds 500 ms behind (app.cpp), so times told 300 ms late are all counted
+    counter::Rate r;
+    int shown = 0;
+    for (int k = 0; k <= 200; ++k) {  // every 2 refreshes a picture, its time 18 refreshes later
+      const int64_t now = kT0 + k * kRefresh;
+      r.advance(now - 500000000);
+      if (k >= 18 && k % 2 == 0) r.picture(kT0 + (k - 18) * kRefresh), ++shown;
+    }
+    CHECK(shown > 60 && r.last == 30);
+  }
   {  // the digits
     const int segs[10] = {6, 2, 5, 5, 4, 5, 6, 3, 7, 6};
     for (int d = 0; d < 10; ++d) CHECK(__builtin_popcount(counter::kSegments[d]) == segs[d]);

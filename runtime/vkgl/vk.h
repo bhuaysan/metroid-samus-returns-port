@@ -121,7 +121,8 @@ namespace vkgl {
   X(vkQueuePresentKHR)
 // Only with VK_GOOGLE_display_timing.
 #define VKGL_TIMING_FUNCTIONS(X)     \
-  X(vkGetPastPresentationTimingGOOGLE)
+  X(vkGetPastPresentationTimingGOOGLE) \
+  X(vkGetRefreshCycleDurationGOOGLE)
 
 // Only with VK_EXT_transform_feedback.
 #define VKGL_XFB_FUNCTIONS(X)            \

@@ -139,6 +139,7 @@ target_compile_options(app_t_linux_clock PRIVATE -Wall -Wextra -Werror -fno-exce
 set_target_properties(app_t_linux_clock PROPERTIES OUTPUT_NAME t_linux_clock
                       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
 add_executable(app_t_linux_core tests/app/t_linux_core.cpp tests/app/fake_platform.cpp
+               tests/app/fake_choreographer.cpp
                tests/app/fake_audio.cpp app/jni/app.cpp
                app/linux/platform_linux.cpp app/linux/kms.cpp app/linux/standins.cpp
                app/linux/audio_alsa.cpp app/jni/input_core.cpp app/linux/text.cpp
@@ -249,6 +250,7 @@ function(add_app_t_app target out)
   add_executable(${target} tests/app/t_app.cpp app/jni/app.cpp app/jni/app_android.cpp
                  app/jni/audio.cpp app/jni/input.cpp app/jni/input_core.cpp app/jni/motion.cpp
                  app/jni/motion_core.cpp app/jni/import.cpp romtool/src/romtool.cpp
+                 app/jni/vsync.cpp tests/app/fake_choreographer.cpp
                  tests/app/fake_audio.cpp tests/app/fake_platform.cpp tests/app/fake_sensor.cpp
                  app/linux/text.cpp runtime/guest/title.cpp)
   target_include_directories(${target} PRIVATE tests/app/fake tests/app app/jni romtool/src

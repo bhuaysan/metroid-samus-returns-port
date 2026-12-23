@@ -60,7 +60,13 @@ PipelinesAhead pipelines_ahead();
 struct HeadlessWindow {
   uint32_t width, height;
   bool lost;  // the next acquire answers as for a surface that is gone
+  // Set at each present: the display time asked for with it (0: none).
+  int64_t asked = 0;
 };
+
+// For the tests: eglPresentationTimeANDROID on a window surface also where the driver has no
+// display timing and eglGetProcAddress does not offer it.
+void ask_present_time(void* egl_surface, int64_t time);
 
 // For the tests: glReadPixels of a window gives the rows as the display takes them (the top one
 // first) instead of GL's (the bottom one first).
