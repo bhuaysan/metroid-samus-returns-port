@@ -918,19 +918,19 @@ PY
     else
       echo "FAIL: --measure's fault shape (exit $msr, $ms0r, counts $ms_ok):"; grep -a '^guest: MEASURE faults\|^debug:' "$FIX/guest-measure-shape.txt" | tail -n 5; fail=1
     fi
-    # --lever 16, the write tracking's counters (capture_shape.h): a calibration line, the kernel
+    # --lever 256, the write tracking's counters (capture_shape.h): a calibration line, the kernel
     # line and a report per 100 frames; the recording is that of the run without it.
     rm -rf "$FIX/cap-tr"
     set +e
-    sh tools/run-guest.sh "$FIX/guest/f_dsp_frame_count.elf" 60 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 400 --capture "$FIX/cap-tr" --lever 16 >"$FIX/guest-track.txt" 2>&1; trr=$?
+    sh tools/run-guest.sh "$FIX/guest/f_dsp_frame_count.elf" 60 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 400 --capture "$FIX/cap-tr" --lever 256 >"$FIX/guest-track.txt" 2>&1; trr=$?
     set -e
     if [ "$trr" -eq 4 ] && grep -aq '^guest: TRACK calibration: ' "$FIX/guest-track.txt" &&
        grep -aq '^guest: TRACK kernel ' "$FIX/guest-track.txt" &&
        [ "$(grep -ac '^guest: TRACK frames [0-9]*-[0-9]*, per frame: ' "$FIX/guest-track.txt")" -ge 3 ] &&
        cmp -s "$FIX/cap-tr/capture.bin" "$FIX/cap-md/capture.bin"; then
-      echo "ok:   --lever 16 counts the write tracking every 100 frames and changes no record"
+      echo "ok:   --lever 256 counts the write tracking every 100 frames and changes no record"
     else
-      echo "FAIL: --lever 16 (exit $trr):"; grep -a '^guest: ' "$FIX/guest-track.txt" | cut -c1-160 | tail -n 6; fail=1
+      echo "FAIL: --lever 256 (exit $trr):"; grep -a '^guest: ' "$FIX/guest-track.txt" | cut -c1-160 | tail -n 6; fail=1
     fi
     # A write fault unguards pages ahead of it and the re-guard bridges the guarded pages between
     # two runs, and stops at a freed or read-only page.

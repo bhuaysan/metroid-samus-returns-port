@@ -175,7 +175,7 @@ void bit_set(uint32_t* set, uint32_t i) { set[i >> 5] |= 1u << (i & 31); }
 void bit_clear(uint32_t* set, uint32_t i) { set[i >> 5] &= ~(1u << (i & 31)); }
 
 // The write-fault path, the records unchanged. Measured on the RG DS in play (issue #295, --lever
-// 16): a write fault costs about 50 us (the trap and the signal about 20, the mprotect that lets
+// 256): a write fault costs about 50 us (the trap and the signal about 20, the mprotect that lets
 // the write through about 30), comparing a 4 KiB page about 4 to 6 us, and an mprotect costs about
 // the same for one page or thirty. So a fault opens the pages that are likely to be written soon,
 // and no others: a page opened and not written costs a compare.
