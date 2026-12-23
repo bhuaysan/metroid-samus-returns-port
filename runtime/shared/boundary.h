@@ -932,6 +932,27 @@ inline void set_state(Map& m, uint32_t state, int32_t code) {
 
 enum class Publish { kOk, kStop, kGone };
 
+// The slot header and the counters of part `i` of the `parts` of frame k (`n` of the record's
+// `size` bytes), whose bytes already lie in the next slot. The guest's, once it knows that slot
+// free.
+inline void publish_part(Map& m, uint32_t k, uint32_t i, uint32_t parts, uint32_t n, uint32_t size) {
+  Control& c = *m.control;
+  const uint32_t p = __atomic_load_n(&c.part_seq, __ATOMIC_RELAXED);  // the guest's own word
+  SlotHeader* h = reinterpret_cast<SlotHeader*>(slot(m, p));
+  h->seq = k;
+  h->bytes_used = n;
+  h->part = i;
+  h->parts = parts;
+  h->frame_bytes = size;
+  // The time it becomes readable, after the bytes and any wait for a free slot.
+  struct timespec now;
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  h->publish_ns = uint64_t(now.tv_sec) * 1000000000ull + uint64_t(now.tv_nsec);
+  if (i + 1 == parts) store(c.frame_seq, k + 1);   // before the last part's count ("Parts")
+  store(c.part_seq, p + 1);  // release: the slot's bytes are visible before the count
+  signal(c.guest_signal);
+}
+
 // Publishes frame k (the frame record `record` of `size` bytes, k frames published before it), in
 // parts when it is larger than a slot ("Parts" above). While the ring is full it waits for the app
 // (back-pressure: the guest waits on it only when the ring is full, which paces a guest that runs
@@ -954,23 +975,96 @@ inline Publish publish(Map& m, uint32_t k, const void* record, uint32_t size) {
       }
     }
     const uint32_t at = i * kPartBytes, n = i + 1 < parts ? kPartBytes : size - at;
-    uint8_t* s = slot(m, p);
-    SlotHeader* h = reinterpret_cast<SlotHeader*>(s);
-    memcpy(s + kSlotHeaderBytes, bytes + at, n);
-    h->seq = k;
-    h->bytes_used = n;
-    h->part = i;
-    h->parts = parts;
-    h->frame_bytes = size;
-    // The time it becomes readable, after the copy and any wait for a free slot.
-    struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    h->publish_ns = uint64_t(now.tv_sec) * 1000000000ull + uint64_t(now.tv_nsec);
-    if (i + 1 == parts) store(c.frame_seq, k + 1);   // before the last part's count ("Parts")
-    store(c.part_seq, p + 1);  // release: the slot's bytes are visible before the count
-    signal(c.guest_signal);
+    memcpy(slot(m, p) + kSlotHeaderBytes, bytes + at, n);
+    publish_part(m, k, i, parts, n, size);
   }
   return Publish::kOk;
+}
+
+// --- a record built in its slot ----------------------------------------------------------------
+// The guest builds a frame's record where it will be read, when it can: in the slot its publish
+// takes, so that publishing copies nothing.
+
+// The room for a part's bytes (kPartBytes) in the slot the next publish takes, when that slot is
+// free now; else nullptr. Never waits. The guest alone writes part_seq and the app alone
+// part_done, which only grows: a slot seen free stays free until the guest publishes into it. The
+// app reads no slot part_seq does not cover (next(), peek()), so it never sees what is built
+// there. The load of part_done is an acquire, as in publish(): the app's reads of the slot are
+// over before the guest writes it.
+inline uint8_t* free_slot(const Map& m) {
+  const Control& c = *m.control;
+  const uint32_t p = __atomic_load_n(&c.part_seq, __ATOMIC_RELAXED);  // the guest's own word
+  if (p - load(c.part_done) >= kFrameSlots) return nullptr;
+  return slot(m, p) + kSlotHeaderBytes;
+}
+
+// Publishes frame k, whose record of `size` bytes (at most kPartBytes) was built at free_slot()'s
+// address. Nothing was published since, so the slot is still the next one and free: no wait.
+// kStop, and nothing published, when the app asked the guest to end, as publish().
+inline Publish publish_in_slot(Map& m, uint32_t k, uint32_t size) {
+  if (load(m.control->app_request) == kStop) return Publish::kStop;
+  publish_part(m, k, 0, 1, size, size);
+  return Publish::kOk;
+}
+
+// The guest's frame record while it is built: in the next slot when that is free at the record's
+// start and the record stays within one part, else in a buffer of the guest's own (published by
+// publish()). The buffer is kept from frame to frame and ends with the process.
+struct Record {
+  uint8_t* data = nullptr;  // the record: in the slot, or `own`
+  uint32_t used = 0;        // its bytes so far
+  uint32_t room = 0;        // what `data` holds
+  bool in_slot = false;
+  uint8_t* own = nullptr;
+  uint32_t own_bytes = 0;
+};
+
+// Begins an empty record; `m` may be unattached (no --boundary): the buffer then.
+inline void record_begin(const Map& m, Record& r) {
+  uint8_t* s = m.control != nullptr ? free_slot(m) : nullptr;
+  r.in_slot = s != nullptr;
+  r.data = r.in_slot ? s : r.own;
+  r.room = r.in_slot ? kPartBytes : r.own_bytes;
+  r.used = 0;
+}
+
+// Appends `size` bytes; nullptr, or why it cannot. A record that outgrows its slot moves to the
+// buffer, what was built so far first; the slot is then written again by publish(), as the first
+// of the frame's parts.
+inline const char* record_put(Record& r, const void* bytes, uint32_t size) {
+  if (size > r.room - r.used) {
+    const uint64_t need = uint64_t(r.used) + size;
+    if (need > r.own_bytes) {
+      uint32_t want = r.own_bytes == 0 ? 0x10000 : r.own_bytes;
+      while (want < need) {
+        if (want > 0x80000000u) return "a frame record is larger than 2 GiB";
+        want *= 2;
+      }
+      uint8_t* grown = static_cast<uint8_t*>(realloc(r.own, want));
+      if (grown == nullptr) return "out of memory";
+      r.own = grown;
+      r.own_bytes = want;
+    }
+    if (r.in_slot) memcpy(r.own, r.data, r.used);
+    r.in_slot = false;
+    r.data = r.own;
+    r.room = r.own_bytes;
+  }
+  memcpy(r.data + r.used, bytes, size);
+  r.used += size;
+  return nullptr;
+}
+
+// Publishes the record as frame k: in place, or as publish() does with the buffer. The record is
+// empty afterwards, so that nothing is appended to a slot the app may be reading.
+inline Publish record_publish(Map& m, uint32_t k, Record& r) {
+  const Publish published =
+      r.in_slot ? publish_in_slot(m, k, r.used) : publish(m, k, r.data, r.used);
+  r.in_slot = false;
+  r.data = r.own;
+  r.room = r.own_bytes;
+  r.used = 0;
+  return published;
 }
 
 // --- audio ------------------------------------------------------------------------------------
