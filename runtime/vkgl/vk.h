@@ -151,6 +151,7 @@ struct Device {
   VkPhysicalDevice physical;
   VkDevice device;
   VkQueue queue;
+  VkQueue present;  // the family's second queue where it has one, else `queue`
   uint32_t family;
   VkPhysicalDeviceProperties props;
   VkPhysicalDeviceMemoryProperties memory;
@@ -224,7 +225,10 @@ void transition(VkCommandBuffer cmd, Image* image, VkImageLayout layout,
 
 // --- the ring of submissions ---------------------------------------------------------------------
 
-constexpr uint32_t kSlots = 4;
+// Submissions in flight. A frame makes three or four (a part of the passes, each window's swap),
+// and two frames are recorded ahead of the GPU: with 4 the drawing thread waited for a slot
+// 2.4 ms a frame on the RG DS.
+constexpr uint32_t kSlots = 8;
 
 // The serial of the open submission, from 1.
 uint64_t serial();
@@ -241,6 +245,9 @@ void submit_after(VkSemaphore wait);
 // Held around every use of the queue: the surfaces can be made and destroyed by another thread
 // than the one that draws.
 std::mutex& queue_mutex();
+std::mutex& present_mutex();  // the same one when there is one queue
+// Waits until the presents handed to the presenting thread have been made (window.cpp).
+void drain_presents();
 // A line about an error or the device, on stderr, and in logcat on Android.
 void say(const char* format, ...) __attribute__((format(printf, 1, 2)));
 // Submits when needed and waits until submission `s` has run.

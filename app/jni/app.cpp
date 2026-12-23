@@ -81,6 +81,9 @@
 #include "app_log.h"
 #include "ledger.h"
 #include "app_core.h"
+#ifdef MSR_VULKAN
+#include "vkgl.h"
+#endif
 
 extern char** environ;
 
@@ -3485,6 +3488,22 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   free(work);
 }
 
+#ifdef MSR_VULKAN
+Run* g_vk_run = nullptr;  // the run the render thread plays, for vk_stopped()
+
+// vkgl ends the process by name (a call or a case it does not have, a lost device): the run's END
+// line and its log are written first, as a run that fails leaves them.
+void vk_stopped(const char* why) {
+  char line[2300];
+  snprintf(line, sizeof line, "END STOP: %s", why);
+  LOG("%s", line);
+  if (g_vk_run == nullptr) return;
+  char path[1300];
+  write_log(*g_vk_run, line, "the app's END line", path, sizeof path);
+  if (g_vk_run->child > 0 && !g_vk_run->exited) kill(g_vk_run->child, SIGKILL);
+}
+#endif
+
 // Ends whatever play got as far as, then logs the END line with why the run ended.
 // how long finish waits for a guest to end by itself - after its own stop, or after
 // the app asked it to stop - before it kills it. A guest that is asked ends at its next publish
@@ -3667,6 +3686,18 @@ void* run(void*) {
   DisplayClock clock;
 // --- EGL: one context, a window surface per display --------------------------------------
   EGLDisplay display = platform::egl_display();
+#ifdef MSR_VULKAN
+  LOG("renderer: Vulkan (runtime/vkgl)");
+  // The pipelines of earlier runs, beside the program binaries (play() makes the directory).
+  {
+    char cache[1300];
+    snprintf(cache, sizeof cache, "%s/shader-cache/pipelines.vk", g_opt.files);
+    vkgl::set_pipeline_cache(cache);
+  }
+  vkgl::set_stop_handler(vk_stopped);
+#else
+  LOG("renderer: OpenGL ES");
+#endif
   eglInitialize(display, nullptr, nullptr);
   const EGLint config_attribs[] = {EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT, EGL_SURFACE_TYPE,
                                    EGL_WINDOW_BIT,      EGL_RED_SIZE,        8,
@@ -3859,8 +3890,34 @@ void* run(void*) {
   for (;;) {
     Run r;
     snprintf(r.from, sizeof r.from, "%s", from);
+#ifdef MSR_VULKAN
+    g_vk_run = &r;
+    vkgl::take_pipeline_times();
+    const vkgl::Stats before = vkgl::stats();
+#endif
     play(r, display, context, screen, program, vao, gpu_timer, clock);
     finish(r);
+#ifdef MSR_VULKAN
+    g_vk_run = nullptr;
+    {
+      const vkgl::PipelineTimes made = vkgl::take_pipeline_times();
+      const vkgl::Stats& now = vkgl::stats();
+      LOG("vkgl: pipelines made during the run %llu, the longest %.1f ms, all %.1f ms; draws %llu, "
+          "render passes %llu, submissions %llu, waits for a ring slot %llu (%.1f ms), for a "
+          "result %llu, descriptor sets made %llu, uploads %llu (%.1f MiB)",
+          (unsigned long long)made.made, double(made.longest_ns) / 1e6, double(made.all_ns) / 1e6,
+          (unsigned long long)(now.draws - before.draws),
+          (unsigned long long)(now.passes - before.passes),
+          (unsigned long long)(now.submits - before.submits),
+          (unsigned long long)(now.ring_waits - before.ring_waits),
+          double(now.ring_wait_ns - before.ring_wait_ns) / 1e6,
+          (unsigned long long)(now.finishes - before.finishes),
+          (unsigned long long)(now.descriptor_sets - before.descriptor_sets),
+          (unsigned long long)(now.uploads - before.uploads),
+          double(now.upload_bytes - before.upload_bytes) / 1048576.0);
+      vkgl::save_pipeline_cache();
+    }
+#endif
     if (r.session != nullptr) {
       // What draw-once did (runtime/pica/replay/once.h, lever bit 7 turns it off).
       const once::Counts& c = session_once_counts(r.session);

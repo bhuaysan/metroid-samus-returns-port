@@ -109,6 +109,7 @@ void print_stats() {
 void at_exit() {
   if (dev.device == VK_NULL_HANDLE) return;
   finish();
+  drain_presents();
   vk.vkDeviceWaitIdle(dev.device);  // the end of the process: the only one
   save_pipeline_cache();
   const char* env = getenv("VKGL_STATS");
@@ -296,9 +297,10 @@ bool open_once(const char** why) {
     *tail = &on_xfb, tail = &on_xfb.pNext;
   }
 
-  const float priority = 1.0f;
+  const float priority[2] = {1.0f, 1.0f};
+  const uint32_t queues = family[dev.family].queueCount > 1 ? 2 : 1;
   VkDeviceQueueCreateInfo qc = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
-  qc.queueFamilyIndex = dev.family, qc.queueCount = 1, qc.pQueuePriorities = &priority;
+  qc.queueFamilyIndex = dev.family, qc.queueCount = queues, qc.pQueuePriorities = priority;
   VkDeviceCreateInfo dc = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
   dc.pNext = &on;
   dc.queueCreateInfoCount = 1, dc.pQueueCreateInfos = &qc;
@@ -321,6 +323,7 @@ bool open_once(const char** why) {
   }
 #undef VKGL_LOAD
   vk.vkGetDeviceQueue(dev.device, dev.family, 0, &dev.queue);
+  vk.vkGetDeviceQueue(dev.device, dev.family, queues - 1, &dev.present);
   make_layouts();
   make_cache();
   // One barrier submitted and waited for before at_exit() is registered: a layer's statics that
@@ -837,6 +840,10 @@ uint64_t time_result(uint32_t pair) {
 }
 
 std::mutex& queue_mutex() { return g_queue_mu; }
+std::mutex& present_mutex() {
+  static std::mutex second;
+  return dev.present == dev.queue ? g_queue_mu : second;
+}
 
 void submit_after(VkSemaphore wait) {
   Slot& s = open();

@@ -3,6 +3,9 @@
 
 #include <string.h>
 
+#include <condition_variable>
+#include <thread>
+
 #include "state.h"
 
 #ifdef __ANDROID__
@@ -29,6 +32,10 @@ struct Window {
   uint32_t acquire_at = 0;
   int current = -1;  // the acquired image
   bool lost = false, stale = false;
+  // The presenting thread's, under its mutex: presents handed to it and not made yet, and what
+  // the made ones answered.
+  uint32_t pending = 0;
+  bool present_stale = false, present_lost = false;
   VkPresentModeKHR mode = VK_PRESENT_MODE_FIFO_KHR;
   // Display times: the pictures swapped are numbered from 1; `at` is the next one's asked time.
   uint32_t swaps = 0, newest = 0;  // the newest id a time has come back for
@@ -45,6 +52,78 @@ namespace {
 const HeadlessWindow* headless(const Window& w) { return static_cast<HeadlessWindow*>(w.native); }
 #endif
 
+// Presents on a thread of their own: vkQueuePresentKHR returns only when the GPU has done what
+// the picture waits for on some drivers (the RG DS's Mali: 5 ms a present on average, 1.2 ms with
+// the queue idle before), which the drawing thread must not wait for. A swapchain is used by one
+// thread at a time: the drawing thread waits for a window's presents before it touches it again.
+struct Present {
+  Window* w;
+  VkSemaphore wait;
+  uint32_t index, id;
+  uint64_t at;
+};
+struct Presenter {
+  std::mutex mu;
+  std::condition_variable work, done;
+  Present ring[16];
+  uint32_t head = 0, count = 0, pending = 0;
+};
+Presenter* g_presenter = nullptr;  // made with the first window, never destroyed
+
+void present_one(const Present& p) {
+  VkPresentInfoKHR info = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+  info.waitSemaphoreCount = 1, info.pWaitSemaphores = &p.wait;
+  info.swapchainCount = 1, info.pSwapchains = &p.w->chain, info.pImageIndices = &p.index;
+  VkPresentTimeGOOGLE time = {p.id, p.at};
+  VkPresentTimesInfoGOOGLE times = {VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE};
+  times.swapchainCount = 1, times.pTimes = &time;
+  if (dev.display_timing) info.pNext = &times;
+  VkResult r;
+  {
+    std::lock_guard<std::mutex> lock(present_mutex());
+    r = vk.vkQueuePresentKHR(dev.present, &info);
+  }
+  std::lock_guard<std::mutex> lock(g_presenter->mu);
+  if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) {
+    p.w->present_stale = true;
+  } else if (r != VK_SUCCESS) {
+    say("vkgl: vkQueuePresentKHR failed with VkResult %d", int(r));
+    p.w->present_lost = true;
+  }
+}
+
+void present_loop() {
+  Presenter& q = *g_presenter;
+  std::unique_lock<std::mutex> lock(q.mu);
+  for (;;) {
+    q.work.wait(lock, [&q] { return q.count != 0; });
+    const Present p = q.ring[q.head];
+    q.head = (q.head + 1) % 16, --q.count;
+    lock.unlock();
+    present_one(p);
+    lock.lock();
+    --p.w->pending, --q.pending;
+    q.done.notify_all();
+  }
+}
+
+void hand_over(const Present& p) {
+  Presenter& q = *g_presenter;
+  std::unique_lock<std::mutex> lock(q.mu);
+  q.done.wait(lock, [&q] { return q.count < 16; });
+  q.ring[(q.head + q.count) % 16] = p;
+  ++q.count, ++q.pending, ++p.w->pending;
+  q.work.notify_one();
+}
+
+// Waits for the window's presents and takes what they answered.
+void wait_presented(Window* w) {
+  std::unique_lock<std::mutex> lock(g_presenter->mu);
+  g_presenter->done.wait(lock, [w] { return w->pending == 0; });
+  w->stale |= w->present_stale, w->lost |= w->present_lost;
+  w->present_stale = w->present_lost = false;
+}
+
 VkSemaphore make_semaphore() {
   VkSemaphoreCreateInfo ci = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
   VkSemaphore s;
@@ -52,9 +131,14 @@ VkSemaphore make_semaphore() {
   return s;
 }
 
+// Both queues idle; the window's presents have been made.
 void wait_queue() {
-  std::lock_guard<std::mutex> lock(queue_mutex());
-  check(vk.vkQueueWaitIdle(dev.queue), "vkQueueWaitIdle");
+  {
+    std::lock_guard<std::mutex> lock(queue_mutex());
+    check(vk.vkQueueWaitIdle(dev.queue), "vkQueueWaitIdle");
+  }
+  std::lock_guard<std::mutex> lock(present_mutex());
+  if (dev.present != dev.queue) check(vk.vkQueueWaitIdle(dev.present), "vkQueueWaitIdle");
 }
 
 // The views and semaphores of the swapchain's images; the queue is idle.
@@ -181,6 +265,12 @@ void take_times(Window* w) {
 
 }  // namespace
 
+void drain_presents() {
+  if (g_presenter == nullptr) return;
+  std::unique_lock<std::mutex> lock(g_presenter->mu);
+  g_presenter->done.wait(lock, [] { return g_presenter->pending == 0; });
+}
+
 Window* window_create(void* native, WindowError* error) {
   *error = WindowError::kAlloc;
   if (!dev.swapchain) {
@@ -189,6 +279,11 @@ Window* window_create(void* native, WindowError* error) {
   }
   *error = WindowError::kNativeWindow;
   if (native == nullptr) return nullptr;
+  static std::once_flag once;
+  std::call_once(once, [] {
+    g_presenter = new Presenter;
+    std::thread(present_loop).detach();
+  });
   Window* w = new Window;
   w->native = native;
 #ifdef __ANDROID__
@@ -215,6 +310,7 @@ Window* window_create(void* native, WindowError* error) {
 
 void window_destroy(Window* w) {
   if (w->chain != VK_NULL_HANDLE) {
+    wait_presented(w);
     wait_queue();
     drop_images(w);
     vk.vkDestroySwapchainKHR(dev.device, w->chain, nullptr);
@@ -230,6 +326,7 @@ void window_size(const Window* w, int* width, int* height) {
 
 Image* window_image(Window* w) {
   if (w->current >= 0) return &w->image[w->current];
+  wait_presented(w);
   if (w->lost) return nullptr;
 #ifndef __ANDROID__
   if (headless(*w)->lost) {
@@ -277,26 +374,8 @@ bool window_swap(Window* w) {
              VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0, false);
   submit(w->presented[index]);
   w->current = -1;
-  VkPresentInfoKHR info = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
-  info.waitSemaphoreCount = 1, info.pWaitSemaphores = &w->presented[index];
-  info.swapchainCount = 1, info.pSwapchains = &w->chain, info.pImageIndices = &index;
-  VkPresentTimeGOOGLE time = {++w->swaps, uint64_t(w->at)};
-  VkPresentTimesInfoGOOGLE times = {VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE};
-  times.swapchainCount = 1, times.pTimes = &time;
-  if (dev.display_timing) info.pNext = &times;
+  hand_over({w, w->presented[index], index, ++w->swaps, uint64_t(w->at)});
   w->at = 0;
-  VkResult r;
-  {
-    std::lock_guard<std::mutex> lock(queue_mutex());
-    r = vk.vkQueuePresentKHR(dev.queue, &info);
-  }
-  if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) {
-    w->stale = true;
-  } else if (r != VK_SUCCESS) {
-    say("vkgl: vkQueuePresentKHR failed with VkResult %d", int(r));
-    w->lost = true;
-    return false;
-  }
   return true;
 }
 
@@ -329,6 +408,7 @@ uint64_t window_next_frame(const Window* w) { return uint64_t(w->swaps) + 1; }
 void window_present_at(Window* w, int64_t time) { w->at = time; }
 
 Shown window_present_time(Window* w, uint64_t id, int64_t* time) {
+  wait_presented(w);
   take_times(w);
   if (id == 0 || id > w->swaps) return Shown::kGone;
   const auto& s = w->shown[id % kTimes];
