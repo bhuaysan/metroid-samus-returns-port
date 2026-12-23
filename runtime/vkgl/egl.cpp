@@ -310,6 +310,13 @@ EGLBoolean frame_timestamps(EGLDisplay, EGLSurface surface, uint64_t id, EGLint 
     values[i] = shown == Shown::kKnown ? time : EGL_TIMESTAMP_PENDING_ANDROID;
   return EGL_TRUE;
 }
+// vkgl's own name: the display's refresh period (window.h), for an app that has its deadlines
+// from elsewhere (app/jni/vsync.h), the compositor's timing being EGL's alone.
+EGLBoolean refresh_duration(EGLDisplay, EGLSurface surface, int64_t* ns) {
+  Window* w = timed_window(surface);
+  if (w == nullptr) return fail(EGL_BAD_SURFACE);
+  return window_refresh(w, ns) ? EGL_TRUE : fail(EGL_BAD_ACCESS);
+}
 EGLBoolean presentation_time(EGLDisplay, EGLSurface surface, EGLnsecsANDROID time) {
   Window* w = timed_window(surface);
   if (w == nullptr) return fail(EGL_BAD_SURFACE);
@@ -318,6 +325,12 @@ EGLBoolean presentation_time(EGLDisplay, EGLSurface surface, EGLnsecsANDROID tim
 }
 
 }  // namespace
+
+namespace vkgl {
+void ask_present_time(void* egl_surface, int64_t time) {
+  presentation_time(EGL_NO_DISPLAY, egl_surface, time);
+}
+}  // namespace vkgl
 
 __eglMustCastToProperFunctionPointerType eglGetProcAddress(const char* name) {
   // The names glcompat.h asks a 3.1 context for, each the core function.
@@ -343,6 +356,7 @@ __eglMustCastToProperFunctionPointerType eglGetProcAddress(const char* name) {
       {"eglGetFrameTimestampSupportedANDROID", reinterpret_cast<Fn>(&frame_timestamp_supported)},
       {"eglGetFrameTimestampsANDROID", reinterpret_cast<Fn>(&frame_timestamps)},
       {"eglPresentationTimeANDROID", reinterpret_cast<Fn>(&presentation_time)},
+      {"eglGetRefreshCycleDurationVKGL", reinterpret_cast<Fn>(&refresh_duration)},
   };
   if (dev.display_timing)
     for (const Entry& e : kTiming)

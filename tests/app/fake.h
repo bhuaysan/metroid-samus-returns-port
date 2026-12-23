@@ -175,6 +175,12 @@ void present_queue(int mode);
 // is pending until `presents` later frames of its surface were swapped, and the extensions name
 // EGL_VKGL_late_present_times. 0 (the default): told when shown.
 void late_times(int presents);
+// The choreographer (vsync.h, fake_choreographer.cpp): 0 the platform has none (the default),
+// 1 a callback at every refresh of the fake display, its timelines' present times the refreshes
+// and their deadlines 8 ms before, 2 one that never calls. With 1 or 2, EGL offers no compositor
+// timing but vkgl's refresh period. `stops_after_ms` not 0: no callback from that far ahead on.
+void choreographer(int mode, int stops_after_ms = 0);
+bool has_choreographer();
 int presentation_times(int64_t* out, int max);
 // How many swaps so far were given a presentation time less than `ns` after the swap itself.
 int queue_leads_below(int64_t ns);

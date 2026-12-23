@@ -33,6 +33,9 @@ void window_leave(Window* w);
 // further present it may stay pending.
 uint64_t window_next_frame(const Window* w);
 void window_present_at(Window* w, int64_t time);
+// The display's refresh period for the window's swapchain (vkGetRefreshCycleDurationGOOGLE), as
+// the driver said when the swapchain was made; false without it.
+bool window_refresh(const Window* w, int64_t* ns);
 enum class Shown { kKnown, kPending, kGone };
 Shown window_present_time(Window* w, uint64_t id, int64_t* time);
 

@@ -47,6 +47,23 @@ glslang comes from the NDK (`sources/third_party/shaderc/third_party/glslang`), 
 and the host's build already need: `runtime/vkgl/shader.cmake` for the host,
 `tools/build-glslang.sh <out-dir>` for the device. Nothing of it is copied into this repository.
 
+## Display times
+
+vkgl offers `eglPresentationTimeANDROID` and the frame timestamps' present time over
+`VK_GOOGLE_display_timing`; the compositor's timing has no counterpart there. The app then takes
+each picture's deadline and present time from the choreographer's frame timelines
+(`app/jni/vsync.h`, API 33) and the refresh period from the swapchain
+(`eglGetRefreshCycleDurationVKGL`, vkgl's own name), and queues as it did with EGL's. Without a
+timeline nothing is queued: no deadline is made up.
+
+On the RG DS (2026-12-23):
+
+- The driver tells a picture's present time only after later presents: four, for 900 of 906
+  pictures (5 to 7 for the others), 120 to 230 ms after the swap. A pending time therefore says
+  nothing about the display, and vkgl says so (`EGL_VKGL_late_present_times`).
+- The choreographer is the app's, one for both panels. The bottom panel's presents came on the
+  same refreshes as the top's: +0.001 and +0.002 ms apart in the mean of two runs.
+
 ## Conventions
 
 - **Rows.** GL's row 0 of a framebuffer is the first row in the image's memory, and so is

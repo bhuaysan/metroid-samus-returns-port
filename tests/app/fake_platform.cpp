@@ -632,6 +632,15 @@ EGLBoolean fake_presentation_time(EGLDisplay, EGLSurface s, int64_t t) {
   g_requested.push_back(t);
   return EGL_TRUE;
 }
+EGLBoolean fake_refresh_duration(EGLDisplay, EGLSurface s, int64_t* ns) {
+  std::lock_guard<std::mutex> l(g_egl_mu);
+  if (g_live_surfaces.count(s) == 0) {
+    ++g_misuse;
+    return EGL_FALSE;
+  }
+  *ns = kRefresh;
+  return EGL_TRUE;
+}
 } // namespace
 // GL_EXT_disjoint_timer_query's entry points, with fake::timer(1) or (2): the queries
 // give no results (never available); with (2) the begin sets GL_INVALID_OPERATION, as a driver
@@ -659,11 +668,14 @@ __eglMustCastToProperFunctionPointerType eglGetProcAddress(const char* name) {
       return reinterpret_cast<F>(fake_frame_timestamps);
     if (strcmp(name, "eglGetFrameTimestampSupportedANDROID") == 0)
       return reinterpret_cast<F>(fake_timestamp_supported);
-    if (g_present_queue.load() != 0 && strcmp(name, "eglGetCompositorTimingANDROID") == 0)
+    if (g_present_queue.load() != 0 && !fake::has_choreographer() &&
+        strcmp(name, "eglGetCompositorTimingANDROID") == 0)
       return reinterpret_cast<F>(fake_compositor_timing);
     if (g_present_queue.load() != 0 && strcmp(name, "eglPresentationTimeANDROID") == 0)
       return reinterpret_cast<F>(fake_presentation_time);
   }
+  if (fake::has_choreographer() && strcmp(name, "eglGetRefreshCycleDurationVKGL") == 0)
+    return reinterpret_cast<F>(fake_refresh_duration);
   if (g_timer.load() == 0) return nullptr;
   if (strcmp(name, "glGenQueriesEXT") == 0) return reinterpret_cast<F>(fake_gen_queries);
   if (strcmp(name, "glBeginQueryEXT") == 0) return reinterpret_cast<F>(fake_begin_query);

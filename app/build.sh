@@ -65,6 +65,7 @@ fi
   -I romtool/src -DROMTOOL_NO_MAIN -Wl,--no-undefined \
   -o "$OUT/libmsr.unstripped.so" app/jni/app.cpp app/jni/app_android.cpp app/jni/audio.cpp \
   app/jni/input.cpp app/jni/input_core.cpp app/jni/motion.cpp app/jni/motion_core.cpp \
+  app/jni/vsync.cpp app/jni/vsync_android.cpp \
   app/jni/import.cpp romtool/src/romtool.cpp app/jni/shaders.cpp app/jni/shader_link.cpp \
   app/linux/text.cpp runtime/guest/title.cpp $PICA \
   $GL_LIBS -landroid -llog -laaudio -static-libstdc++

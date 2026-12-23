@@ -40,6 +40,7 @@ struct Window {
   // Display times: the pictures swapped are numbered from 1; `at` is the next one's asked time.
   uint32_t swaps = 0, newest = 0;  // the newest id a time has come back for
   int64_t at = 0;
+  int64_t refresh = 0;  // the display's refresh period, 0: not told
   struct {
     uint32_t id;
     int64_t time;
@@ -78,6 +79,9 @@ void present_one(const Present& p) {
   VkPresentTimesInfoGOOGLE times = {VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE};
   times.swapchainCount = 1, times.pTimes = &time;
   if (dev.display_timing) info.pNext = &times;
+#ifndef __ANDROID__
+  static_cast<HeadlessWindow*>(p.w->native)->asked = int64_t(p.at);
+#endif
   VkResult r;
   {
     std::lock_guard<std::mutex> lock(present_mutex());
@@ -243,6 +247,12 @@ bool make_chain(Window* w, WindowError* error) {
   for (VkSemaphore& s : w->acquired) s = make_semaphore();
   w->width = size.width, w->height = size.height;
   w->current = -1, w->stale = false;
+  w->refresh = 0;
+  if (dev.display_timing) {
+    VkRefreshCycleDurationGOOGLE cycle = {};
+    if (vk.vkGetRefreshCycleDurationGOOGLE(dev.device, chain, &cycle) == VK_SUCCESS)
+      w->refresh = int64_t(cycle.refreshDuration);
+  }
   *error = WindowError::kNone;
   return true;
 }
@@ -406,6 +416,11 @@ void window_leave(Window* w) {
 
 uint64_t window_next_frame(const Window* w) { return uint64_t(w->swaps) + 1; }
 void window_present_at(Window* w, int64_t time) { w->at = time; }
+bool window_refresh(const Window* w, int64_t* ns) {
+  if (w->refresh <= 0) return false;
+  *ns = w->refresh;
+  return true;
+}
 
 Shown window_present_time(Window* w, uint64_t id, int64_t* time) {
   wait_presented(w);

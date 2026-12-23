@@ -2870,6 +2870,119 @@ int main(int argc, char** argv) {
           "no MEASURE panels line with its fields");
     check(pairs >= 60 && phase > -0.05 && phase < 0.05 && low > -0.05 && high < 0.05,
           "the panels' phase is not 0 on a display that shows both on the same refreshes");
+  } else if (strcmp(g_case, "present-queue-vsync") == 0 ||
+             strcmp(g_case, "present-queue-vsync-resume") == 0) {
+// No compositor timing from EGL (the Vulkan build): the deadlines are the choreographer's, the
+// period the swapchain's, and the present times come late. The fake choreographer's timelines
+// are the fake display's refreshes, so the queue is as with the compositor's times; -resume:
+// the screens leave for longer than a timeline lasts (vsync::kStaleNs) and come back.
+    const bool again = strcmp(g_case, "present-queue-vsync-resume") == 0;
+    fake::frame_timestamps(1);
+    fake::present_queue(1);
+    fake::late_times(4);
+    fake::choreographer(1);
+    fake::screen_change_every(2);
+    Args a;
+    a.image = "paced";
+    a.frames = 400;
+    a.skip = 4;
+    a.profile = 1;
+    a.warmup = 1;
+    a.measure = 3;
+    static int64_t t[4096];
+    int before = 0;
+    start(a);
+    if (again) {
+      check(fake::log_wait("first frame shown", 5000) != nullptr, "no first frame");
+      usleep(300000);
+      int at = 0;
+      pause_run();
+      check(fake::log_wait("PAUSE after frame ", 1000, at, &at) != nullptr, "the run did not pause");
+      usleep(400000);
+      before = fake::presentation_times(t, 4096);
+      resume();
+      check(fake::log_wait("RESUME after ", 1000, at, &at) != nullptr, "the run did not resume");
+    }
+    const char* end = fake::log_wait("END ", 20000);
+    check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run did not end ok");
+    check(fake::log_lines("display clock: deadlines and present times from the app's "
+                          "choreographer") == 1,
+          "the run does not say its deadlines are the choreographer's");
+    check(fake::log_lines("present: new pictures queued two refreshes apart on the display's "
+                          "clock") == 1,
+          "the run does not say it queues new pictures");
+    const int surfaces = again ? 2 : 1;
+    static const char* const kScreens[] = {"top", "bottom"};
+    for (const char* screen : kScreens) {
+      char line[160];
+      snprintf(line, sizeof line, "display clock: the %s screen's compositor timing used: interval "
+               "16.667 ms, composite to present 8.000 ms", screen);
+      check(fake::log_lines(line) == surfaces,
+            "a screen's surface does not use the choreographer's timing");
+    }
+    const int64_t P = 16666667;
+    const int n = fake::presentation_times(t, 4096);
+    int off = 0, close = 0;
+    for (int i = 0; i < n && i < 4096; ++i) {
+      if ((t[i] + P / 2) % P != 0) ++off;
+      // The pictures that pile up while the guest catches up after a resume may be one refresh
+      // apart (picture_refresh: at most one waits); never the same or an earlier refresh.
+      if (i >= 2 && t[i] - t[i - 2] < (again && i >= before && i < before + 20 ? 1 : 2) * P) ++close;
+    }
+    printf("%s: %d presentation times (%d before the resume), %d off the refreshes, %d less than "
+           "2 apart\n", g_case, n, before, off, close);
+    check(n >= 100 && off == 0 && close == 0,
+          "not queued on the refreshes, two apart, half a period before");
+    if (again) check(before > 0 && n - before >= 50, "not queued again after the resume");
+    for (const char* screen : kScreens) {
+      char prefix[80];
+      snprintf(prefix, sizeof prefix, "MEASURE pictures on the display, %s: ", screen);
+      const char* d = fake::log_wait(prefix, 0);
+      unsigned m = 0, c[5] = {}, same = 9, never = 9, lost = 9, on = 0, later = 9, earlier = 9;
+      double og = 9;
+      check(d != nullptr &&
+                sscanf(d + strlen(prefix), "%u intervals between new pictures shown; in "
+                       "refreshes: 1: %u, 2: %u, 3: %u, 4+: %u; in the same refresh %u, never "
+                       "shown %u, present time lost %u; the largest distance of an interval "
+                       "from whole refreshes %lf ms; queued: at their refresh %u, later %u, "
+                       "earlier %u", &m, &c[1], &c[2], &c[3], &c[4], &same, &never, &lost, &og,
+                       &on, &later, &earlier) == 12,
+            "no MEASURE pictures on the display line with the queued counts");
+      check(m >= 60 && c[2] * 100 >= m * 95 && earlier == 0 && on >= 60,
+            "the pictures are not shown at the refreshes queued for, two apart");
+    }
+  } else if (strcmp(g_case, "present-queue-vsync-none") == 0 ||
+             strcmp(g_case, "present-queue-vsync-stops") == 0) {
+// A choreographer that gives no timeline: said in one line, no deadline is made up, the pictures
+// are shown as soon as they are ready. -stops: one that stops calling half a second ahead: from
+// kStaleNs after its last callback nothing is queued any more.
+    const bool stops = strcmp(g_case, "present-queue-vsync-stops") == 0;
+    fake::frame_timestamps(1);
+    fake::present_queue(1);
+    fake::screen_change_every(2);
+    Args a;
+    a.image = "paced";
+    a.frames = 400;
+    a.skip = 4;
+    fake::choreographer(stops ? 1 : 2, stops ? 800 : 0);
+    start(a);
+    static int64_t t[4096];
+    if (stops) {
+      usleep(1800000);
+      const int n = fake::presentation_times(t, 4096), s = fake::swaps();
+      usleep(600000);
+      check(n > 0, "nothing queued while the choreographer called");
+      check(fake::presentation_times(t, 4096) == n, "queued from a timeline that is no longer new");
+      check(fake::swaps() - s >= 16, "the pictures stopped with the choreographer");
+    }
+    const char* end = fake::log_wait("END ", 20000);
+    check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run did not end ok");
+    if (!stops) {
+      check(fake::presentation_times(t, 4096) == 0, "a presentation time without a deadline");
+      check(fake::log_lines("display clock: no frame timeline from the choreographer") == 1 &&
+                fake::log_lines("present: new pictures shown as soon as they are ready") == 1,
+            "the run does not say it has no deadline");
+    }
   } else if (strcmp(g_case, "measure-gpu-margin") == 0 ||
              strcmp(g_case, "measure-gpu-margin-1x") == 0) {
 // A presentation time is the composition's start, at least the margin after the swap, plus

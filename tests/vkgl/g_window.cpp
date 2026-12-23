@@ -227,6 +227,21 @@ int main() {
   const bool timing = strstr(extensions, "EGL_ANDROID_get_frame_timestamps") != nullptr;
   CHECK(eglGetProcAddress("eglGetCompositorTimingANDROID") == nullptr);
   CHECK((strstr(extensions, "EGL_VKGL_late_present_times") != nullptr) == timing);
+  CHECK((eglGetProcAddress("eglGetRefreshCycleDurationVKGL") != nullptr) == timing);
+  // The time asked for a picture goes with its present, and with that one alone. A swapchain is
+  // used by one thread at a time: the next picture's first draw has waited for the present.
+  CHECK(eglMakeCurrent(display, sa, sa, context));
+  for (const int64_t asked : {int64_t(123456789012345), int64_t(0), int64_t(42)}) {
+    picture(triangle, vao);
+    if (asked != 0) vkgl::ask_present_time(sa, asked);
+    CHECK(eglSwapBuffers(display, sa));
+    picture(triangle, vao);
+    CHECK(a.asked == asked);
+    CHECK(eglSwapBuffers(display, sa));
+    picture(triangle, vao);
+    CHECK(a.asked == 0);
+    CHECK(eglSwapBuffers(display, sa));  // nothing left drawn and not swapped
+  }
   CHECK((eglGetProcAddress("eglGetNextFrameIdANDROID") != nullptr) == timing);
   CHECK((eglSurfaceAttrib(display, sa, EGL_TIMESTAMPS_ANDROID, EGL_TRUE) == EGL_TRUE) == timing);
   eglGetError();
