@@ -505,6 +505,8 @@ bool top_fills_panel(unsigned lever) { return (lever & kGuestLeverPanel) != 0; }
 // so the guest refuses either bit by name and the app does not pass one by default. An extra
 // given (0 included) replaces the default whole.
 int resolve_lever(int given, bool = false) { return given < 0 ? 0 : given; }
+// Not given (-1) is 2x: msr-linux's default. The app's own default is Settings.java's and arrives
+// as a value.
 int resolve_native(int given) { return given < 0 ? 2 : given; }
 
 // Which of `n` EGL configs, given as their R, G, B and A sizes in eglChooseConfig's order, the

@@ -33,9 +33,9 @@ public final class SettingsTest {
     }
 
     public static void main(String[] args) throws Exception {
-        // No extras, no file: today's constants (-1: the native side decides).
+        // No extras, no file: today's constants (-1: the native side decides; native 1, the panel's size).
         Settings d = Settings.resolve(null, null);
-        check(d.get("native") == -1 && d.get("lever") == -1 && d.get("audio") == 1
+        check(d.get("native") == 1 && d.get("lever") == -1 && d.get("audio") == 1
                   && d.get("gyro") == 1 && d.get("gyrosens") == 100 && d.get("gyroinvert") == 0
                   && d.get("counter") == 0, "the defaults are not today's constants");
         check(d.from("native").equals("default") && d.from("counter").equals("default"),
@@ -104,8 +104,8 @@ public final class SettingsTest {
 
         // The settings screen: what a file means on the screen ...
         Settings dflt = Settings.resolve(null, null);
-        check(dflt.resolution() == 2 && dflt.aspect() && dflt.sensitivity() == 100,
-              "the defaults on the screen are 2x, 4:3 on, 100 %");
+        check(dflt.resolution() == 1 && dflt.aspect() && dflt.sensitivity() == 100,
+              "the defaults on the screen are Panel, 4:3 on, 100 %");
         check(Settings.resolve(null, props("native", "0", "lever", "0")).resolution() == 0
                   && !Settings.resolve(null, props("lever", "0")).aspect(),
               "native 0 is 3DS (1x), lever 0 is 4:3 off");
@@ -390,5 +390,27 @@ public final class SettingsTest {
                       && s.get("lever") == -1 && s.from("lever").equals("default"),
                   "a refused override changes a setting: " + s.describe());
         }
+
+        // A file written while native's built-in default was -1 (2x): a resolution chosen then
+        // stays, one never chosen is the new default, the panels' size.
+        for (int chosen : new int[] {0, 1}) {
+            refused = new StringBuilder();
+            s = start(null, props("lever", "24"), "native=" + chosen + "\nnative.builder=-1\n", refused);
+            check(refused.length() == 0 && s.get("native") == chosen && s.from("native").equals("override"),
+                  "a resolution chosen under the old default is lost: " + refused + s.describe());
+        }
+        s = start(null, props("lever", "24"), "counter=1\ncounter.builder=0\n", new StringBuilder());
+        check(s.get("native") == 1 && s.from("native").equals("default"),
+              "no resolution chosen is not the panels' size: " + s.describe());
+        // ... a defaults file that sets the key is newer than that choice.
+        s = start(null, asset, "native=0\nnative.builder=-1\n", new StringBuilder());
+        check(s.get("native") == 2 && s.from("native").equals("file"),
+              "the defaults file's resolution does not win: " + s.describe());
+        // 2x chosen now is written and read back.
+        final String twice = screenWrite(props("lever", "24"), null, "native2");
+        check("2".equals(keys(twice).getProperty("native"))
+                  && "1".equals(keys(twice).getProperty("native.builder")), "2x chosen: " + twice);
+        // The shell's own file, written before, keeps its 2x.
+        check(Settings.resolve(null, props("native", "2")).get("native") == 2, "the shell's 2x is lost");
     }
 }

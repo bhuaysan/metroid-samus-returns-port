@@ -1521,7 +1521,8 @@ int main(int argc, char** argv) {
     const char* text = slurp(log);
     check(strstr(text, "fake guest: lever 8\n") != nullptr, "--ei lever 8 is not the guest's --lever 8");
   } else if (strcmp(g_case, "defaults") == 0) {
-// Without --ei native and --ei lever (-1) the app runs 2x with lever 0: the guest does not
+// With native and lever not given (-1) the core runs 2x with lever 0 (msr-linux's default; the
+// app passes Settings.java's native, SettingsTest): the guest does not
 // implement the panel lever and refuses it by name, so it is not a default. A value given
 // replaces its default whole.
     check(resolve_native(-1) == 2 && resolve_lever(-1) == 0, "the defaults are not native 2 and lever 0");
