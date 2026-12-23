@@ -69,22 +69,105 @@ W=$FIX/vkgl/gl; rm -rf "$W"; mkdir -p "$W"
 for src in tests/pica/g_*.cpp tests/app/g_blit.cpp tests/vkgl/g_*.cpp; do basename "$src" .cpp; done >"$W/names"
 # Each in a directory of its own: g_once writes g_once.state where it runs, and tests/pica runs the
 # same program on GL at the same time from the repository's root.
-# shellcheck disable=SC2016
-xargs -P "$(sh tools/jobs.sh)" -I{} sh -c 'mkdir "$2/$3.dir" && cd "$2/$3.dir" || exit 1
-  "$1/pica-vk/$3" >"$2/$3.out" 2>&1; echo $? >"$2/$3.rc"' \
-  sh "$(cd "$BUILD" && pwd)" "$(cd "$W" && pwd)" {} <"$W/names"
+gl_tests() { # gl_tests <directory>: every test of $W/names, its output, stderr and exit status there
+  # shellcheck disable=SC2016
+  xargs -P "$(sh tools/jobs.sh)" -I{} sh -c 'mkdir "$2/$3.dir" && cd "$2/$3.dir" || exit 1
+    "$1/pica-vk/$3" >"$2/$3.out" 2>"$2/$3.err"; echo $? >"$2/$3.rc"' \
+    sh "$(cd "$BUILD" && pwd)" "$(cd "$1" && pwd)" {} <"$W/names"
+}
+passed() { # passed <directory> <tname>
+  [ "$(cat "$1/$2.rc" 2>/dev/null)" = 0 ] && [ "$(tail -n 1 "$1/$2.out")" = "PASS ${2#g_}" ] &&
+    ! grep -q 'FAIL' "$1/$2.out" "$1/$2.err"
+}
+show() { cat "$1/$2.out" "$1/$2.err" 2>/dev/null | tail -5 | sed 's/^/      /'; }
+gl_tests "$W"
 nvk=0
 while read -r tname; do
   short=${tname#g_}; nvk=$((nvk + 1))
-  prc=$(cat "$W/$tname.rc" 2>/dev/null || echo none)
-  if [ "$prc" = 0 ] && [ "$(tail -n 1 "$W/$tname.out")" = "PASS $short" ] &&
-     ! grep -q 'FAIL' "$W/$tname.out"; then
+  if passed "$W" "$tname"; then
     echo "ok:   pica test $short on Vulkan"
   else
-    echo "FAIL: pica test $short on Vulkan (exit $prc):"; tail -5 "$W/$tname.out" | sed 's/^/      /'; fail=1
+    echo "FAIL: pica test $short on Vulkan (exit $(cat "$W/$tname.rc" 2>/dev/null || echo none)):"
+    show "$W" "$tname"; fail=1
   fi
 done <"$W/names"
 [ "$nvk" -gt 1 ] || { echo "FAIL: no GL test ran on Vulkan"; fail=1; }
+
+# The same tests again under the Khronos validation layer, with its synchronisation checks:
+# llvmpipe draws the right pixels also where a barrier is missing or late (#308). The layer of the
+# directory $VKGL_VALIDATION (an unpacked package or SDK: share/vulkan/explicit_layer.d and lib or
+# lib64 in it or in its usr/), else the system's installed one. The layer prints its messages on
+# stdout; any one of them fails the test, but the two kinds of allowed().
+under_layer() { # under_layer <command...>
+  (
+    if [ -n "${VKGL_VALIDATION:-}" ]; then
+      d=$(cd "$VKGL_VALIDATION" && pwd) || exit 1
+      [ ! -d "$d/usr/share/vulkan/explicit_layer.d" ] || d=$d/usr
+      export VK_LAYER_PATH="$d/share/vulkan/explicit_layer.d"
+      export LD_LIBRARY_PATH="$d/lib64:$d/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    fi
+    unset VK_LAYER_ENABLES VK_LAYER_DISABLES
+    export VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation
+    export VK_LAYER_VALIDATE_SYNC=true VK_LAYER_SYNCVAL_FULL_VALIDATION=true
+    export VK_LAYER_REPORT_FLAGS=error,warn
+    # The layer prints a kind of message a few times only: without the limit no kind that is
+    # allowed stands in front of another.
+    export VK_LAYER_ENABLE_MESSAGE_LIMIT=false
+    "$@"
+  )
+}
+messages() { grep -ho 'Validation [A-Za-z ]*: \[ [^]]* \]' "$@" | sed 's/.*\[ \(.*\) \]/\1/'; }
+# allowed <tname> <message id>: the messages by which no pixel can be wrong (Vulkan specification,
+# 19.3 Fragment Output Interface, docs/reference/SOURCES.md).
+allowed() {
+  case $2 in
+    # pica_tag (location 1) drawn into a target without a tag image: "If an output variable is
+    # declared, but there is no color attachment at that Location, any values written to it are
+    # discarded."
+    Undefined-Value-ShaderOutputNotConsumed-DynamicRendering) return 0 ;;
+    # g_fragment's setups with the alpha test Never: the shader is `discard` and the writes after
+    # it are dropped by the compiler, so no fragment ever reaches the attachment (measured: 143
+    # messages, none with a write put before the discard). In any other test it fails: a shader
+    # that runs to its end without writing its colour leaves the pixel undefined.
+    Undefined-Value-OutputNotWritten-DynamicRendering) [ "$1" = g_fragment ] ;;
+    *) return 1 ;;
+  esac
+}
+
+if [ -z "${VKGL_VALIDATION:-}" ] && ! "$BUILD/vkgl/hazard" have; then
+  echo "skip vkgl GL tests under the validation layer: no VK_LAYER_KHRONOS_validation (VKGL_VALIDATION or installed)"
+else
+  L=$FIX/vkgl/layer; rm -rf "$L"; mkdir -p "$L"
+  under_layer "$BUILD/vkgl/hazard" >"$L/hazard.out" 2>&1 || true
+  # Loaded, and both kinds of synchronisation check on: one hazard is found as it is recorded, one
+  # only at the submission.
+  if grep -q 'vkCmdFillBuffer(): WRITE_AFTER_WRITE' "$L/hazard.out" &&
+     grep -q 'vkQueueSubmit2(): .*WRITE_AFTER_WRITE' "$L/hazard.out"; then
+    echo "ok:   the validation layer is loaded and reports both known hazards"
+    under_layer gl_tests "$L"
+    clean=0
+    while read -r tname; do
+      short=${tname#g_}; bad=""
+      for id in $(messages "$L/$tname.out" "$L/$tname.err" | sort -u); do
+        allowed "$tname" "$id" || bad="$bad $id"
+      done
+      if passed "$L" "$tname" && [ -z "$bad" ]; then
+        clean=$((clean + 1))
+      else
+        echo "FAIL: pica test $short under the validation layer (exit $(cat "$L/$tname.rc" 2>/dev/null || echo none)):${bad:- no message}"
+        for id in $bad; do
+          grep -h -A3 "Validation [A-Za-z ]*: \[ $id \]" "$L/$tname.out" "$L/$tname.err" | head -4 | cut -c1-600 | sed 's/^/      /'
+        done
+        [ -n "$bad" ] || show "$L" "$tname"
+        fail=1
+      fi
+    done <"$W/names"
+    [ "$clean" -ne "$nvk" ] || echo "ok:   $clean pica tests under the validation layer, no message but the allowed"
+  else
+    echo "FAIL: the validation layer is asked for and does not report the two known hazards:"
+    tail -20 "$L/hazard.out" | cut -c1-300 | sed 's/^/      /'; fail=1
+  fi
+fi
 
 # One recording of each kind, replayed by both: the same lines (screen and memory checksums, the
 # exit status) but the renderer's name, and the same screen images.
