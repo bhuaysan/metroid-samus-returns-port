@@ -6,6 +6,8 @@
 #   // save-file: <text>   savedata/read.bin with <text> and a line break
 #   // save-link: <name>   savedata/<name> as a symbolic link to read.bin
 #   // save-fifo: <name>   savedata/<name> as a FIFO
+#   // save-planted: <path> <text>   savedata/<path> (its directories made) with <text> and a
+#                       line break; any number of them: a save from an earlier run
 set -eu
 src=$1
 dir=$2
@@ -30,3 +32,8 @@ if [ -n "$fifo" ]; then
   mkdir -p "$savedata"
   mkfifo "$savedata/$fifo"
 fi
+
+sed -n 's|^// save-planted: ||p' "$src" | while IFS=' ' read -r name text; do
+  mkdir -p "$(dirname "$savedata/$name")"
+  printf '%s\n' "$text" >"$savedata/$name"
+done

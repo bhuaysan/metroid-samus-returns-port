@@ -519,6 +519,17 @@ PY
           ls -la "$savedata" 2>&1 || true; fail=1
         fi
       fi
+      if [ "$tname" = t_fs_save_existing ]; then
+        savedata=$FIX/guest-save-$tname/savedata
+        if [ "$(cd "$savedata" && find . -type f | LC_ALL=C sort | xargs cat)" = "first planted file
+the second
+at the root" ] && [ "$(cd "$savedata" && find . | LC_ALL=C sort | tr '\n' ' ')" = ". ./kept ./kept/one.bin ./kept/two.bin ./root.bin " ]; then
+          echo "ok:   guest test fs_save_existing leaves the planted save as it was"
+        else
+          echo "FAIL: t_fs_save_existing changed the planted save"
+          ls -laR "$savedata" 2>&1 || true; fail=1
+        fi
+      fi
       if [ "$tname" = t_fs_save_dir ]; then
         savedata=$FIX/guest-save-$tname/savedata
         if [ -d "$savedata/sav" ] && [ -f "$savedata/sav/data.bin" ] &&
