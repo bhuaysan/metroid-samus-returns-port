@@ -104,8 +104,9 @@ uint64_t stage_add(Stage s, uint64_t t0) {
 // 3dbrew "Memory Management", https://www.3dbrew.org/wiki/Memory_Management).
 constexpr uint32_t kLinear = 0x30000000, kLinearEnd = 0x38000000;
 // The heap is compared page by page, each page in one pass that finds its changed 32-byte blocks
-// (capture_blocks.h): a run of changed blocks is one record. A record costs 16 bytes of header, so a block of 32 keeps the overhead of a lone changed block at
-// a third, where a whole page would record 4 KiB for small vertex buffers.
+// (capture_blocks.h): a run of changed blocks is one record. A record costs 16 bytes of header, so
+// a block of 32 keeps the overhead of a lone changed block at a third, where a whole page would
+// record 4 KiB for small vertex buffers.
 constexpr uint32_t kPage = capture_blocks::kPage, kBlock = capture_blocks::kBlock;
 // Aligned to a cache line, so that its blocks are aligned as the heap's are (capture_blocks.h).
 constexpr size_t kShadowAlign = 64;
