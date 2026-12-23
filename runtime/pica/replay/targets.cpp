@@ -245,10 +245,13 @@ const char* const kResampleFragment[3] = {
     "    int c = clamp(n0 + ((i & 1) == 1 ? (i + 1) / 2 : -(i / 2)), 0, 16777215);\n"
     "    if (float(c) * (1.0 / 16777215.0) == d) { n = c; found = true; }\n"
     "  }\n"
-    "  float w = resample_write == 1 ? float(n) * (1.0 / 16777216.0) : float(n) / 16777215.0;\n"
-    "  uint bits = floatBitsToUint(w);\n"
-    "  if (resample_write == 2 && n > 0 && n < 16777215) bits += 1u;\n"
-    "  if (resample_write == 3 && n > 0 && n < 16777215) bits -= 1u;\n"
+    // 0: n / (2^24 - 1) correctly rounded, made without a division (Mali-G52's is not): n x 2^-24
+    // is exact, and the quotient lies between half a float step and one step above it, for every
+    // n > 0. 1: n x 2^-24 itself. 2: the shader's division. On the RG DS (Mali-G52, 2026-12-23) 0
+    // gives all 2^24 depths back; the division alone changed 24,480 of a sample of 65,536.
+    "  uint bits = floatBitsToUint(float(n) * (1.0 / 16777216.0));\n"
+    "  if (resample_write == 0 && n > 0) bits += 1u;\n"
+    "  if (resample_write == 2) bits = floatBitsToUint(float(n) / 16777215.0);\n"
     "  gl_FragDepth = uintBitsToFloat(bits);\n"
     "}\n",
     RESAMPLE_AT
@@ -709,7 +712,7 @@ bool Targets::resample_model() {
     gl_failure_ = nullptr;  // the read-back that needs it names it
     return false;
   }
-  for (int m = 0; m < 4; ++m) {
+  for (int m = 0; m < 3; ++m) {
     resample_model_ = m;
     // Depths over the whole range, the last one 0xFFFFFF.
     if (resample_sample(0, 65536, 257) && resample_sample(0xFFFF00, 256, 1)) return true;
