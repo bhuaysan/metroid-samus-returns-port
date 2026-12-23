@@ -36,7 +36,10 @@
 //       state saved before frame <frame> to <file>"; after the last frame when <frame> is the one
 //       after it); --load starts from such a state, and the recording must then start at its
 //       frame (one made by a guest loaded from the same savestate). Its last line is "pica: END
-//       after <n> frames", n the frame after the last, or the STOP line.
+//       after <n> frames", n the frame after the last, or the STOP line. With
+//       PICA_REPLAY_DIGEST_SHOWN=1 each frame's line goes on with " shown <w>x<h> <crc32> <w>x<h>
+//       <crc32>": the two screens' GL textures as the app presents them (with PICA_REPLAY_NATIVE
+//       at that size), read before the memory's digest.
 //   Env: PICA_REPLAY_DIRECT=1 each draw's GL calls made at once (pipeline.h kLeverDirect; the
 //   default lists them); PICA_REPLAY_SINGLE=1 one held draw at a time (pipeline.h kLeverSingle;
 //   the default holds several); PICA_REPLAY_DEFER_LOG=1 a line "pica-replay: deferred ..." on
@@ -62,6 +65,7 @@
 //
 // Exit 0 done, 1 the images differ, 2 a usage error or a named failure ("pica-replay: FAIL ..."),
 // 3 a replay stopped.
+#include <GLES3/gl32.h>
 #include <EGL/egl.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -331,6 +335,30 @@ int frames(char** argv, int argc) {
   return code;
 }
 
+// The GL texture screen `i` is presented from (session_screen_texture): its size and the crc32
+// of its texels. False when there is none or GL fails.
+bool shown_digest(Session* session, int i, uint32_t* w, uint32_t* h, uint32_t* crc) {
+  uint32_t rows;
+  const uint32_t texture = session_screen_texture(session, i, &rows, w, h);
+  if (texture == 0) return false;
+  uint8_t* texels = static_cast<uint8_t*>(malloc(size_t(*w) * *h * 4));
+  if (texels == nullptr) return false;
+  GLuint fbo = 0;
+  GLint read = 0;
+  glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
+  glGenFramebuffers(1, &fbo);
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
+  glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+  glPixelStorei(GL_PACK_ALIGNMENT, 4);
+  glReadPixels(0, 0, GLsizei(*w), GLsizei(*h), GL_RGBA, GL_UNSIGNED_BYTE, texels);
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, GLuint(read));
+  glDeleteFramebuffers(1, &fbo);
+  const bool ok = glGetError() == GL_NO_ERROR;
+  *crc = png::crc32(texels, size_t(*w) * *h * 4);
+  free(texels);
+  return ok;
+}
+
 // pica-replay digest: the recording through a Session, each frame's screens as a digest, the
 // renderer's state saved before frame `save_at` and/or the session started from one (the
 // recording then starts at that state's frame).
@@ -371,6 +399,8 @@ int digest(int argc, char** argv) {
   uint8_t entry[16];
   uint8_t* frame = nullptr;
   static uint8_t shown[400 * 240 * 4];
+  const char* const env = getenv("PICA_REPLAY_DIGEST_SHOWN");
+  const bool textures = env != nullptr && strcmp(env, "1") == 0;
   int code = 0;
   if (fread(entry, 1, 16, index) != 16) code = fail(dir, "index.bin has no header");
   for (bool any = false; code == 0 && fread(entry, 1, 16, index) == 16; any = true) {
@@ -410,7 +440,12 @@ int digest(int argc, char** argv) {
       break;
     }
     if (session_screen_loaded(session, 0) && session_screen_loaded(session, 1)) {
-      uint32_t crc[2], rows;
+      uint32_t crc[2], rows, gl[2][3] = {};
+      // The textures first: reading a screen's bytes writes its output to memory, and its
+      // texture is then one loaded from there.
+      for (int i = 0; textures && code == 0 && i < 2; ++i)
+        if (!shown_digest(session, i, &gl[i][0], &gl[i][1], &gl[i][2]))
+          code = fail(dir, "cannot read a screen's texture");
       for (int i = 0; i < 2; ++i) {
         const uint8_t* p = session_screen(session, i, &rows);
         crc[i] = 0;
@@ -418,7 +453,11 @@ int digest(int argc, char** argv) {
         screen_shown(p, rows, shown);
         crc[i] = png::crc32(shown, size_t(rows) * 240 * 4);
       }
-      printf("frame %u top %08X bottom %08X\n", k, crc[0], crc[1]);
+      printf("frame %u top %08X bottom %08X", k, crc[0], crc[1]);
+      if (textures)
+        printf(" shown %ux%u %08X %ux%u %08X", gl[0][0], gl[0][1], gl[0][2], gl[1][0], gl[1][1],
+               gl[1][2]);
+      printf("\n");
     }
   }
   free(frame);
