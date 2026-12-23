@@ -1892,6 +1892,7 @@ const char* Targets::save_refusal() const {
 // themselves are read: every caller has made sure that no draw followed the flush in a buffer
 // that owes bytes (after_flush()), so they hold what the flush left.
 bool Targets::clear_colour(Surface& u, uint32_t rgba, bool loading, uint32_t in) {
+  if (in == 0 && profile::on) ++profile::gl_own_clears;
   const GLenum at = loading ? GL_DRAW_FRAMEBUFFER : GL_FRAMEBUFFER;
   if (read_fbo_ == 0) glGenFramebuffers(1, &read_fbo_);
   Saved saved;
@@ -1914,6 +1915,7 @@ bool Targets::clear_colour(Surface& u, uint32_t rgba, bool loading, uint32_t in)
 
 // The VRAM word `word` holds depth in bits 0-23 and stencil in 24-31 (copy(), to_gl()).
 bool Targets::clear_depth(Surface& u, uint32_t word, bool loading, uint32_t in) {
+  if (in == 0 && profile::on) ++profile::gl_own_clears;
   const GLenum at = loading ? GL_DRAW_FRAMEBUFFER : GL_FRAMEBUFFER;
   if (read_fbo_ == 0) glGenFramebuffers(1, &read_fbo_);
   Saved saved;

@@ -117,6 +117,8 @@ extern uint64_t gl_asides;
 // taken in GL, copied or cleared to the value both have (targets.cpp, Targets::bind), counted only
 // while `on`; reset() clears it.
 extern uint64_t gl_resizes;
+// Clears in a render pass of their own, not in the pass of a pair's draws (targets.cpp).
+extern uint64_t gl_own_clears;
 // Tiles of 8x8 pixels converted from memory and uploaded to a source texture of the 2x2
 // downscale (targets.cpp, Targets::transfer_downscale2), counted only while `on`; reset() clears
 // it.
