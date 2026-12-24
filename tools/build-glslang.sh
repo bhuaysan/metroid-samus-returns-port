@@ -38,7 +38,10 @@ if [ ! -f "$OUT/include/glslang/build_info.h" ] ||
     -o "$OUT/include/glslang/build_info.h"
 fi
 
-objects=""
+# Keep archive members in byte order within each source glob, independent of the
+# build host's locale. Their order affects the final layout of libmsr.so.
+export LC_ALL=C
+set --
 todo="$OUT/todo"
 : >"$todo"
 for f in "$SRC"/glslang/GenericCodeGen/*.cpp "$SRC"/glslang/MachineIndependent/*.cpp \
@@ -49,7 +52,7 @@ for f in "$SRC"/glslang/GenericCodeGen/*.cpp "$SRC"/glslang/MachineIndependent/*
          "$SRC"/SPIRV/disassemble.cpp; do
   [ -f "$f" ] || { echo "GLSLANG BUILD: FAIL - no source $f"; exit 1; }
   o=$OUT/obj/$(basename "$f" .cpp).o
-  objects="$objects $o"
+  set -- "$@" "$o"
   [ -f "$o" ] && [ "$o" -nt "$f" ] || printf '%s\0%s\0' "$o" "$f" >>"$todo"
 done
 if [ -s "$todo" ]; then
@@ -59,11 +62,15 @@ if [ -s "$todo" ]; then
     "$0" $1 -I "$2" -I "$3" -c -o "$4.part" "$5" && mv "$4.part" "$4"
   ' "$CXX" "$FLAGS" "$SRC" "$OUT/include" <"$todo" ||
     { echo "GLSLANG BUILD: FAIL - a source does not compile"; exit 1; }
-  rm -f "$OUT/libglslang.a"
+fi
+# An earlier build may have cached the same objects in a different order.
+# Replacing members in place would keep that order. Reuse the objects instead.
+lib=$OUT/libglslang.a
+members=$(printf '%s\n' "$@" | sed 's|.*/||')
+if [ -s "$todo" ] || [ ! -f "$lib" ] ||
+   [ "$("$BIN/llvm-ar" t "$lib")" != "$members" ]; then
+  rm -f "$lib"
+  "$BIN/llvm-ar" rcs "$lib" "$@"
 fi
 rm -f "$todo"
-if [ ! -f "$OUT/libglslang.a" ]; then
-  # shellcheck disable=SC2086
-  "$BIN/llvm-ar" rcs "$OUT/libglslang.a" $objects
-fi
 echo "GLSLANG BUILD: PASS $OUT/libglslang.a"
