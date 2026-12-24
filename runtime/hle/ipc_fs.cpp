@@ -10,7 +10,9 @@
 // (https://www.3dbrew.org/wiki/FS:CreateDirectory), "FS:OpenDirectory"
 // (https://www.3dbrew.org/wiki/FS:OpenDirectory), "FS:OpenFile"
 // (https://www.3dbrew.org/wiki/FS:OpenFile), "FS:DeleteFile"
-// (https://www.3dbrew.org/wiki/FS:DeleteFile), "FS:ControlArchive"
+// (https://www.3dbrew.org/wiki/FS:DeleteFile), "FS:DeleteDirectory"
+// (https://www.3dbrew.org/wiki/FS:DeleteDirectory), "FS:FormatSaveData"
+// (https://www.3dbrew.org/wiki/FS:FormatSaveData), "FS:ControlArchive"
 // (https://www.3dbrew.org/wiki/FS:ControlArchive), "FSDir:Read"
 // (https://www.3dbrew.org/wiki/FSDir:Read), "FSDir:Close"
 // (https://www.3dbrew.org/wiki/FSDir:Close), "FSFile:Read"
@@ -255,16 +257,22 @@ bool save_file_path_ok(const char* path) {
 }
 
 // True when a decoded SaveData directory path is the root "/" or one directory below it
-// ("/<dir>/"). `name` receives the directory component, empty for the root.
-bool save_dir_path_ok(const char* path, char* name, size_t cap) {
+// ("/<dir>/"). `name` receives the directory component, empty for the root. With `bare`, the
+// directory may also come without its last '/' ("/<dir>"), as OpenDirectory gets it when the
+// game erases a save slot (played, issue #332).
+// ASSUMPTION: "/<dir>" names the same directory as "/<dir>/"; no saved page gives the path
+// forms; flips if a saved page or the game shows another answer to "/<dir>".
+bool save_dir_path_ok(const char* path, char* name, size_t cap, bool bare = false) {
   const size_t n = strlen(path);
   if (n == 1 && path[0] == '/') {
     if (cap == 0) return false;
     name[0] = 0;
     return true;
   }
-  if (n < 3 || path[0] != '/' || path[n - 1] != '/' || cap == 0) return false;
-  const size_t len = n - 2;
+  if (n < 2 || path[0] != '/' || cap == 0) return false;
+  const bool slash = path[n - 1] == '/';
+  if ((!slash && !bare) || (slash && n < 3)) return false;
+  const size_t len = n - (slash ? 2 : 1);
   if (memchr(path + 1, '/', len) != nullptr || len >= cap) return false;
   memcpy(name, path + 1, len);
   name[len] = 0;
@@ -345,6 +353,61 @@ FsDirSnapshot* fs_dir_snapshot(const char* subdir) {
   }
   closedir(d);
   return snap;
+}
+
+// The path of an entry `name` of `sub` (empty: the save directory's root), for a stop line.
+const char* format_entry_name(const char* sub, const char* name) {
+  static char text[600];
+  snprintf(text, sizeof text, "/%s%s%s", sub, sub[0] != 0 ? "/" : "", name);
+  return text;
+}
+
+// One walk over the directory `fd` for FormatSaveData: the root of the save directory (`sub`
+// empty) or its subdirectory `sub`. It names what it finds relative to `fd` and follows no link.
+// Without `remove` it only checks: an entry that is neither a regular file nor, in the root, a
+// directory stops by name. With `remove` it deletes the checked entries. Takes `fd` over.
+void format_walk(int fd, const char* sub, bool remove) {
+  DIR* d = fdopendir(fd);
+  if (d == nullptr) hle_stop("FormatSaveData: cannot read /%s", sub);
+  for (;;) {
+    errno = 0;
+    const dirent* e = readdir(d);
+    if (e == nullptr) {
+      if (errno != 0) hle_stop("FormatSaveData: cannot read /%s", sub);
+      break;
+    }
+    const char* name = e->d_name;
+    if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) continue;
+    struct stat64 st;
+    if (fstatat64(dirfd(d), name, &st, AT_SYMLINK_NOFOLLOW) != 0)
+      hle_stop("FormatSaveData: cannot stat %s", format_entry_name(sub, name));
+    const bool is_dir = S_ISDIR(st.st_mode);
+    // The port makes one directory level, so a deeper one is not its own.
+    if (is_dir && sub[0] != 0)
+      hle_stop("FormatSaveData %s: directory inside a sub-directory", format_entry_name(sub, name));
+    if (!is_dir && !S_ISREG(st.st_mode))
+      hle_stop("FormatSaveData %s is not a regular file or directory", format_entry_name(sub, name));
+    if (is_dir) {
+      const int inner = openat(dirfd(d), name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+      if (inner < 0) hle_stop("FormatSaveData: cannot open %s", format_entry_name(sub, name));
+      format_walk(inner, name, remove);
+    }
+    if (remove && unlinkat(dirfd(d), name, is_dir ? AT_REMOVEDIR : 0) != 0)
+      hle_stop("FormatSaveData: cannot delete %s", format_entry_name(sub, name));
+  }
+  closedir(d);
+}
+
+// Empties <save-dir>/savedata and keeps the directory. Everything is checked before the first
+// entry is deleted, so a stop leaves the saves as they were.
+void format_save_directory() {
+  char dir[kHostPathSize];
+  savedata_dir(dir, sizeof dir);
+  for (int pass = 0; pass < 2; ++pass) {
+    const int fd = open(dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) hle_stop("FormatSaveData: %s is not a directory", dir);
+    format_walk(fd, "", pass == 1);
+  }
 }
 
 // `n` bytes at `at` of the level-3 image; false when they do not lie inside it.
@@ -645,13 +708,13 @@ void fs_request(uint32_t* cmd) {
     case 0x080B0102: {  // OpenDirectory (3dbrew "FS:OpenDirectory")
       // Words: 1-2 u64 archive handle, 3 path type, 4 path size, 5 path descriptor,
       // 6 path pointer. An open SaveData archive's UTF16 root "/" or one directory below it
-      // ("/<dir>/") is answered.
+      // ("/<dir>/" or "/<dir>") is answered.
       const uint64_t archive = uint64_t(cmd[1]) | (uint64_t(cmd[2]) << 32);
       if (archive_open(archive) < 0)
         hle_stop("OpenDirectory archive 0x%llx: not open", (unsigned long long)archive);
       char path[0x100], name[0x100];
       save_path_text("OpenDirectory", cmd[3], cmd[4], cmd[5], cmd[6], 4, path);
-      if (!save_dir_path_ok(path, name, sizeof name)) {
+      if (!save_dir_path_ok(path, name, sizeof name, true)) {
         if (save_path_components(path) > 1)
           hle_stop("OpenDirectory path %s: more than one directory level", path);
         hle_stop("OpenDirectory path %s: not a directory path", path);
@@ -773,6 +836,70 @@ void fs_request(uint32_t* cmd) {
       archive_mark_changed();
       cmd[0] = ipc_header(0x804, 1, 0);
       cmd[1] = 0;
+      return;
+    }
+    case 0x08060142: {  // DeleteDirectory (3dbrew "FS:DeleteDirectory")
+      // Words: 1 transaction, 2-3 u64 archive handle, 4 path type, 5 path size, 6 path
+      // descriptor, 7 path pointer. Only an empty directory one level below the root is
+      // answered; the game sends it after it has deleted a save slot's files.
+      const uint64_t archive = uint64_t(cmd[2]) | (uint64_t(cmd[3]) << 32);
+      if (archive_open(archive) < 0)
+        hle_stop("DeleteDirectory archive 0x%llx: not open", (unsigned long long)archive);
+      char path[0x100], name[0x100];
+      save_path_text("DeleteDirectory", cmd[4], cmd[5], cmd[6], cmd[7], 4, path);
+      if (!save_dir_path_ok(path, name, sizeof name, true) || name[0] == 0)
+        hle_stop("DeleteDirectory path %s: not a directory below the root", path);
+      char host[kHostPathSize];
+      save_host_subdir_path(host, sizeof host, name);
+      // rmdir follows no link and takes only an empty directory. The page gives no result
+      // codes and the game was seen to delete only what is there and empty, so the rest stops.
+      if (rmdir(host) != 0) {
+        if (errno == ENOENT) hle_stop("DeleteDirectory %s: no such directory", path);
+        if (errno == ENOTEMPTY || errno == EEXIST)
+          hle_stop("DeleteDirectory %s: not empty", path);
+        if (errno == ENOTDIR) hle_stop("DeleteDirectory %s: not a directory", path);
+        hle_stop("DeleteDirectory: cannot delete %s", host);
+      }
+      archive_mark_changed();
+      // Reply (the page, Response): header, result code.
+      cmd[0] = ipc_header(0x806, 1, 0);
+      cmd[1] = 0;  // result
+      return;
+    }
+    case 0x084C0242: {  // FormatSaveData (3dbrew "FS:FormatSaveData")
+      // Words: 1 archive ID, 2/3 path type/size, 4 block size, 5 directories, 6 files, 7/8
+      // directory/file bucket counts, 9 (u8) duplicate data, 10 path descriptor, 11 path
+      // pointer. Only archive 4 SaveData with the EMPTY path is answered, with the block size
+      // and the two maximums the game sends; the port keeps no limits, so others stop. The
+      // bucket counts (9 and 0x43) shape the console's hash tables only and are not looked at.
+      // The duplicate flag is 0 from the script function at 0x0022f9ac, which only the
+      // game's debug menu calls, and 1 from its mount error path (read in its code); only the
+      // low byte of word 9 is written. The words were measured by calling the game's own format
+      // function under gdb (issue #332).
+      if (cmd[1] != 4) hle_stop("FormatSaveData archive 0x%08x", unsigned(cmd[1]));
+      if (cmd[2] != 1 || cmd[3] != 1 || cmd[10] != ((1u << 14) | 2))
+        hle_stop("FormatSaveData path type %u size %u", unsigned(cmd[2]), unsigned(cmd[3]));
+      if (cmd[4] != 0x200 || cmd[5] != 8 || cmd[6] != 0x40 || (cmd[9] & 0xFF) > 1)
+        hle_stop("FormatSaveData block size 0x%x directories %u files %u duplicate %u",
+                 unsigned(cmd[4]), unsigned(cmd[5]), unsigned(cmd[6]), unsigned(cmd[9] & 0xFF));
+      // ASSUMPTION: a file or directory session is not open across a format; no saved page
+      // says what becomes of one; flips if the game is seen to keep one open here.
+      for (const KObject* o = objects_first(); o != nullptr; o = o->live_next) {
+        if (o->kind != ObjKind::session || (o->b & 1) != 0) continue;
+        if (o->a == kServiceFsFile && o->c != 0)
+          hle_stop("FormatSaveData: %s still open as a file", save_file_name(o));
+        if (o->a == kServiceFsDir) hle_stop("FormatSaveData: a directory is still open");
+      }
+      // The open archive handles stay as they are: the game formats with its SaveData archive
+      // open, its own mount call afterwards is refused as already mounted (its code), and it
+      // goes on with that handle.
+      format_save_directory();
+      // ASSUMPTION: a format takes effect at once and leaves nothing to commit, so the changes
+      // before it are no longer pending; flips if a saved page or the game shows otherwise.
+      archive_clear_changed();
+      // Reply (the page, Response): header, result code.
+      cmd[0] = ipc_header(0x84C, 1, 0);
+      cmd[1] = 0;  // result
       return;
     }
     case 0x080D0144: {  // ControlArchive (3dbrew "FS:ControlArchive")
