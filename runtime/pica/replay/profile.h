@@ -112,6 +112,8 @@ void record_load(LoadCause cause, bool depth, uint64_t bytes);
 // Writes that cleared a held colour or depth buffer in GL instead of dropping it (targets.cpp,
 // Targets::sync: a fill over the whole buffer), counted only while `on`; reset() clears it.
 extern uint64_t gl_fills;
+// Sizes of VRAM ranges for which a known fill spared a scan or a copy.
+extern uint64_t fill_scan_bytes_saved, fill_copy_bytes_saved;
 // Buffers whose flushed bytes were set aside in GL at a pair switch instead of read back
 // (targets.cpp, Targets::set_aside)
 extern uint64_t gl_asides;

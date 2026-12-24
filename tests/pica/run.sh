@@ -405,6 +405,12 @@ if [ "$flrc" -eq 0 ] &&
 else
   echo "FAIL: pica-replay frames load counts (exit $flrc):"; sed 's/^/      /' "$FIX/rec-triangle.loads"; fail=1
 fi
+# The triangle recording fills one 240 x 320 buffer with one word before its first load.
+if grep -qx 'pica-replay: frames 0-3: fill bytes saved: scan 307200 copy 0' "$FIX/rec-triangle.loads"; then
+  echo "ok:   pica-replay frames counts the bytes of a known fill"
+else
+  echo "FAIL: pica-replay frames did not count the known fill"; fail=1
+fi
 # The overlap drops by kind: make-capture.py's recording draws into ten pairs in five regions,
 # each new pair sharing bytes with the one held before it, for one kind of overlap. The profile
 # line counts a drop for resized, crossed and partial once; colour-same and depth-same name the

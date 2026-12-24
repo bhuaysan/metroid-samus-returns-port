@@ -3207,6 +3207,9 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       char loads_line[512];
       profile::format_loads(loads_line, sizeof loads_line);
       LOG("MEASURE %s", loads_line);
+      LOG("MEASURE fill bytes saved: scan %llu copy %llu",
+          (unsigned long long)profile::fill_scan_bytes_saved,
+          (unsigned long long)profile::fill_copy_bytes_saved);
       char overlaps_line[1024];
       profile::format_overlaps(overlaps_line, sizeof overlaps_line);
       LOG("MEASURE %s", overlaps_line);

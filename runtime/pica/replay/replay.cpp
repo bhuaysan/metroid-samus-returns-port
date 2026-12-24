@@ -273,13 +273,10 @@ uint32_t named(uint32_t phys, uint32_t given) {
 
 // Before a reader (`write` false) or a writer of `size` bytes at `addr` (place() found them): the
 // GL targets write back what they owe memory there (Targets::sync), a flush's buffers in VRAM or
-// a transfer's output in either; a writer's `bytes`, when known (a MEMORY record), let a fill of a
-// held colour buffer clear it in GL. False when the targets cannot (a write over draws not
-// flushed).
-bool sync(State& s, uint32_t addr, uint32_t size, bool write, const uint8_t* bytes = nullptr,
-          const char* who = nullptr, int one_word = -1) {
-  if (who != nullptr) s.targets->asked_by(who);
-  return s.targets->sync(physical(addr), size, write, bytes, nullptr, one_word);
+// a transfer's output in either. False when the targets cannot (a write over draws not flushed).
+bool sync(State& s, uint32_t addr, uint32_t size, bool write, const char* who) {
+  s.targets->asked_by(who);
+  return s.targets->sync(physical(addr), size, write);
 }
 
 // Bytes [addr, addr + size) written (a MEMORY record, a DisplayTransfer's output): each loaded
@@ -403,8 +400,8 @@ bool act(State& s, const uint8_t* r, uint32_t k, uint32_t index, bool* stop) {
       // downscale: nothing is read back.
       bool in_gl = false;
       if (!s.targets->transfer(t, physical(w[1]), in_bytes, physical(w[2]), out_bytes, &in_gl) ||
-          (!in_gl && (!sync(s, w[1], in_bytes, false, nullptr, "CPU DisplayTransfer source") ||
-                      !sync(s, w[2], out_bytes, true, nullptr, "CPU DisplayTransfer destination")))) {
+          (!in_gl && (!sync(s, w[1], in_bytes, false, "CPU DisplayTransfer source") ||
+                      !sync(s, w[2], out_bytes, true, "CPU DisplayTransfer destination")))) {
         if (s.targets->gl_failure() != nullptr) {  // ours, not the game's: a FAIL
           *stop = false;
           return bad("GL: frame %u GX DisplayTransfer: %s", k, s.targets->gl_failure());
@@ -446,8 +443,8 @@ bool act(State& s, const uint8_t* r, uint32_t k, uint32_t index, bool* stop) {
       bool in_gl = false;
       if (!s.targets->texture_copy(c, physical(w[1]), in_bytes, physical(w[2]), out_bytes,
                                    &in_gl) ||
-          (!in_gl && (!sync(s, w[1], in_bytes, false, nullptr, "CPU TextureCopy source") ||
-                      !sync(s, w[2], out_bytes, true, nullptr, "CPU TextureCopy destination")))) {
+          (!in_gl && (!sync(s, w[1], in_bytes, false, "CPU TextureCopy source") ||
+                      !sync(s, w[2], out_bytes, true, "CPU TextureCopy destination")))) {
         if (s.targets->gl_failure() != nullptr) {  // ours, not the game's: a FAIL
           *stop = false;
           return bad("GL: frame %u GX TextureCopy: %s", k, s.targets->gl_failure());
@@ -516,20 +513,19 @@ bool act(State& s, const uint8_t* r, uint32_t k, uint32_t index, bool* stop) {
     return false;
   }
   if (!s.once.event()) return bad("GL: frame %u: draw-once: %s", k, s.once.failure());
-  uint8_t* to = place(s, addr, size);
-  if (to == nullptr) {
+  if (place(s, addr, size) == nullptr) {
     *stop = true;
     return bad("pica: STOP MEMORY 0x%08X+0x%X outside VRAM and the linear heap frame %u", addr,
                size, k);
   }
-  if (!sync(s, addr, size, true, r + 16, "memory record", s.once.one_word())) {
+  s.targets->asked_by("memory record");
+  if (!s.targets->write_record(physical(addr), size, r + 16, s.once.one_word())) {
     *stop = s.targets->gl_failure() == nullptr;
     if (!*stop)
       return bad("GL: frame %u MEMORY 0x%08X+0x%X: %s", k, addr, size, s.targets->gl_failure());
     return bad("pica: STOP MEMORY 0x%08X+0x%X into render targets not flushed frame %u", addr,
                size, k);
   }
-  memcpy(to, r + 16, size);
   s.pipeline->written(physical(addr), size);
   for (int i = 0; i < 2; ++i)  // bytes written into a screen's framebuffer
     if (s.screen[i] != nullptr && addr < s.screen_addr[i] + kRowPixels * 3 * kRows[i] &&
@@ -616,7 +612,7 @@ bool write_screens(State& s, const Shot& shot, uint32_t k) {
       continue;
     }
     const bool synced =
-        sync(s, s.screen_addr[i], kRowPixels * 3 * kRows[i], false, nullptr, "screenshot");
+        sync(s, s.screen_addr[i], kRowPixels * 3 * kRows[i], false, "screenshot");
     if (!synced && s.targets->stop_case() != nullptr)
       return bad("pica: STOP %s screen %s frame %u", kScreen[i], s.targets->stop_case(), k);
     if (!synced)
@@ -888,7 +884,7 @@ const uint8_t* session_screen(Session* session, int screen, uint32_t* rows) {
   *rows = kRows[screen];
   if (s.screen[screen] == nullptr) return nullptr;
   if (!s.once.settle(physical(s.screen_addr[screen]), kRowPixels * 3 * kRows[screen])) return nullptr;
-  if (!sync(s, s.screen_addr[screen], kRowPixels * 3 * kRows[screen], false, nullptr,
+  if (!sync(s, s.screen_addr[screen], kRowPixels * 3 * kRows[screen], false,
             "screen read from memory (digest)")) {
     if (s.targets->stop_case() != nullptr)
       bad("pica: STOP %s screen %s", kScreen[screen], s.targets->stop_case());

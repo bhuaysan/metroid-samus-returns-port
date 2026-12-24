@@ -1072,6 +1072,7 @@ void format_changes(char* buf, unsigned long size) {
   if (size > 7) memcpy(buf, "0 draws", 8);
 }
 LoadStat loads[kLoadCauses];
+uint64_t fill_scan_bytes_saved = 0, fill_copy_bytes_saved = 0;
 uint64_t gl_fills = 0, gl_resizes = 0; // no targets here: no load or overlap is counted
 uint64_t overlaps[kOverlapKinds];
 OverlapFrequent overlaps_frequent[kOverlapFrequent];

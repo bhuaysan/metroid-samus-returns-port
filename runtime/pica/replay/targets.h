@@ -155,6 +155,10 @@ class Targets final : public pica::Renderer {
   bool sync(uint32_t addr, uint32_t size, bool write, const uint8_t* bytes = nullptr,
             const pica::TexUnit* texture = nullptr, int one_word = -1);
 
+  // Apply a MEMORY record, including the sync before the write. A known fill can reuse
+  // identical bytes already in VRAM. The caller still notifies texture and screen readers.
+  bool write_record(uint32_t addr, uint32_t size, const uint8_t* bytes, int one_word);
+
   // A TextureCopy (pica::texture_copy's, transfer.h) of `in_bytes` from physical `src` to
   // `out_bytes` at `dst`, which do not overlap. When its source is exactly the colour buffer of a
   // held pair, flushed, not drawn into since and not yet in VRAM (as transfer() asks), and the
@@ -384,14 +388,14 @@ class Targets final : public pica::Renderer {
   uint8_t* memory(uint32_t addr, uint32_t size) const;
   // Whether a held buffer, an owed output or an owed copy shares a byte with the range.
   bool holds(uint32_t addr, uint32_t size) const;
-  // sync() without forget_source(): for this class's own passes, which sync a destination they
-  // then hold in GL; memory changes only when write_back(), write_output() or write_copy()
-  // writes there.
+  // sync() without forget_source(): for writes where we know when memory actually changes.
   bool sync_held(uint32_t addr, uint32_t size, bool write, const uint8_t* bytes,
                  const pica::TexUnit* texture, int one_word = -1);
   // The scale of a colour/depth pair of w x h pixels in memory.
   static Scale scale_of(uint32_t w, uint32_t h);
   uint32_t moved(const Set& s, const pica::Framebuffer& fb) const;
+  // A single known fill covers the whole range in VRAM.
+  bool filled(uint32_t addr, uint32_t size) const;
   // True when the `size` bytes of VRAM at `addr` repeat one 32-bit word that a clear gives GL
   // exactly (depth: only 0 and 0xFFFFFF); the word in *word, when not nullptr.
   bool clear_word(uint32_t addr, uint32_t size, bool depth, uint32_t* word) const;
@@ -475,7 +479,7 @@ class Targets final : public pica::Renderer {
   // The source texture for that input, the one it had when there is one, else a free one, else
   // the one used longest ago. Under save(); nullptr when out of memory.
   Source* source(uint32_t addr, uint32_t width, uint32_t height);
-  // Memory in [addr, addr + size) is written: the tiles of the source textures there are stale.
+  // Memory in [addr, addr + size) is written: forget overlapping fills and source tiles.
   void forget_source(uint32_t addr, uint32_t size);
   // Converts and uploads into `s`, bound on the active unit, the tiles that are 0 in
   // `from_memory` and marks them 1. False when out of memory.
@@ -559,6 +563,13 @@ class Targets final : public pica::Renderer {
   static constexpr int kSources = 4;
   Source source_[kSources];
   uint64_t sources_ = 0;  // uses of source_
+  // Recent uniform MEMORY writes. These describe the bytes in VRAM even when GL owes
+  // newer pixels. A write-back invalidates them like any other write to memory.
+  struct Fill {
+    uint32_t addr, size;
+  };
+  Fill fills_[kSurfaces] = {};
+  uint32_t next_fill_ = 0;
   uint8_t* vram_;
   uint8_t* fcram_;
   Set set_[kSets];

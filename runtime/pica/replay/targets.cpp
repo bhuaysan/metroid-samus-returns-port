@@ -1203,28 +1203,36 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
   return 0x111;
 }
 
+bool Targets::filled(uint32_t addr, uint32_t size) const {
+  for (const Fill& f : fills_)
+    if (f.addr <= addr && uint64_t(addr) + size <= uint64_t(f.addr) + f.size) return true;
+  return false;
+}
+
 bool Targets::clear_word(uint32_t addr, uint32_t size, bool depth, uint32_t* word) const {
   const uint8_t* from = vram_ + (addr - pica::kVramPhysical);
   uint32_t v;
   memcpy(&v, from, 4);
-  if (memcmp(from, from + 4, size - 4) != 0) return false;
+  if (filled(addr, size)) {
+    if (profile::on) profile::fill_scan_bytes_saved += size;
+  } else if (memcmp(from, from + 4, size - 4) != 0) {
+    return false;
+  }
   if (depth && (v & 0xFFFFFF) != 0 && (v & 0xFFFFFF) != 0xFFFFFF) return false;
   if (word != nullptr) *word = v;
   return true;
 }
 
-// A surface not held before a held one; among those not held one whose texture has the shape
-// already, then one that has no texture yet, so that allocate() makes no new one; among held
-// ones the one bound longest ago. The game draws 240x320 and 240x400 at the same addresses in
-// turn, and each new texture cost the render thread an image and its memory in the driver.
+// Prefer a free surface of the right shape, then an unused slot, before replacing a texture.
+// This keeps both screens' images across size changes at the same address. Evict a held
+// surface only as a last resort, in the same least-recently-used order as before.
 bool Targets::better_slot(int k, int than, bool depth, uint32_t gw, uint32_t gh) const {
   const Surface &a = surf_[k], &b = surf_[than];
   if (a.held != b.held) return !a.held;
   if (a.held) return a.used < b.used;
   const auto rank = [&](const Surface& x) {
-    return x.texture != 0 && x.gw == gw && x.gh == gh && x.depth == depth ? 2
-           : x.texture == 0                                               ? 1
-                                                                          : 0;
+    if (x.texture == 0) return 1;
+    return x.gw == gw && x.gh == gh && x.depth == depth ? 2 : 0;
   };
   return rank(a) > rank(b);
 }
@@ -1416,7 +1424,30 @@ bool Targets::sync(uint32_t addr, uint32_t size, bool write, const uint8_t* byte
   return sync_held(addr, size, write, bytes, texture, one_word);
 }
 
+bool Targets::write_record(uint32_t addr, uint32_t size, const uint8_t* bytes, int one_word) {
+  if (size == 0) return sync(addr, size, true, bytes, nullptr, one_word);
+  uint8_t* to = memory(addr, size);
+  if (to == nullptr || !sync_held(addr, size, true, bytes, nullptr, one_word)) return false;
+  // Test after sync: a write-back there can change VRAM. The planner already compared all
+  // the record's words. When VRAM also repeats one word, the first four bytes decide it.
+  const bool fill = addr < kFcramPhysical && one_word == 1 && size >= 4 && size % 4 == 0;
+  if (fill && filled(addr, size) && memcmp(to, bytes, 4) == 0) {
+    if (profile::on) profile::fill_copy_bytes_saved += size;
+    return true;
+  }
+  forget_source(addr, size);
+  memcpy(to, bytes, size);
+  if (fill) {
+    fills_[next_fill_] = {addr, size};
+    next_fill_ = (next_fill_ + 1) % kSurfaces;
+  }
+  return true;
+}
+
 void Targets::forget_source(uint32_t addr, uint32_t size) {
+  if (addr < kFcramPhysical)
+    for (Fill& f : fills_)
+      if (overlap(addr, size, f.addr, f.size)) f.size = 0;
   for (Source& s : source_) {
     const uint64_t bytes = uint64_t(s.width) * s.height * 4;
     if (s.texture == 0 || !overlap(addr, size, s.addr, bytes)) continue;
