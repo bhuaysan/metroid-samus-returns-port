@@ -3492,7 +3492,12 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     // skip rule limits how many go unshown in a row (skip_present), so a replay that stays slower
     // than real time does not freeze the picture: rule 0 still shows every fourth frame, rule 4
     // every second new picture.
-    const uint32_t changes = session_screen_changes(session);
+    // A transfer can reload the same framebuffers without touching either picture.
+    // Count possible changes on both screens, including writes to a displayed buffer.
+    const uint32_t changes = g_opt.skip == kSkipChanged
+                                 ? session_screen_changes_of(session, 0) +
+                                       session_screen_changes_of(session, 1)
+                                 : session_screen_changes(session);
     const bool changed = r.must_show || changes != r.changes_shown;
     // Frame k - 1 (the one just replayed) holds a new picture of the game's when the screens
     // changed in it, shown or not; its gap counts from the one before (ontime.h). A frame shown
