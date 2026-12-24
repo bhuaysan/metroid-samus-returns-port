@@ -31,6 +31,10 @@ uint64_t threads_system_tick();
 // caller has become ready, the caller hands it the guest lock and waits for its turn.
 void threads_preempt();
 
+// The calling thread sleeps ns of the virtual clock, or yields at ns <= 0, as SleepThread does;
+// the caller sets the registers it returns with before.
+void threads_sleep(int64_t ns);
+
 // Block the calling thread until one of objects[0..count) is signalled, and answer
 // WaitSynchronizationN in its GuestCpu: r0 kResultSuccess and r1 the object's index, or r0
 // kResultWaitTimeout (r1 left as the caller passed it). An object that is already signalled
