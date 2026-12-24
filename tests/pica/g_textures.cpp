@@ -81,9 +81,8 @@ int main() {
   uint8_t px[32 * 16 * 4];
 
   {
-    // Writers find a texture by the pages it holds bytes of: one over a page boundary by its
-    // second page and by a write that starts in an empty page before it, and one that goes
-    // leaves another on the same page to be found.
+    // A write can start on the second page of a texture or on the empty page before it.
+    // Removing one texture leaves another on the same page to be found.
     textures::Cache pages;
     const pica::TexUnit over = unit(0x18041F80, pica::kTexRGBA8, 8, 8, 1);
     const pica::TexUnit near = unit(0x18041000, pica::kTexRGBA8, 8, 8, 1);
@@ -95,6 +94,19 @@ int main() {
     CHECK(pages.made_from(0x18041000, 1) && !pages.made_from(0x18042000, 4));
     pages.written(0x18040000, 0x1001);
     CHECK(pages.size() == 0 && !pages.made_from(0x18040000, 0x4000));
+
+    // More overlapping views than a page counter can hold. After all but the last go,
+    // the last must still be found, including by its final byte.
+    for (uint32_t i = 0; i < 256; ++i) {
+      const auto t = unit(near.addr + 8 * i, pica::kTexRGBA8, 8, 8, 1);
+      CHECK(pages.bind(0, t, mem(t.addr)) == pica::kNumRegs);
+    }
+    CHECK(pages.size() == 256 && pages.made_from(near.addr, 1));
+    pages.written(near.addr, 255 * 8);
+    const uint32_t end = near.addr + 255 * 8 + near.bytes;
+    CHECK(pages.size() == 1 && pages.made_from(end - 1, 1) && !pages.made_from(end, 1));
+    pages.written(end - 1, 1);
+    CHECK(pages.size() == 0);
   }
 
   // An 8x8 RGBA8 texture: GL's row r is the memory's row 7 - r; decoded once, then reused.

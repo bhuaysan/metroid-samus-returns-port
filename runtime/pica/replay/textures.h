@@ -84,7 +84,8 @@ class Cache final : public targets::Watcher {
   // The textures that hold bytes of each 4 KiB page, by the page number's low 16 bits: VRAM and
   // the 128 MiB of FCRAM do not meet there.
   static constexpr uint32_t kPageShift = 12, kPages = 1u << 16;
-  uint16_t pages_[kPages] = {};
+  // A saturated counter stays positive. The exact scan still decides every hit.
+  uint8_t pages_[kPages] = {};
 };
 
 // Sets the texture uniforms on `program` (current): pica_sampler<n> to texture unit n for each

@@ -110,6 +110,7 @@ int Cache::find(const pica::TexUnit& t) const {
 }
 
 bool Cache::may_hold(uint32_t addr, uint32_t size) const {
+  if (n_ == 0) return false;
   if (size == 0) return true;  // the scan's own answer
   const uint64_t last = (uint64_t(addr) + size - 1) >> kPageShift;
   for (uint64_t p = addr >> kPageShift; p <= last; ++p)
@@ -120,8 +121,10 @@ bool Cache::may_hold(uint32_t addr, uint32_t size) const {
 void Cache::count_pages(const Entry& e, int by) {
   if (e.bytes == 0) return;
   const uint64_t last = (uint64_t(e.addr) + e.bytes - 1) >> kPageShift;
-  for (uint64_t p = e.addr >> kPageShift; p <= last; ++p)
-    pages_[p % kPages] = uint16_t(pages_[p % kPages] + by);
+  for (uint64_t p = e.addr >> kPageShift; p <= last; ++p) {
+    uint8_t& count = pages_[p % kPages];
+    if (count != UINT8_MAX) count = uint8_t(count + by);
+  }
 }
 
 bool Cache::copy_due(const pica::TexUnit& t) const {
