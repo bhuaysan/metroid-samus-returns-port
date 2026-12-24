@@ -33,6 +33,7 @@
 //   callback-times  the histogram's p50 / p95 on synthetic times, a time past its last bucket, the
 //              exact max and its reset, the difference of two copies; the sink's 30 callbacks,
 //              the last 5 slowed to 2 ms: each counted once, p95 and max at least 2 ms, p50 not
+//   empty-resume    a pause uses the last available samples, then a silent first callback
 //   stretch-full     a guest at full speed: the output is the resampled input, bit for bit
 //   stretch-slow     a guest at 0.85: no gaps, the tone keeps its frequency, no step at a join
 //   stretch-off      the same with set_stretch(false): the gaps of before
@@ -560,16 +561,23 @@ int main(int argc, char** argv) {
     audio::resume();
     audio::stop();
     check(fake::streams_open() == 0, "stop() left a stream open");
-  } else if (strcmp(g_case, "fade") == 0) {
+  } else if (strcmp(g_case, "fade") == 0 || strcmp(g_case, "empty-resume") == 0) {
     // 1000 at 32728 Hz, resampled to 48000: 240 output frames of ramp step 1000/240 (5 at most).
     const int kStep = 1000 / 240 + 2;
     check(audio::open() && audio::start(&m), "open() or start() refused");
     AAudioStream* s = fake::stream_last();
-    for (int i = 0; i < 8; ++i) check(guest_writes(m, 1000), "the guest could not write a frame");
-    check(pull_tracked(s, out, 960), "the stream refused a callback");
-    check(out[0] == 0 && out[2 * 300] == 1000 && out[2 * 959] == 1000,
+    // Five entries yield ceil((5 * 160 - 1) * 48000 / 32728) = 1172 frames
+    // (resample.h). Leave exactly the last 240 to the fade in the empty case.
+    const bool empty = strcmp(g_case, "empty-resume") == 0;
+    const int first = empty ? 1172 - 240 : 960;
+    for (int i = 0; i < (empty ? 5 : 8); ++i)
+      check(guest_writes(m, 1000), "the guest could not write a frame");
+    check(pull_tracked(s, out, first), "the stream refused a callback");
+    check(out[0] == 0 && out[2 * 300] == 1000 && out[2 * (first - 1)] == 1000,
           "the start did not ramp up from 0 to the level within 5 ms");
-    while (guest_writes(m, 1000)) {
+    if (!empty) {
+      while (guest_writes(m, 1000)) {
+      }
     }
     const uint32_t read0 = audio::counts().read;
     std::atomic<bool> paused{false};
@@ -594,6 +602,12 @@ int main(int argc, char** argv) {
           "the fade-out's silence read the ring or counted as an underrun");
     check(!fake::pull(s, out, 960), "a paused stream was called");
     audio::resume();
+    if (empty) {
+      check(pull_tracked(s, out, 960), "the stream refused a callback after resume()");
+      check(std::all_of(out, out + 2 * 960, [](int16_t v) { return v == 0; }),
+            "an empty stream replayed the pre-pause level");
+      for (int i = 0; i < 8; ++i) check(guest_writes(m, 1000), "the guest could not refill");
+    }
     check(pull_tracked(s, out, 960), "the stream refused a callback after resume()");
     check(out[0] == 0 && out[2 * 300] == 1000, "resume() did not ramp up from 0");
     // An underrun: the ring runs dry, the end of the sound ramps down; the next sound ramps up.

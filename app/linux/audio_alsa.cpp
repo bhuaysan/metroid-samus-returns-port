@@ -129,7 +129,11 @@ void fill(size_t want, bool fading) {
   if (calls == 0) c_min.store(int32_t(want), std::memory_order_relaxed);
   c_max.store(std::max<int32_t>(c_max.load(std::memory_order_relaxed), int32_t(want)),
               std::memory_order_relaxed);
-  if (g_fade_in) g_fade_in = false, g_ramp_in = 0, g_ramp_out = 0, g_ramp_tail = 0;
+  if (g_fade_in) {
+    g_fade_in = false, g_ramp_in = 0, g_ramp_out = 0, g_ramp_tail = 0;
+    // An empty first buffer must not ramp down from the pre-pause level.
+    g_last[0] = g_last[1] = 0;
+  }
   const uint32_t n = g_ramp_frames;
   const size_t limit = !fading ? want : g_ramp_out >= n ? 0 : std::min<size_t>(want, n - g_ramp_out);
   // One ring entry into `f`; false when there is none (or the ring is broken).

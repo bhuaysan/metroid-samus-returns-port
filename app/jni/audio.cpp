@@ -138,7 +138,11 @@ aaudio_data_callback_result_t fill(AAudioStream* stream, void* data, int32_t fra
   if (calls == 0 || frames < c_min.load(std::memory_order_relaxed))
     c_min.store(frames, std::memory_order_relaxed);
   if (frames > c_max.load(std::memory_order_relaxed)) c_max.store(frames, std::memory_order_relaxed);
-  if (g_fade_in.exchange(false, std::memory_order_acq_rel)) g_ramp_in = 0, g_ramp_out = 0, g_ramp_tail = 0;
+  if (g_fade_in.exchange(false, std::memory_order_acq_rel)) {
+    g_ramp_in = 0, g_ramp_out = 0, g_ramp_tail = 0;
+    // An empty first buffer must not ramp down from the pre-pause level.
+    g_last[0] = g_last[1] = 0;
+  }
   const bool fading = g_fade_out.load(std::memory_order_acquire);
   const uint32_t n = g_ramp_frames;
   // Fading out, only the rest of the ramp is read from the ring.
