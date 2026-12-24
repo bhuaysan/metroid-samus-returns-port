@@ -217,6 +217,9 @@ void bit_clear(uint32_t* set, uint32_t i) { set[i >> 5] &= ~(1u << (i & 31)); }
 // (b) Every page is a mapping of its own (capture_pages.h, issue #331), so a change of protection
 //     costs by the pages that change: a re-guard is one call for each run of pages the compare
 //     guards, and none goes over pages that are read-only already.
+//     On the RG DS over the recorded play (guest frames 48900-61100), against merged mappings and
+//     a re-guard bridged over the pages between: a fault 19 us instead of 46, the compare 4.8 ms a
+//     frame instead of 5.5, of it the re-guard 1.31 instead of 1.63.
 // ASSUMPTION (a): the game writes the pages it wrote before again, in buffers it fills upwards;
 // flips if the pages compared a frame grow far beyond the pages changed, or the faults rise.
 // kAhead and kGap, chosen with (a) and a re-guard over merged mappings (before (c) and (d) below,
