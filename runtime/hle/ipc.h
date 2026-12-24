@@ -19,6 +19,7 @@ enum ServiceId : uint32_t {
   kServiceY2r = 10,
   kServiceErrF = 11,   // the port err:f, reached by ConnectToPort (ipc_err.cpp)
   kServiceFsDir = 12,
+  kServiceNfc = 13,
 };
 
 // VRAM, mapped read-only under the ASSUMPTION in ipc_gsp.cpp; only GSP writes it (ipc_gsp.cpp
@@ -41,6 +42,8 @@ void cfg_request(uint32_t* cmd);           // the configuration service cfg:u; i
 // the image has no row, and its region or language request stops naming image_hash.
 void cfg_title_set(bool known, uint64_t image_hash, uint8_t region, uint8_t language);
 void hid_request(uint32_t* cmd);           // the input service hid:USER; ipc_hid.cpp
+// the NFC service nfc:u; returns how long the caller sleeps after the reply, in ns; ipc_nfc.cpp
+int64_t nfc_request(uint32_t* cmd);
 void ndm_request(uint32_t* cmd);           // the network daemon manager ndm:u; ipc_ndm.cpp
 void y2r_request(uint32_t* cmd);           // the YUV-to-RGB converter y2r:u; ipc_y2r.cpp
 void err_request(uint32_t* cmd);           // the error display port err:f; ipc_err.cpp

@@ -8,6 +8,7 @@
 #include "handles.h"
 #include "ipc.h"
 #include "svc_handlers.h"
+#include "threads.h"
 
 // ConnectToPort results from 3dbrew "SVC" (https://www.3dbrew.org/wiki/SVC, kernel error-codes;
 // listed in docs/reference/SOURCES.md): 0xD88007FA when no KObjectName matches the port name,
@@ -60,6 +61,7 @@ void svc_send_sync_request(GuestCpu* cpu) {
     return;
   }
   uint32_t* cmd = reinterpret_cast<uint32_t*>(cpu->guest_tls + 0x80);
+  int64_t sleep_ns = 0;
   switch (s->a) {
     case kServiceSrv:
       srv_request(cmd);
@@ -85,6 +87,9 @@ void svc_send_sync_request(GuestCpu* cpu) {
     case kServiceNdm:
       ndm_request(cmd);
       break;
+    case kServiceNfc:
+      sleep_ns = nfc_request(cmd);
+      break;
     case kServiceY2r:
       y2r_request(cmd);
       break;
@@ -98,4 +103,5 @@ void svc_send_sync_request(GuestCpu* cpu) {
       hle_stop("service %s command 0x%08x", service_name(s->a), unsigned(cmd[0]));
   }
   cpu->r[0] = kResultSuccess;
+  if (sleep_ns > 0) threads_sleep(sleep_ns);
 }

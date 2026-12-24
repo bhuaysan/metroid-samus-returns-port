@@ -892,8 +892,7 @@ void svc_exit_thread(GuestCpu*) {
 // count now plus the time asked, rounded up to whole ticks.
 // ASSUMPTION: 0 or less only gives the lock to a ready thread of the same or higher priority;
 // flips if a saved page gives another meaning to a non-positive SleepThread.
-void svc_sleep_thread(GuestCpu* cpu) {
-  const int64_t ns = int64_t((uint64_t(cpu->r[1]) << 32) | cpu->r[0]);
+void threads_sleep(int64_t ns) {
   pthread_mutex_lock(&g_lock);
   GuestThread* me = g_owner;
   if (ns > 0) {
@@ -910,6 +909,10 @@ void svc_sleep_thread(GuestCpu* cpu) {
   wait_for_turn(me);
   me->cont = Cont::running;
   pthread_mutex_unlock(&g_lock);
+}
+
+void svc_sleep_thread(GuestCpu* cpu) {
+  threads_sleep(int64_t((uint64_t(cpu->r[1]) << 32) | cpu->r[0]));
 }
 
 // A poll yield: the calling thread spins on memory without a service call (a site patched in the
