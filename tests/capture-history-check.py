@@ -10,6 +10,8 @@ tracking opens ahead of a fault.
                                   and its 20 commands
   capture-history-check.py DIR caps      the same for tests/guest/f_predict_caps.c's, 600 pages
                                   and 281 commands
+  capture-history-check.py DIR limit   the same for tests/guest/f_bridge_limit.c's, 60 pages and
+                                  4 commands
 
 Prints "CAPTURE HISTORY: PASS ..." (exit 0) or "CAPTURE HISTORY: FAIL <reason>" (exit 1).
 """
@@ -72,6 +74,17 @@ def caps_heaps():
     return out
 
 
+def limit_heaps():
+    """The heap f_bridge_limit.c holds at its RequestDMAs."""
+    heap = bytearray(HEAP_SIZE * 4)
+    for n in list(range(34)) + [41, 50]:
+        heap[n * 0x1000] = n + 1
+    out = [bytes(heap)]
+    for n in (0, 32, 33, 41, 50):
+        heap[n * 0x1000 + 1] = n if n else 1
+    return out + [bytes(heap)] * 3
+
+
 def check(directory, want=None, quiet_frame=13):
     frames = cc.parse(directory)
     want = want or expected_heaps()
@@ -95,9 +108,9 @@ def check(directory, want=None, quiet_frame=13):
 
 
 def main(argv):
-    heaps = {'predict': predict_heaps, 'caps': caps_heaps}
+    heaps = {'predict': predict_heaps, 'caps': caps_heaps, 'limit': limit_heaps}
     if len(argv) != 2 and (len(argv) != 3 or argv[2] not in heaps):
-        print('usage: capture-history-check.py DIR [predict|caps]', file=sys.stderr)
+        print('usage: capture-history-check.py DIR [predict|caps|limit]', file=sys.stderr)
         return 2
     try:
         print(check(argv[1]) if len(argv) == 2 else check(argv[1], heaps[argv[2]](), None))

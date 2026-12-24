@@ -14,7 +14,7 @@
 //   frames 1-8: P0 written: 1 fault, which opens P0..P15 (all written 1 to 8 compares ago): one
 //            guard call of 16 pages.
 //   frame 9: P0: 1 fault, P0 alone (the others were not written at their last 8 compares).
-//   frame 10: P0, P5: 2 faults; one guard call of 6 pages.
+//   frame 10: P0, P5: 2 faults; two guard calls, a page each.
 //   frame 11: P0: the fault opens P0..P5 (P5 was written): 1 fault, 6 pages.
 //   frame 12: P0, P5: P5 is open already: 1 fault, 6 pages.
 //   frame 13: P12 written with the byte it holds: 1 fault, 1 page; no record.
