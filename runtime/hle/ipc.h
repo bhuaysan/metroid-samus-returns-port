@@ -20,6 +20,7 @@ enum ServiceId : uint32_t {
   kServiceErrF = 11,   // the port err:f, reached by ConnectToPort (ipc_err.cpp)
   kServiceFsDir = 12,
   kServiceNfc = 13,
+  kServiceLimit,  // One past the last service. Keep the saved ids consecutive.
 };
 
 // VRAM, mapped read-only under the ASSUMPTION in ipc_gsp.cpp; only GSP writes it (ipc_gsp.cpp
