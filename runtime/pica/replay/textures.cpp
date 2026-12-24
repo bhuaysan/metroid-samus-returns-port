@@ -109,6 +109,21 @@ int Cache::find(const pica::TexUnit& t) const {
   return -1;
 }
 
+bool Cache::may_hold(uint32_t addr, uint32_t size) const {
+  if (size == 0) return true;  // the scan's own answer
+  const uint64_t last = (uint64_t(addr) + size - 1) >> kPageShift;
+  for (uint64_t p = addr >> kPageShift; p <= last; ++p)
+    if (pages_[p % kPages] != 0) return true;
+  return false;
+}
+
+void Cache::count_pages(const Entry& e, int by) {
+  if (e.bytes == 0) return;
+  const uint64_t last = (uint64_t(e.addr) + e.bytes - 1) >> kPageShift;
+  for (uint64_t p = e.addr >> kPageShift; p <= last; ++p)
+    pages_[p % kPages] = uint16_t(pages_[p % kPages] + by);
+}
+
 bool Cache::copy_due(const pica::TexUnit& t) const {
   if (targets_ == nullptr) return false;
   targets::Targets::HeldCopy c[targets::Targets::kCopies];
@@ -166,6 +181,7 @@ uint32_t Cache::bind(uint32_t n, const pica::TexUnit& t, const uint8_t* src, cal
     }
     at = int(n_);
     entries_[n_++] = {t.addr, t.bytes, t.format, t.width, t.height, t.levels, texture, 0};
+    count_pages(entries_[at], 1);
   }
   // The copies held in GL in its image, oldest first, each made since the last one it took. What
   // memory holds under them is older than they are; what it holds around them is what was loaded.
@@ -232,6 +248,7 @@ uint32_t Cache::bind(uint32_t n, const pica::TexUnit& t, const uint8_t* src, cal
 }
 
 bool Cache::made_from(uint32_t addr, uint32_t size) const {
+  if (!may_hold(addr, size)) return false;
   const uint64_t end = uint64_t(addr) + size;
   for (uint32_t i = 0; i < n_; ++i)
     if (addr < uint64_t(entries_[i].addr) + entries_[i].bytes && entries_[i].addr < end) return true;
@@ -239,11 +256,13 @@ bool Cache::made_from(uint32_t addr, uint32_t size) const {
 }
 
 void Cache::written(uint32_t addr, uint32_t size) {
+  if (!may_hold(addr, size)) return;
   const uint64_t end = uint64_t(addr) + size;
   for (uint32_t i = 0; i < n_;) {
     const Entry& e = entries_[i];
     if (addr < uint64_t(e.addr) + e.bytes && e.addr < end) {
       glDeleteTextures(1, &e.texture);
+      count_pages(e, -1);
       entries_[i] = entries_[--n_];
     } else {
       ++i;

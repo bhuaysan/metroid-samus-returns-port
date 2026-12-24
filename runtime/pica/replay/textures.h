@@ -62,6 +62,12 @@ class Cache final : public targets::Watcher {
   };
   // The entry of `t`, or -1.
   int find(const pica::TexUnit& t) const;
+  // Whether a texture may hold a byte of [addr, addr + size): false spares the scan of all
+  // entries. Most memory records meet no texture; the two scans were 3 % of the render thread
+  // (RG DS, in play).
+  bool may_hold(uint32_t addr, uint32_t size) const;
+  // `by` (1 or -1) textures more on each of the entry's pages.
+  void count_pages(const Entry& e, int by);
   const targets::Targets* targets_ = nullptr;
   uint32_t copies_ = 0;
   Entry* entries_ = nullptr;
@@ -75,6 +81,10 @@ class Cache final : public targets::Watcher {
     bool set;
   };
   Sampler sampled_[3] = {};
+  // The textures that hold bytes of each 4 KiB page, by the page number's low 16 bits: VRAM and
+  // the 128 MiB of FCRAM do not meet there.
+  static constexpr uint32_t kPageShift = 12, kPages = 1u << 16;
+  uint16_t pages_[kPages] = {};
 };
 
 // Sets the texture uniforms on `program` (current): pica_sampler<n> to texture unit n for each

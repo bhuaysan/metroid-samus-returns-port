@@ -80,6 +80,23 @@ int main() {
   CHECK(opened);
   uint8_t px[32 * 16 * 4];
 
+  {
+    // Writers find a texture by the pages it holds bytes of: one over a page boundary by its
+    // second page and by a write that starts in an empty page before it, and one that goes
+    // leaves another on the same page to be found.
+    textures::Cache pages;
+    const pica::TexUnit over = unit(0x18041F80, pica::kTexRGBA8, 8, 8, 1);
+    const pica::TexUnit near = unit(0x18041000, pica::kTexRGBA8, 8, 8, 1);
+    CHECK(pages.bind(0, over, mem(over.addr)) == pica::kNumRegs);
+    CHECK(pages.bind(1, near, mem(near.addr)) == pica::kNumRegs);
+    CHECK(pages.made_from(0x18042000, 4) && pages.made_from(0x18041F00, 0x200));
+    pages.written(0x18042000, 4);
+    CHECK(pages.size() == 1);
+    CHECK(pages.made_from(0x18041000, 1) && !pages.made_from(0x18042000, 4));
+    pages.written(0x18040000, 0x1001);
+    CHECK(pages.size() == 0 && !pages.made_from(0x18040000, 0x4000));
+  }
+
   // An 8x8 RGBA8 texture: GL's row r is the memory's row 7 - r; decoded once, then reused.
   {
     textures::Cache cache;
