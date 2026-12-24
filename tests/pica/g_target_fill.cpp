@@ -113,6 +113,24 @@ void records() {
   CHECK(t.write_record(kColour, kBytes, bytes, 1));
   CHECK(word(kColour, 1) == 0x55555555 && profile::fill_copy_bytes_saved == 0);
   CHECK(t.finish());
+
+  // A record can start a byte before the held buffer. The buffer starts at the
+  // second byte of the repeated word. Its GL clear must agree with VRAM.
+  uint8_t shifted[kBytes + 4];
+  for (uint32_t i = 0; i < sizeof shifted; ++i) shifted[i] = uint8_t(0x11 * (1 + i % 4));
+  CHECK(t.bind(g) == pica::kNumRegs);
+  put(g, 0x111, 1);
+  CHECK(t.write_record(kColour - 1, sizeof shifted, shifted, 1));
+  CHECK(word(kColour, 0) == 0x11443322u);
+  CHECK(t.bind(g) == pica::kNumRegs);
+  CHECK(gl_all(0x22334411u));
+  paint(0x12345678);
+  put(g, 0x111, 1);
+  CHECK(t.write_record(kColour, kBytes, shifted + 1, 1));
+  CHECK(profile::fill_copy_bytes_saved == kBytes);
+  CHECK(t.bind(g) == pica::kNumRegs && gl_all(0x22334411u));
+  put(g, 0x111, 1);
+  CHECK(t.finish());
 }
 
 }  // namespace

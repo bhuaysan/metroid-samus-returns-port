@@ -1577,7 +1577,9 @@ bool Targets::sync_held(uint32_t addr, uint32_t size, bool write, const uint8_t*
           uint64_t(u.addr) + uint64_t(u.width) * u.height * 4 > uint64_t(addr) + size)
         continue;
       uint32_t v;
-      memcpy(&v, bytes, 4);
+      // The surface may start partway through a repeated word. Read the pixel
+      // at the surface's offset so that GL and VRAM use the same byte order.
+      memcpy(&v, bytes + (u.addr - addr), 4);
       // A depth buffer only at depth 0 or 0xFFFFFF: GL's 0.0 and 1.0, which its conversion to
       // 24 bits gives exactly; a float between may round to a neighbour.
       if (u.depth && (v & 0xFFFFFF) != 0 && (v & 0xFFFFFF) != 0xFFFFFF) continue;
