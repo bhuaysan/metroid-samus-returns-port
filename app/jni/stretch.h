@@ -103,7 +103,13 @@ class Stretcher {
     if (held_ || engaged_) win_in_ += arrived - arrived_, win_t_ += dt;
     arrived_ = arrived;
     if (held_) {
-      if (win_t_ >= 0.25f) rate_ = float(win_in_) / (win_t_ * float(kRate)), win_in_ = 0, win_t_ = 0;
+      // Test a full quarter second at each boundary. In between, include
+      // the previous complete quarter so a refill can qualify sooner.
+      if (win_t_ >= 0.25f) {
+        prev_in_ = win_in_, prev_t_ = win_t_;
+        win_in_ = 0, win_t_ = 0;
+      }
+      if (prev_t_ > 0) rate_ = float(prev_in_ + win_in_) / ((prev_t_ + win_t_) * float(kRate));
       keep_ = need + kStartMargin;
       if (fill < keep_ || (slow_ && rate_ < kRatioBack)) return false;
       held_ = false, since_ = 0;
@@ -155,7 +161,7 @@ class Stretcher {
     slow_ = holds_ != 0 && since_ < kShortS;
     ++holds_;
     held_ = true, engaged_ = false, r_ = 1, credit_ = 0;
-    rate_ = 0, win_in_ = 0, win_t_ = 0;
+    rate_ = 0, win_in_ = 0, win_t_ = 0, prev_in_ = 0, prev_t_ = 0;
   }
 
   // While stretching the ring is emptied into the store, so that the guest does not wait for a
@@ -268,6 +274,8 @@ class Stretcher {
   uint64_t w_ = 0, c_ = 0, dropped_ = 0;
   float r_ = 1, credit_ = 0, smooth_ = 0, integral_ = 0;
   bool engaged_ = false, held_ = false, slow_ = false, primed_ = false;
+  uint32_t prev_in_ = 0;
+  float prev_t_ = 0;
   float since_ = 0, rate_ = 0, win_t_ = 0;
   uint32_t win_in_ = 0, arrived_ = 0, jumps_ = 0, keep_ = 0, holds_ = 0;
 };

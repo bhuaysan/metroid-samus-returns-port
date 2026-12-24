@@ -193,6 +193,42 @@ double ratio(const audio::Counts& a, const audio::Counts& b) {
 // The largest step of the sine at 48000 Hz, and a little for rounding and the crossfades.
 const int kToneStep = int(kAmp * 2 * M_PI * kTone / 48000) * 11 / 10;
 
+// At two ring entries per callback, start a second hold and keep
+// the fill high enough that only the arrival rate controls release.
+void stretch_recheck() {
+  stretch::Stretcher s;
+  constexpr uint32_t need = 2 * stretch::kFrame, full = 8 * stretch::kFrame;
+  uint32_t arrived = full;
+  s.steer(full, need, arrived);
+  s.steer(0, need, arrived);
+  s.ran_out();
+  arrived += full;
+  check(s.steer(full, need, arrived), "a first hold lasted past the refill");
+  auto short_run = [&] {
+    s.steer(0, need, arrived);
+    s.ran_out();
+    check(s.held(), "a second shortage did not start a hold");
+  };
+  auto tick = [&](uint32_t entries) {
+    arrived += entries * stretch::kFrame;
+    return s.steer(full, need, arrived);
+  };
+
+  short_run();
+  // A quarter second takes 26 callbacks here. 33/52 is too slow.
+  // Three more full callbacks raise that to 39/58, just over kRatioBack.
+  for (int i = 0; i < 26; ++i)
+    check(!tick(i < 7 ? 2 : 1), "released before a full window reached the recovery rate");
+  check(!tick(2) && !tick(2), "released below the recovery rate");
+  check(tick(2), "a recovered stream waited for another quarter second");
+  if (s.held()) return;
+
+  short_run();
+  for (int i = 0; i < 25; ++i)
+    check(!tick(2), "the previous hold contributed to the next rate check");
+  check(tick(2), "a new hold did not recognise a full window at normal speed");
+}
+
 // Drive just the arrival counter. Hold the fill above the recovery threshold
 // so only the rate decides when stretching ends.
 void stretch_window() {
@@ -635,6 +671,7 @@ int main(int argc, char** argv) {
     check(fake::streams_open() == 0, "stop() left a stream open");
   } else if (strcmp(g_case, "stretch-window") == 0) {
     stretch_window();
+    stretch_recheck();
   } else if (strncmp(g_case, "stretch-", 8) == 0) {
     stretch_case(g_case, m);
   } else {
