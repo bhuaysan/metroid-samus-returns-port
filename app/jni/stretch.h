@@ -98,23 +98,21 @@ class Stretcher {
     const uint32_t fill = ring + ahead();
     const float dt = float(need) / float(kRate);
     since_ += dt;
+    // The interval ending here belongs to the mode of the previous callback.
+    // Count it once, before a release can start a new measurement.
+    if (held_ || engaged_) win_in_ += arrived - arrived_, win_t_ += dt;
+    arrived_ = arrived;
     if (held_) {
-      win_in_ += arrived - arrived_, win_t_ += dt;
       if (win_t_ >= 0.25f) rate_ = float(win_in_) / (win_t_ * float(kRate)), win_in_ = 0, win_t_ = 0;
-      arrived_ = arrived;
       keep_ = need + kStartMargin;
       if (fill < keep_ || (slow_ && rate_ < kRatioBack)) return false;
       held_ = false, since_ = 0;
-      engaged_ = true, smooth_ = float(fill), integral_ = 0;
+      engage(fill);
     }
-    arrived_ = arrived;
     const float target = float(need + kTargetMargin);
     // Not before the sound has once been ahead: a run's first callbacks find the ring filling.
     primed_ = primed_ || fill >= need + kOnMargin;
-    if (!engaged_ && primed_ && fill < need + kOnMargin) {
-      engaged_ = true, smooth_ = float(fill), integral_ = 0;
-      win_in_ = 0, win_t_ = 0, last_arrived_ = arrived;
-    }
+    if (!engaged_ && primed_ && fill < need + kOnMargin) engage(fill);
     if (engaged_) {
       smooth_ += (float(fill) - smooth_) * dt / (dt + kTau);
       const float e = (smooth_ - target) / float(kRate);
@@ -132,7 +130,6 @@ class Stretcher {
       }
       // Over when the sound has arrived at full speed for a second and the fill is that of full
       // speed again (not the target: a guest that only just keeps up never gets there).
-      win_in_ += arrived - last_arrived_, win_t_ += dt, last_arrived_ = arrived;
       if (win_t_ >= 1.0f) {
         const bool full = float(win_in_) >= kFullRate * win_t_ * float(kRate);
         if (full && smooth_ >= float(need + kFullMargin))
@@ -154,7 +151,8 @@ class Stretcher {
   // The sound ran out (the guest runs and the callback is short).
   void ran_out() {
     if (held_ || !primed_) return;
-    slow_ = since_ < kShortS;
+    // Only a second shortage soon after recovery establishes a slow stream.
+    slow_ = holds_ != 0 && since_ < kShortS;
     ++holds_;
     held_ = true, engaged_ = false, r_ = 1, credit_ = 0;
     rate_ = 0, win_in_ = 0, win_t_ = 0;
@@ -163,12 +161,13 @@ class Stretcher {
   // While stretching the ring is emptied into the store, so that the guest does not wait for a
   // slot; pull(frame) copies one entry and returns true, or false when there is none. Held for a
   // slow arrival, the ring is emptied too (a full ring would stop the arrivals that are being
-  // measured) and only the newest sound is kept.
+  // measured) and only the newest sound is kept. Stop at the entries already
+  // waiting when the callback began. The producer may refill every slot we free.
   template <typename Pull>
-  void take_ahead(Pull&& pull) {
+  void take_ahead(Pull&& pull, uint32_t waiting) {
     int16_t f[kFrame * 2];
     if (held_) {
-      while (pull(f)) {
+      for (uint32_t i = 0; i < waiting && pull(f); ++i) {
         push(f);
         if (ahead() > keep_) dropped_ += ahead() - keep_, c_ = w_ - keep_;
       }
@@ -197,6 +196,11 @@ class Stretcher {
 
  private:
   static constexpr uint32_t kThreshold = 192;  // a jump when this much is owed
+
+  void engage(uint32_t fill) {
+    engaged_ = true, smooth_ = float(fill), integral_ = 0;
+    win_in_ = 0, win_t_ = 0;
+  }
 
   void get(uint64_t p, int16_t* s) const {
     const uint32_t at = uint32_t(p) & (kCapacity - 1);
@@ -265,7 +269,7 @@ class Stretcher {
   float r_ = 1, credit_ = 0, smooth_ = 0, integral_ = 0;
   bool engaged_ = false, held_ = false, slow_ = false, primed_ = false;
   float since_ = 0, rate_ = 0, win_t_ = 0;
-  uint32_t win_in_ = 0, last_arrived_ = 0, arrived_ = 0, jumps_ = 0, keep_ = 0, holds_ = 0;
+  uint32_t win_in_ = 0, arrived_ = 0, jumps_ = 0, keep_ = 0, holds_ = 0;
 };
 
 }  // namespace stretch

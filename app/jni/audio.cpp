@@ -175,7 +175,7 @@ aaudio_data_callback_result_t fill(AAudioStream* stream, void* data, int32_t fra
       const uint32_t need = uint32_t((uint64_t(want) * boundary::kAudioRate + g_rs.out_rate - 1) /
                                      g_rs.out_rate);
       held = !g_st.steer(ring + left, need, written * kFrame);
-      g_st.take_ahead(pull);
+      g_st.take_ahead(pull, std::min(unread, boundary::kAudioRingFrames));
     }
   }
   while (done < limit && !held && m != nullptr && !c_bad.load(std::memory_order_relaxed)) {

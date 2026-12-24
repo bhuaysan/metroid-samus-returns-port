@@ -38,6 +38,7 @@
 //   stretch-off      the same with set_stretch(false): the gaps of before
 //   stretch-recover  full speed after 10 s at 0.8: the delay and the ratio go back
 //   stretch-stop     a guest that stops for 1 s: one fade-out, one fade-in
+//   stretch-window   the rate after a hold counts only arrivals since the release
 //   stretch-limit    a guest at 0.35: silence held, not a gap each callback; back at full speed
 #include <math.h>
 #include <stdio.h>
@@ -54,6 +55,7 @@
 #include "cbtime.h"
 #include "fake.h"
 #include "resample.h"
+#include "stretch.h"
 
 namespace {
 
@@ -189,6 +191,56 @@ double ratio(const audio::Counts& a, const audio::Counts& b) {
 
 // The largest step of the sine at 48000 Hz, and a little for rounding and the crossfades.
 const int kToneStep = int(kAmp * 2 * M_PI * kTone / 48000) * 11 / 10;
+
+// Drive just the arrival counter. Hold the fill above the recovery threshold
+// so only the rate decides when stretching ends.
+void stretch_window() {
+  stretch::Stretcher s;
+  constexpr uint32_t need = 2 * stretch::kFrame, full = 8 * stretch::kFrame;
+  constexpr uint32_t second = (stretch::kRate + need - 1) / need;
+  uint32_t arrived = 0u - 3 * full;  // wrap during the second hold
+  s.steer(full, need, arrived);
+  s.steer(0, need, arrived);
+  s.ran_out();
+  check(s.held(), "running out did not start a hold");
+  arrived += full;
+  check(s.steer(full, need, arrived), "a first shortage delayed a full buffer");
+
+  s.steer(0, need, arrived);
+  s.ran_out();
+  constexpr uint32_t waiting = 3;
+  arrived += waiting * stretch::kFrame;
+  check(!s.steer(waiting * stretch::kFrame, need, arrived), "no hold after a second shortage");
+  // A writer refills every slot. The callback must still return after the
+  // entries it saw on arrival. Bound the writer too so a failure terminates.
+  uint32_t pulls = 0;
+  auto refill = [&](int16_t* f) {
+    if (pulls == 2 * waiting) return false;
+    ++pulls;
+    std::fill_n(f, 2 * stretch::kFrame, 0);
+    return true;
+  };
+  s.take_ahead(refill, waiting);
+  check(pulls == waiting, "a held callback also drained the producer's refills");
+  for (uint32_t i = 1; s.held() && i <= second; ++i) {
+    arrived += need;
+    s.steer(std::min(i * need, full), need, arrived);
+  }
+  check(!s.held() && s.engaged(), "the recovered stream did not start stretching");
+
+  // Nine entries in five callbacks at two entries per callback is 90%.
+  for (uint32_t i = 0; i < second; ++i) {
+    arrived += i % 5 == 0 ? stretch::kFrame : need;
+    s.steer(full, need, arrived);
+  }
+  check(s.engaged(), "arrivals during the hold made a slow guest look full speed");
+  for (uint32_t i = 0; i < second; ++i) {
+    check(s.engaged(), "stretching ended before a second at full speed");
+    arrived += need;
+    s.steer(full, need, arrived);
+  }
+  check(!s.engaged(), "a full second at full speed did not end stretching");
+}
 
 void stretch_case(const char* name, boundary::Map& m) {
   const bool off = strcmp(name, "stretch-off") == 0;
@@ -567,6 +619,8 @@ int main(int argc, char** argv) {
           "pause() of a paused stream waited");
     audio::stop();
     check(fake::streams_open() == 0, "stop() left a stream open");
+  } else if (strcmp(g_case, "stretch-window") == 0) {
+    stretch_window();
   } else if (strncmp(g_case, "stretch-", 8) == 0) {
     stretch_case(g_case, m);
   } else {
