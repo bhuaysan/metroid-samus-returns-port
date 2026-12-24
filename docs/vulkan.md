@@ -275,3 +275,11 @@ What was learned, for another try:
 
 Specifications: <https://registry.khronos.org/vulkan/specs/latest/html/vkspec.html>,
 <https://registry.khronos.org/SPIR-V/specs/unified1/SPIRV.html>.
+
+## Render CPU time and repeated presents (#335)
+
+In recorded play on the RG DS, the render thread used 13.14 ms of CPU per
+guest frame in the slowest quarter, down from 16.64 ms. Skipping framebuffer
+reloads that change neither screen also improved the median time to the panel.
+The 95th percentile rose. See [measurements and picture checks](render-cpu.md)
+for the device runs, timing definitions and remaining latency cost.
