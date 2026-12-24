@@ -981,11 +981,7 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
       int u = -1;
       for (int k = 0; k < kSurfaces; ++k) {
         if (k == use[0] || k == use[1] || k == from[0] || k == from[1] || keep[k]) continue;
-        if (!surf_[k].held) {
-          u = k;
-          break;
-        }
-        if (u < 0 || surf_[k].used < surf_[u].used) u = k;
+        if (u < 0 || better_slot(k, u, b == 1, gw, gh)) u = k;
       }
       Surface& x = surf_[u];
       if (x.held) {
@@ -1217,6 +1213,22 @@ bool Targets::clear_word(uint32_t addr, uint32_t size, bool depth, uint32_t* wor
   return true;
 }
 
+// A surface not held before a held one; among those not held one whose texture has the shape
+// already, then one that has no texture yet, so that allocate() makes no new one; among held
+// ones the one bound longest ago. The game draws 240x320 and 240x400 at the same addresses in
+// turn, and each new texture cost the render thread an image and its memory in the driver.
+bool Targets::better_slot(int k, int than, bool depth, uint32_t gw, uint32_t gh) const {
+  const Surface &a = surf_[k], &b = surf_[than];
+  if (a.held != b.held) return !a.held;
+  if (a.held) return a.used < b.used;
+  const auto rank = [&](const Surface& x) {
+    return x.texture != 0 && x.gw == gw && x.gh == gh && x.depth == depth ? 2
+           : x.texture == 0                                               ? 1
+                                                                          : 0;
+  };
+  return rank(a) > rank(b);
+}
+
 void Targets::allocate(Surface& x, bool depth, uint32_t gw, uint32_t gh) {
   if (x.texture == 0) glGenTextures(1, &x.texture);
   if (x.gw != gw || x.gh != gh || x.depth != depth) {
@@ -1248,11 +1260,7 @@ bool Targets::set_aside(int u, const int keep[2], const bool* keep_surf, const c
   int k = -1;
   for (int j = 0; j < kSurfaces; ++j) {
     if (j == u || j == keep[0] || j == keep[1] || (keep_surf != nullptr && keep_surf[j])) continue;
-    if (!surf_[j].held) {
-      k = j;
-      break;
-    }
-    if (k < 0 || surf_[j].used < surf_[k].used) k = j;
+    if (k < 0 || better_slot(j, k, surf_[u].depth, surf_[u].gw, surf_[u].gh)) k = j;
   }
   Surface& a = surf_[k];
   if (a.held) {
@@ -1480,6 +1488,16 @@ bool Targets::upload_source(Source& s) {
   return true;
 }
 
+bool Targets::holds(uint32_t addr, uint32_t size) const {
+  for (const Surface& u : surf_)
+    if (u.held && overlap(addr, size, u.addr, uint64_t(u.width) * u.height * 4)) return true;
+  for (const Output& o : output_)
+    if (o.owed && overlap(addr, size, o.addr, o.bytes)) return true;
+  for (const Copy& c : copy_)
+    if (c.owed && overlap(addr, size, c.addr, c.bytes)) return true;
+  return false;
+}
+
 bool Targets::sync_held(uint32_t addr, uint32_t size, bool write, const uint8_t* bytes,
                         const pica::TexUnit* texture, int one_word) {
   gl_failure_ = stop_case_ = nullptr;
@@ -1490,6 +1508,11 @@ bool Targets::sync_held(uint32_t addr, uint32_t size, bool write, const uint8_t*
                           : texture != nullptr ? "texture read"
                                                : "vertex or index read";
   asker_ = nullptr;
+  // Everything below needs a byte that GL holds: a held buffer's, or an owed output's or copy's.
+  // Most reads and memory records are of vertices and textures that meet none (a record each,
+  // and several ranges a draw), and the walk over pairs and groups was 3 % of the render thread
+  // (RG DS, in play).
+  if (!holds(addr, size)) return true;
   // Only the pair bound last can hold changes not flushed (bind() stops before it moves away).
   if (write && current_ >= 0) {
     const Set& s = set_[current_];

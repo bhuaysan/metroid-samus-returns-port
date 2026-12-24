@@ -382,6 +382,8 @@ class Targets final : public pica::Renderer {
     uint32_t flags = 0;
   };
   uint8_t* memory(uint32_t addr, uint32_t size) const;
+  // Whether a held buffer, an owed output or an owed copy shares a byte with the range.
+  bool holds(uint32_t addr, uint32_t size) const;
   // sync() without forget_source(): for this class's own passes, which sync a destination they
   // then hold in GL; memory changes only when write_back(), write_output() or write_copy()
   // writes there.
@@ -404,6 +406,8 @@ class Targets final : public pica::Renderer {
   bool set_aside(int u, const int keep[2], const bool* keep_surf, const char* why);
   // Gives up the set-aside surface `u`: what it owed is superseded.
   void release(int u);
+  // Whether surface `k` takes a new buffer of this shape rather than surface `than`.
+  bool better_slot(int k, int than, bool depth, uint32_t gw, uint32_t gh) const;
   // (Re)allocates surface `x`'s texture as a buffer of its kind at gw x gh.
   void allocate(Surface& x, bool depth, uint32_t gw, uint32_t gh);
   // Marks what a draw with `fb`'s write masks does to the pair's buffers.
