@@ -3,8 +3,8 @@
 // A voice's buffers follow each other in time without samples being made: at a buffer's end a
 // looping buffer starts over, else the queued buffer with the next id plays and the status flags
 // it ("set to 1 when buffer (after the first) starts playing"), else the input ends and its
-// status says it is no longer enabled. Synthetic buffers; the buffer and status fields are
-// 3dbrew "DSP Memory Region".
+// status reports a change to id zero once (#345). Synthetic buffers. The status layout
+// follows 3dbrew "DSP Memory Region".
 void test_main(void) {
   dv_setup();
   // Frame 1: input 4 - 200 samples (id 1), then a looping queued buffer of 1000 (id 2);
@@ -19,11 +19,12 @@ void test_main(void) {
   // Frame 2: input 4 moves on to id 2 (40 samples into it); input 5 ends.
   dv_frame();
   CHECK(dv_status_is(4, 1, 1, 1, 120, 2));
-  CHECK(dv_status_is(5, 0, 0, 1, 0, 9));
+  CHECK(dv_status_is(5, 0, 1, 1, 0, 0));
   // Frame 3: the flag is for the frame the buffer started in only. Input 6: a looping
   // embedded buffer of 100 samples (id 5).
   dv_start(6, 100, 5, 1, DV_F32_1, 1);
   dv_frame();
+  CHECK(dv_status_is(5, 0, 0, 1, 0, 0));
   CHECK(dv_status_is(4, 1, 0, 1, 280, 2));
   CHECK(dv_status_is(6, 1, 0, 1, 60, 5));
   // Frame 4: input 6 loops (60 + 160 = 220 = 2 * 100 + 20), input 4's queued buffer too.
@@ -41,7 +42,7 @@ void test_main(void) {
   dv_frame();
   CHECK(dv_status_is(7, 1, 0, 1, 170, 12));
   dv_frame();                                         // 330 > 200: the list has ended
-  CHECK(dv_status_is(7, 0, 0, 1, 0, 12));
+  CHECK(dv_status_is(7, 0, 1, 1, 0, 0));
   // A new embedded buffer starts a new list: a queued buffer not yet played does not follow it.
   dv_start(8, 1000, 30, 0, DV_F32_1, 1);
   dv_queue(8, 0, 100, 31, 0);
@@ -49,6 +50,15 @@ void test_main(void) {
   CHECK(dv_status_is(8, 1, 0, 1, 160, 30));
   dv_start(8, 100, 40, 0, DV_F32_1, 2);
   dv_frame();                                         // 160 > 100: input 8 ends
-  CHECK(dv_status_is(8, 0, 0, 2, 0, 40));
+  CHECK(dv_status_is(8, 0, 1, 2, 0, 0));
+  // Reuse a completed voice. A buffer ending exactly on the frame boundary must also
+  // report completion, with no second notification while the voice remains idle.
+  dv_start(8, 320, 41, 0, DV_F32_1, 3);
+  dv_frame();
+  CHECK(dv_status_is(8, 1, 0, 3, 160, 41));
+  dv_frame();
+  CHECK(dv_status_is(8, 0, 1, 3, 0, 0));
+  dv_frame();
+  CHECK(dv_status_is(8, 0, 0, 3, 0, 0));
   PASS("dsp_voice_queue");
 }

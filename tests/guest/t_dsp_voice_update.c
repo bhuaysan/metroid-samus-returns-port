@@ -25,8 +25,8 @@ void test_main(void) {
   dv_update(4, 100, 7, 0);
   dv_update(5, 200, 8, 0);
   dv_frame();
-  CHECK(dv_status_is(4, 0, 0, 1, 0, 7));
-  CHECK(dv_status_is(5, 0, 0, 1, 0, 8));
+  CHECK(dv_status_is(4, 0, 1, 1, 0, 0));
+  CHECK(dv_status_is(5, 0, 1, 1, 0, 0));
   // Frame 3: input 6 is a looping embedded buffer of 200 samples (id 5).
   dv_start(6, 200, 5, 1, DV_F32_1, 1);
   dv_frame();
@@ -35,7 +35,7 @@ void test_main(void) {
   // looping (160 + 160 = 320 = 200 + 120 would still play).
   dv_update(6, 200, 5, 0);
   dv_frame();
-  CHECK(dv_status_is(6, 0, 0, 1, 0, 5));
+  CHECK(dv_status_is(6, 0, 1, 1, 0, 0));
   // Frame 5: input 7 plays 1000 samples (id 20), not looping.
   dv_start(7, 1000, 20, 0, DV_F32_1, 1);
   dv_frame();
@@ -53,7 +53,7 @@ void test_main(void) {
   // otherwise it would wrap at the new count instead of ending.
   dv_update(8, 100, 30, 1);
   dv_frame();
-  CHECK(dv_status_is(8, 0, 0, 1, 0, 30));
+  CHECK(dv_status_is(8, 0, 1, 1, 0, 0));
   // Frame 9: input 9 plays 200 samples, id 50, not looping.
   dv_start(9, 200, 50, 0, DV_F32_1, 1);
   dv_frame();
