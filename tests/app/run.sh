@@ -25,7 +25,7 @@ fi
 # AAudio stand-in, tests/app/fake.h): one process per case, each with its own boundary file.
 AS=$FIX/app/audio-sink; rm -rf "$AS"; mkdir -p "$AS"
 nas=0; bas=""
-for c in play open-fails reopen error-in-reopen second-run late-error late-error-reused stop-in-reopen pause reopen-reused pause-next-run reopen-fails fade callback-times stretch-full stretch-slow stretch-off stretch-recover stretch-stop stretch-limit; do
+for c in play open-fails reopen error-in-reopen second-run late-error late-error-reused stop-in-reopen pause reopen-reused pause-next-run reopen-fails fade empty-resume callback-times stretch-full stretch-slow stretch-off stretch-recover stretch-stop stretch-limit stretch-window; do
   set +e
   timeout -s KILL 60 "$BUILD/app/t_audio_sink" "$c" "$AS" >"$AS/$c.txt" 2>&1; ras=$?
   set -e

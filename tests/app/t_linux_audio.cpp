@@ -308,6 +308,34 @@ void let_write(int n) {
   g_fake.cv.wait(l, [] { return g_fake.waiting && g_fake.allowed == 0; });
 }
 
+void pause_stepped() {
+  pthread_t t;
+  std::atomic<bool> paused{false};
+  pthread_create(&t, nullptr, [](void* p) -> void* {
+    audio::pause();
+    static_cast<std::atomic<bool>*>(p)->store(true);
+    return nullptr;
+  }, &paused);
+  sleep_ms(30);  // let pause() request the fade before releasing the waiting write
+  while (!paused.load()) {
+    {
+      std::lock_guard<std::mutex> l(g_fake.mu);
+      if (g_fake.waiting && g_fake.allowed == 0) {
+        g_fake.allowed = 1, g_fake.waiting = false;
+        g_fake.cv.notify_all();
+      }
+    }
+    sleep_ms(1);
+  }
+  pthread_join(t, nullptr);
+}
+
+void release_stepped() {
+  std::lock_guard<std::mutex> l(g_fake.mu);
+  g_fake.stepped = false;
+  g_fake.cv.notify_all();
+}
+
 // The guest and the device in virtual time: every 10 ms the device takes a period of 480 frames;
 // before it the guest's frames of one VBlank at `speed` times full speed, each with its audio (a
 // 500 Hz sine, ring entries), written while the ring is below its high-water mark (it waits, else).
@@ -351,11 +379,7 @@ struct Rig {
   }
   // The thread is let go and ended.
   void end() {
-    {
-      std::lock_guard<std::mutex> l(g_fake.mu);
-      g_fake.stepped = false;
-      g_fake.cv.notify_all();
-    }
+    release_stepped();
     boundary::request_stop(r.m);
     audio::stop();
   }
@@ -522,24 +546,7 @@ void stretch_cases(const char* dir) {
     size_t silent = 0;
     report(r.gaps(2, &silent) == 0, "gaps after the device's underrun", double(silent));
     report(r.step(1) <= kToneStep, "a step around the device's underrun", r.step(1));
-    pthread_t t;
-    std::atomic<bool> paused{false};
-    pthread_create(&t, nullptr, [](void* p) -> void* {
-      audio::pause();
-      static_cast<std::atomic<bool>*>(p)->store(true);
-      return nullptr;
-    }, &paused);
-    while (!paused.load()) {
-      {
-        std::lock_guard<std::mutex> l(g_fake.mu);
-        if (g_fake.waiting && g_fake.allowed == 0) {
-          g_fake.allowed = 1, g_fake.waiting = false;
-          g_fake.cv.notify_all();
-        }
-      }
-      sleep_ms(1);
-    }
-    pthread_join(t, nullptr);
+    pause_stepped();
     const size_t at_pause = fake_left().size();
     r.owed = kHighWater;  // nothing read while paused: the guest has filled the ring and waits
     r.write();
@@ -728,6 +735,35 @@ int main(int argc, char** argv) {
           "faded in after the resume");
     r.end();
     check(g_fake.closes == 1, "closed");
+  }
+
+  // Three DSP entries cover the first period and part of the fade. No new
+  // entries arrive before the first period after resume().
+  g_case = "empty-resume";
+  {
+    fake_reset();
+    g_fake.stepped = true;
+    Run r(dir, g_case);
+    int16_t block[boundary::kAudioFrameSamples * 2];
+    for (auto& sample : block) sample = kLevel;
+    boundary::AudioWriter w;
+    for (int i = 0; i < 3; ++i)
+      check(boundary::write_audio(r.m, w, block) == boundary::Audio::kWritten, "ring write");
+    check(audio::open() && audio::start(&r.m), "open() and start()");
+    let_write(0);
+    pause_stepped();
+    const auto start = fake_left();
+    check(start.size() >= 480 && start[479] == kLevel && start.back() == 0,
+          "expected the stream to fade out from the starting level");
+    audio::resume();
+    let_write(1);
+    const auto out = fake_left();
+    check(out.size() > start.size() &&
+              std::all_of(out.begin() + start.size(), out.end(), [](int16_t v) { return v == 0; }),
+          "an empty stream replayed the pre-pause level");
+    release_stepped();
+    boundary::request_stop(r.m);
+    audio::stop();
   }
 
   g_case = "startup";
