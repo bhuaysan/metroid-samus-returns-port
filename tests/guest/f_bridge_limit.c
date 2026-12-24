@@ -4,7 +4,7 @@
 
 // capture.cpp's write tracking: the limits of the pages a fault opens ahead (a), at most 32 after
 // the faulting one and none past 8 in a row that were not written at one of their last 8 compares,
-// and the bridged re-guard (b), which spans a gap of guarded pages whatever its width. A page
+// and the re-guard (b), one call for each run of compared pages, none over the pages between. A page
 // opened ahead is dirty, so a write to it that does not fault is still compared. tests/guest/run.sh
 // runs this program under --capture --measure 1 and reads each frame's "guest: MEASURE faults"
 // line (faults, re-guard mprotect calls, pages). Heap pages P0..P59 (0x1000 bytes each,
@@ -13,8 +13,8 @@
 //            Every page guarded (not in a window).
 //   frame 1: P0, P32, P33, P41, P50 written. The fault on P0 unguards P0..P32 (32 pages ahead,
 //            though P33 was written too); the one on P33 unguards P33..P41 (over the 7 pages
-//            P34..P40 to P41) and stops before the 8 pages P42..P49: 3 faults. One guard call of
-//            P0..P50 (51 pages), bridging those 8.
+//            P34..P40 to P41) and stops before the 8 pages P42..P49: 3 faults. Two guard calls,
+//            P0..P41 and P50 (43 pages).
 //   frames 2 and 3: nothing written: no fault, no guard call.
 #define PAGE(n) ((volatile uint8_t*)(DT_LINEAR + 0x1000u * (n)))
 

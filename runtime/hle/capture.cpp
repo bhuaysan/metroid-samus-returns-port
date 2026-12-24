@@ -39,6 +39,7 @@
 #include "../guest/ranges.h"
 #include "../shared/boundary.h"
 #include "capture_blocks.h"
+#include "capture_pages.h"
 #include "capture_predict.h"
 #include "capture_shape.h"
 #include "ipc.h"
@@ -144,10 +145,10 @@ uint32_t g_shadow_size = 0;
 // linear memory out upwards). Writes that do not fault: the kernel's own, into a system call's
 // buffer (a failed user copy returns EFAULT instead of faulting); the one such call into guest
 // memory is FSFile Read's pread, which calls capture_will_write first. The fault-ahead, the
-// bridged re-guard, the predicted pages and the pages left open (below) keep this invariant: a
-// page unguarded ahead of a fault or as predicted is dirty, one left open stays dirty, a freed or
-// not-writable page is never unguarded, and a bridged re-guard never makes a dirty or a freed
-// page read-only. The store runs again after the handler returns.
+// predicted pages and the pages left open (below) keep this invariant: a page unguarded ahead of
+// a fault or as predicted is dirty, one left open stays dirty, a freed or not-writable page is
+// never unguarded, and a re-guard covers compared pages only. The store runs again after the
+// handler returns.
 constexpr uint32_t kPages = (kLinearEnd - kLinear) / kPage;
 bool g_flushed = false;   // a flush inside the linear heap since the last record_changes()
 uint32_t g_dirty[kPages / 32];     // bit i: page i may differ from the shadow (compare it)
@@ -203,10 +204,9 @@ void bit_set(uint32_t* set, uint32_t i) { set[i >> 5] |= 1u << (i & 31); }
 void bit_clear(uint32_t* set, uint32_t i) { set[i >> 5] &= ~(1u << (i & 31)); }
 
 // The write-fault path, the records unchanged. Measured on the RG DS in play (issue #295, --lever
-// 256): a write fault costs about 50 us (the trap and the signal about 20, the mprotect that lets
-// the write through about 30), comparing a 4 KiB page about 4 to 6 us, and an mprotect costs about
-// the same for one page or thirty. So a fault opens the pages that are likely to be written soon,
-// and no others: a page opened and not written costs a compare.
+// 256), with pages that merged into larger mappings: a write fault costs about 50 us, comparing a
+// 4 KiB page about 4 to 6 us. So a fault opens the pages that are likely to be written soon, and
+// no others: a page opened and not written costs a compare.
 // (a) Fault ahead: the handler unguards the faulting page and, in the same mprotect call, the
 //     pages after it up to the last one, at most kAhead pages on, that was written at one of its
 //     last 8 compares (g_history), each guarded and writable guest memory; it stops at kGap pages
@@ -214,24 +214,21 @@ void bit_clear(uint32_t* set, uint32_t i) { set[i >> 5] &= ~(1u << (i & 31)); }
 //     at the next command like a written one, and one the game did not write compares equal and
 //     makes no record. A page was written at a compare if it differed from the shadow or a write
 //     to it faulted (a game that writes the same bytes again is found by the fault only).
-// (b) Bridged re-guard: the compare's guard() call covers the gap between two runs, however wide,
-//     when every page of the gap is guarded, not dirty and writable guest memory:
-//     mprotect(PROT_READ) of a page that is already read-only changes nothing for it (the kernel
-//     skips a mapping whose protection is already that), so one call replaces two. A freed page
-//     (PROT_NONE, svc_memory.cpp) keeps a stale guard bit, hence the writable check: a bridge never
-//     makes a freed or a dirty page read-only. Measured as above: an mprotect to read-only costs
-//     37-45 us a call, and bridging only gaps of up to 8 pages made 43 such calls a guest frame.
+// (b) Every page is a mapping of its own (capture_pages.h, issue #331), so a change of protection
+//     costs by the pages that change: a re-guard is one call for each run of pages the compare
+//     guards, and none goes over pages that are read-only already.
 // ASSUMPTION (a): the game writes the pages it wrote before again, in buffers it fills upwards;
 // flips if the pages compared a frame grow far beyond the pages changed, or the faults rise.
-// kAhead and kGap, chosen with (a) and (b) alone (before (c) and (d) below, and not measured
-// again with them), on the host from a savestate in play (issue #295), guest frames 4907-5506,
+// kAhead and kGap, chosen with (a) and a re-guard over merged mappings (before (c) and (d) below,
+// and not measured again since), on the host from a savestate in play (issue #295), guest frames 4907-5506,
 // the faults and pages compared a frame: 8 ahead whatever was written 83 and 607; history with
 // 8/0 107 and 185, 16/2 91 and 234, 16/8 80 and 306, 32/8 78 and 322, 32/16 74 and 372, 64/16
 // 72 and 394.
 constexpr uint32_t kAhead = 32, kGap = 8;
 // (c) and (d), issue #309: a fault that does not happen is worth more than a cheap one. A frame's
 // faults are on pages of 2 frames before, so (a), which looks back 8 compares of a page, cannot
-// foresee the first of a run. On the RG DS in play with (a) and (b) alone (frames 10001-11600):
+// foresee the first of a run. On the RG DS in play with (a) and (b) alone, (b) then one call bridged over
+// the pages between two runs (frames 10001-11600):
 // 82 to 88 faults a frame, about 40 us each in the handler, 65 to 72 distinct pages, 17
 // re-faults.
 // (c) Predicted pages (capture_predict.h) are opened right after a compare, in one call for
@@ -242,7 +239,8 @@ constexpr uint32_t kAhead = 32, kGap = 8;
 // ASSUMPTION (c): the game fills its buffers in turn, two of them, at the same compares of a
 // frame; flips if the faults rise toward those of (a) and (b) alone.
 // kJoin, kOften and the predictor's kCredit: chosen by a model of these costs run over traces of
-// a recorded play on the host (issue #309). On the RG DS (frames 10001-11400 without
+// a recorded play on the host (issue #309), with pages that merged into larger mappings; a call
+// of its own costs far less since (b) of issue #331, not chosen again since. On the RG DS (frames 10001-11400 without
 // 10901-11100) they took the faults from 85 to 21 a frame.
 // (a) to (d) keep the invariant of the write tracking (below): every page below g_seen_end is
 // guarded, dirty or freed.
@@ -726,38 +724,6 @@ void guard(uint32_t from, uint32_t to) {
   for (uint32_t i = from; i < to; ++i) bit_set(g_guarded, i);
 }
 
-// Whether pages [from, to) lie in writable guest memory: one range, or ranges that follow each
-// other (each ControlMemory commit is one).
-bool writable_pages(uint32_t from, uint32_t to) {
-  uint32_t at = kLinear + from * kPage;
-  const uint32_t end = kLinear + to * kPage;
-  while (at < end) {
-    uint32_t next = at;
-    for (uint32_t k = 0; k < guest_range_count() && next == at; ++k) {
-      uint32_t base = 0, len = 0;
-      bool writable = false;
-      guest_range_get(k, &base, &len, &writable);
-      if (writable && at >= base && at - base < len) next = base + len;
-    }
-    if (next == at) return false;
-    at = next;
-  }
-  return true;
-}
-
-// (b): whether the open guard run [from, to) may grow to page `at` over the pages between: each
-// guarded, not dirty and writable guest memory (a freed page's guard bit may be stale), so the call
-// that makes them read-only again changes none of them.
-bool bridgeable(uint32_t from, uint32_t to, uint32_t at) {
-  if (from == to) return false;
-  for (uint32_t k = to; k < at; k = (k | 31) + 1) {   // a word of the bit sets at a time
-    const uint32_t stop = at < (k | 31) + 1 ? at : (k | 31) + 1;
-    const uint32_t bits = (stop - k == 32 ? ~0u : (1u << (stop - k)) - 1) << (k & 31);
-    if ((g_guarded[k >> 5] & ~g_dirty[k >> 5] & bits) != bits) return false;
-  }
-  return writable_pages(to, at);
-}
-
 // (c): opens the listed pages that are guarded and writable guest memory (a freed page's guard
 // bit may be stale), runs of them in one call each.
 void open_predicted(const capture_predict::List& list) {
@@ -822,7 +788,13 @@ void record_changes() {
   const uint64_t copied = g_stage[kCopy];
   const uint32_t end = linear_heap_end();
   shadow_grow(end);
-  for (; g_seen_end < end; g_seen_end += kPage) bit_set(g_dirty, (g_seen_end - kLinear) / kPage);
+  for (; g_seen_end < end; g_seen_end += kPage) {
+    const uint32_t i = (g_seen_end - kLinear) / kPage;
+    bit_set(g_dirty, i);
+    // A page freed before its first compare is never tracked (and never committed again).
+    if (guest_range_ok(g_seen_end, kPage) && !capture_pages::apart(i, reinterpret_cast<void*>(g_seen_end)))
+      fail("cannot split the linear heap's mappings");
+  }
   uint32_t run = 0;   // the start of the open run, 0 while none is open
   const auto close = [&run](uint32_t at) {
     if (run != 0) memory_record(run, at - run);
@@ -873,8 +845,7 @@ void record_changes() {
       if (!g_no_predict && uint32_t(__builtin_popcount(g_history[i])) >= kOften) continue;   // (d): stays open
       if (wrote && written_n < capture_predict::kPagesPerSlot) written[written_n++] = uint16_t(i);
       bit_clear(g_dirty, i);
-      if (i != guard_to && !bridgeable(guard_from, guard_to, i))
-        guard(guard_from, guard_to), guard_from = i;
+      if (i != guard_to) guard(guard_from, guard_to), guard_from = i;
       guard_to = i + 1;
     }
   }
