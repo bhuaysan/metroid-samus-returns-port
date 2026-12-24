@@ -183,6 +183,19 @@ uint32_t g_seen_now[kPages / 32], g_seen_prev[kPages / 32];
 uint32_t g_guard_last_to = 0;   // the page after the previous guard() call of this compare, 0: none
 constexpr uint32_t kBridge = 8;
 
+// With --measure the parts of the compare (issue #331), summed over the run: the line "MEASURE
+// compare". Times in ns. A clock around each stage only; a page's compare is timed in every
+// kSampled-th pass, so that the clock does not add to the other passes. An "open run" is a
+// stretch of pages that are not read-only yet inside one re-guard call: the kernel changes those.
+struct CompareShape {
+  uint64_t passes = 0, total_ns = 0, open_ns = 0;
+  uint64_t open_runs = 0, open_pages = 0;        // of the re-guard calls
+  uint64_t predict_calls = 0, predict_pages = 0; // open_predicted's mprotect calls
+  uint64_t sampled_pages = 0, sampled_ns = 0;    // capture_blocks::changed in the sampled passes
+};
+CompareShape g_cmp, g_cmp_from;
+constexpr uint32_t kSampled = 7;   // not a divisor of a frame's compares (33 or 1, issue #309)
+
 bool g_track = false;   // --lever kLeverTrack: capture_shape.h counts
 
 bool bit(const uint32_t* set, uint32_t i) { return ((set[i >> 5] >> (i & 31)) & 1u) != 0; }
@@ -530,6 +543,32 @@ void print_reads(uint32_t frame) {
           double(l.will) / 1e6, double(l.fault) / 1e6, double(l.dsp) / 1e6);
 }
 
+// --measure: the parts of the block's compares. "reading" is an estimate: the sampled passes' time
+// a page times the pages compared; "rest" is what is left (range checks, bit sets, the walk over a
+// page that changed, the prediction).
+void print_compare(uint32_t frame, uint32_t n) {
+  const CompareShape& a = g_cmp;
+  const CompareShape& b = g_cmp_from;
+  const double f = 1e6 * n;
+  const uint64_t sampled = a.sampled_pages - b.sampled_pages;
+  const double page_ns = sampled != 0 ? double(a.sampled_ns - b.sampled_ns) / double(sampled) : 0.0;
+  const double total = double(a.total_ns - b.total_ns) / f;
+  const double read = page_ns * double(g_pages) / f;
+  const double reguard = double(g_shape.guard_ns - g_shape_from.guard_ns) / f;
+  const double open = double(a.open_ns - b.open_ns) / f;
+  fprintf(stderr,
+          "guest: MEASURE compare frames %u-%u, per frame: %.1f passes, %.3f ms: reading %.3f "
+          "(%.2f us a page), re-guard %.3f, open predicted %.3f, rest %.3f | re-guard: %.1f calls, "
+          "%.1f pages, %.1f open runs of %.1f pages | open predicted: %.1f calls, %.1f pages | %u "
+          "guest ranges\n",
+          g_measure_from, frame - 1, double(a.passes - b.passes) / n, total, read, page_ns / 1e3,
+          reguard, open, total - read - reguard - open, double(g_shape.guards - g_shape_from.guards) / n,
+          double(g_shape.guard_pages - g_shape_from.guard_pages) / n,
+          double(a.open_runs - b.open_runs) / n, double(a.open_pages - b.open_pages) / n,
+          double(a.predict_calls - b.predict_calls) / n,
+          double(a.predict_pages - b.predict_pages) / n, unsigned(guest_range_count()));
+}
+
 // --measure: at a frame boundary, the line for the window that ends here, every N frames.
 void measure_reset(uint64_t at, uint32_t frame) {
   g_measure_at = at, g_measure_from = frame;
@@ -538,6 +577,7 @@ void measure_reset(uint64_t at, uint32_t frame) {
   g_faults = g_fault_count;
   g_dsp_ns = 0, g_fault_ns_from = g_fault_ns;
   g_shape_from = g_shape;
+  g_cmp_from = g_cmp;
   g_read_from = g_read;
   g_longest = Parts{};
 }
@@ -588,6 +628,7 @@ void measure_window(uint32_t frame, uint64_t t) {
           double(s1.guard_pages - s0.guard_pages) / n, double(s1.guard_multi - s0.guard_multi) / n,
           double(s1.guard_bridge - s0.guard_bridge) / n, double(s1.guard_ns - s0.guard_ns) / f,
           guards > 0 ? double(s1.guard_ns - s0.guard_ns) / 1e3 / guards : 0.0);
+  print_compare(frame, n);
   print_reads(frame);
   measure_reset(t, frame);
 }
@@ -651,9 +692,23 @@ void shadow_grow(uint32_t end) {
   g_shadow_size = want;
 }
 
+// --measure: the open runs of [from, to) and their pages, a word of the bit set at a time.
+void count_open(uint32_t from, uint32_t to) {
+  uint32_t carry = 0;   // the page before this word's first one is open
+  for (uint32_t k = from; k < to; k = (k | 31) + 1) {
+    const uint32_t stop = to < (k | 31) + 1 ? to : (k | 31) + 1;
+    const uint32_t bits = (stop - k == 32 ? ~0u : (1u << (stop - k)) - 1) << (k & 31);
+    const uint32_t open = ~g_guarded[k >> 5] & bits;
+    g_cmp.open_pages += uint32_t(__builtin_popcount(open));
+    g_cmp.open_runs += uint32_t(__builtin_popcount(open & ~(open << 1 | carry)));
+    carry = open >> 31;
+  }
+}
+
 // Write-protects pages [from, to) (indices) that a compare left equal to the shadow.
 void guard(uint32_t from, uint32_t to) {
   if (from == to) return;
+  if (g_measure != 0) count_open(from, to);
   const uint64_t t0 = g_measure != 0 || g_track ? now_ns() : 0;
   if (mprotect(reinterpret_cast<void*>(kLinear + from * kPage), (to - from) * kPage, PROT_READ) != 0)
     fail("cannot write-protect the linear heap");
@@ -710,6 +765,9 @@ void open_predicted(const capture_predict::List& list) {
     return bit(g_guarded, i) && !bit(g_dirty, i) && guest_range_writable(kLinear + i * kPage, kPage);
   };
   uint32_t from = 0, to = 0;   // the run being joined, [from, to), empty at first
+  const auto open = [](uint32_t at, uint32_t n) {
+    if (unguard_run(at, n) && g_measure != 0) ++g_cmp.predict_calls, g_cmp.predict_pages += n;
+  };
   for (uint32_t k = 0; k <= list.n; ++k) {
     const bool take = k < list.n && closed(list.page[k]);
     if (k < list.n && !take) continue;
@@ -721,7 +779,7 @@ void open_predicted(const capture_predict::List& list) {
         continue;
       }
     }
-    if (from != to) unguard_run(from, to - from);   // refused: it faults as any page
+    if (from != to) open(from, to - from);   // refused: it faults as any page
     if (take) from = list.page[k], to = from + 1;
   }
 }
@@ -778,6 +836,7 @@ void record_changes() {
   uint32_t written_n = 0;
   g_guard_last_to = 0;
   if (g_track) capture_shape::pass();
+  const bool sample = g_measure != 0 && g_cmp.passes % kSampled == 0;
   for (uint32_t w = 0; w < (pages + 31) / 32; ++w) {
     for (uint32_t bits = g_dirty[w]; bits != 0; bits &= bits - 1) {
       const uint32_t i = w * 32 + uint32_t(__builtin_ctz(bits));
@@ -793,7 +852,9 @@ void record_changes() {
       const uint8_t* now = reinterpret_cast<const uint8_t*>(page);
       const uint8_t* had = g_shadow + (page - kLinear);
       uint32_t mask[capture_blocks::kWords];
+      const uint64_t t_page = sample ? now_ns() : 0;
       const bool differs = capture_blocks::changed(now, had, mask);
+      if (sample) g_cmp.sampled_ns += now_ns() - t_page, ++g_cmp.sampled_pages;
       if (g_track) capture_shape::compared(i, differs ? bytes_changed(now, had) : 0);
       if (!differs) {
         close(page);
@@ -820,9 +881,17 @@ void record_changes() {
   close(kLinear + next * kPage);
   // After the compare and its records (which read the pages): nothing has written since.
   guard(guard_from, guard_to);
-  if (const capture_predict::List* list = g_predict.next(written, written_n); list != nullptr && !g_no_predict)
+  if (const capture_predict::List* list = g_predict.next(written, written_n); list != nullptr && !g_no_predict) {
+    const uint64_t t_open = stage_start();
     open_predicted(*list);
-  if (g_measure != 0) g_stage[kCompare] += now_ns() - t0 - (g_stage[kCopy] - copied);
+    if (g_measure != 0) g_cmp.open_ns += now_ns() - t_open;
+  }
+  if (g_measure != 0) {
+    const uint64_t spent = now_ns() - t0 - (g_stage[kCopy] - copied);
+    g_stage[kCompare] += spent;
+    g_cmp.total_ns += spent;
+    ++g_cmp.passes;
+  }
 }
 
 }  // namespace
