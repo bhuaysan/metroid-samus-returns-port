@@ -312,6 +312,8 @@ int frames(char** argv, int argc) {
     char load_line[512], overlap_line[1024], changed[1024];
     format_loads(load_line, sizeof load_line);
     printf("pica-replay: frames %u-%u: %s\n", from, to, load_line);
+    printf("pica-replay: frames %u-%u: fill bytes saved: scan %llu copy %llu\n", from, to,
+           (unsigned long long)fill_scan_bytes_saved, (unsigned long long)fill_copy_bytes_saved);
     format_overlaps(overlap_line, sizeof overlap_line);
     printf("pica-replay: frames %u-%u: %s\n", from, to, overlap_line);
     format_changes(changed, sizeof changed);

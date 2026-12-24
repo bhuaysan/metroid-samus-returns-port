@@ -1438,6 +1438,23 @@ int main(int argc, char** argv) {
       check(false, what);
     }
     printf("wake-audio: %d cases\n", n);
+  } else if (strcmp(g_case, "present-reloads") == 0) {
+    // Every frame reloads framebuffer info. Every second load changes the top
+    // picture, every third one the bottom. Present both screens if either changes.
+    fake::top_change_every(2);
+    fake::bottom_change_every(3);
+    Args a;
+    a.frames = 12;
+    a.image = "slow";
+    a.skip = 4;
+    start(a);
+    const char* end = fake::log_wait("END ", 20000);
+    check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run did not end ok");
+    check(fake::frames_replayed() == a.frames, "a reload was not replayed");
+    check(fake::swaps() == 16, "expected eight presents on each screen");
+    for (int f = 1; f <= a.frames; ++f)
+      check(fake::frame_shown(f) == (f % 2 == 1 || f % 3 == 1),
+            "a changed picture was missed or a repeated pair was shown");
   } else if (strcmp(g_case, "present-changed") == 0 ||
              strcmp(g_case, "present-changed-behind") == 0) {
     const bool behind = strcmp(g_case, "present-changed-behind") == 0;

@@ -152,6 +152,8 @@ int main() {
     f.fbinfo(true);
     f.fbinfo(true);
     CHECK(play(f) == 0 && session_screen_changes(s) == 8 && of(4, 5));
+    // Repeat the transfer elsewhere. The same framebuffer reload now changes neither screen.
+    CHECK(play(f) == 0 && session_screen_changes(s) == 9 && of(4, 5));
   }
   session_close(s);
   {  // the draws of a frame: the last of them held at the frame's end, drawn there

@@ -63,6 +63,76 @@ uint64_t loads() {
   return n;
 }
 
+// A planned fill describes VRAM only until another writer touches it. Synchronisation
+// still applies even when the record repeats the very same bytes.
+void records() {
+  pica::Gpu g;
+  targets::Targets t(vram);
+  g.set_renderer(&t);
+  setup(g);
+  profile::reset();
+  profile::on = true;
+  static uint8_t bytes[kBytes];
+  memset(bytes, 0x55, sizeof bytes);
+  CHECK(t.write_record(kColour, kBytes, bytes, 1));
+  CHECK(t.write_record(kColour + 4, kBytes - 8, bytes, 1));
+  CHECK(profile::fill_copy_bytes_saved == kBytes - 8);
+  CHECK(t.write_record(kDepth, kBytes, bytes, 1));
+  CHECK(t.bind(g) == pica::kNumRegs);
+  CHECK(profile::fill_scan_bytes_saved == 2 * kBytes);
+  CHECK(profile::tally(profile::kClearedLoads) == 1);  // the depth needs an upload
+  CHECK(gl_all(0x55555555));
+  paint(0x11223344);
+  CHECK(!t.write_record(kColour, kBytes, bytes, 1));  // unflushed draw
+  put(g, 0x111, 1);
+  CHECK(t.write_record(kColour, kBytes, bytes, 1));
+  CHECK(profile::fill_copy_bytes_saved == 2 * kBytes - 8);
+  CHECK(t.bind(g) == pica::kNumRegs && gl_all(0x55555555));
+  paint(0x44332211);
+  put(g, 0x111, 1);
+  CHECK(t.sync(kColour, 4, false));  // write-back supersedes the fill
+  CHECK(word(kColour, 0) == 0x11223344);
+  CHECK(t.write_record(kColour, kBytes, bytes, 1));
+  CHECK(word(kColour, 0) == 0x55555555);
+  CHECK(profile::fill_copy_bytes_saved == 2 * kBytes - 8);
+
+  // The first word still matches after the last byte changed. A scan must find the
+  // difference, and the next full fill must actually copy that last byte.
+  const uint8_t other = 0x77;
+  CHECK(t.write_record(kColour + kBytes - 1, 1, &other, -1));
+  profile::reset();
+  CHECK(t.bind(g) == pica::kNumRegs);
+  CHECK(!gl_all(0x55555555));
+  CHECK(profile::tally(profile::kClearedLoads) == 0);
+  put(g, 0x110, 1);
+  CHECK(t.write_record(kColour, kBytes, bytes, 1));
+  CHECK(profile::fill_copy_bytes_saved == 0);
+  CHECK(word(kColour, kBytes / 4 - 1) == 0x55555555);
+  CHECK(t.sync(kColour + 4, 1, true));
+  write(kColour + 4, &other, 1);
+  CHECK(t.write_record(kColour, kBytes, bytes, 1));
+  CHECK(word(kColour, 1) == 0x55555555 && profile::fill_copy_bytes_saved == 0);
+  CHECK(t.finish());
+
+  // A record can start a byte before the held buffer. The buffer starts at the
+  // second byte of the repeated word. Its GL clear must agree with VRAM.
+  uint8_t shifted[kBytes + 4];
+  for (uint32_t i = 0; i < sizeof shifted; ++i) shifted[i] = uint8_t(0x11 * (1 + i % 4));
+  CHECK(t.bind(g) == pica::kNumRegs);
+  put(g, 0x111, 1);
+  CHECK(t.write_record(kColour - 1, sizeof shifted, shifted, 1));
+  CHECK(word(kColour, 0) == 0x11443322u);
+  CHECK(t.bind(g) == pica::kNumRegs);
+  CHECK(gl_all(0x22334411u));
+  paint(0x12345678);
+  put(g, 0x111, 1);
+  CHECK(t.write_record(kColour, kBytes, shifted + 1, 1));
+  CHECK(profile::fill_copy_bytes_saved == kBytes);
+  CHECK(t.bind(g) == pica::kNumRegs && gl_all(0x22334411u));
+  put(g, 0x111, 1);
+  CHECK(t.finish());
+}
+
 }  // namespace
 
 int main() {
@@ -160,6 +230,7 @@ int main() {
   char line[512];
   profile::format_loads(line, sizeof line);
   CHECK(strstr(line, "; fills in GL 3,") != nullptr);
+  records();
   glFinish();
   return pass("target_fill");
 }

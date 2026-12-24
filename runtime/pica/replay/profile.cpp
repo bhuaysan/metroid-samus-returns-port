@@ -100,6 +100,7 @@ uint64_t count[kStages];
 uint64_t query_ns = 0, query_count = 0;
 DrawChanges changes;
 LoadStat loads[kLoadCauses];
+uint64_t fill_scan_bytes_saved = 0, fill_copy_bytes_saved = 0;
 uint64_t gl_fills = 0, gl_resizes = 0, gl_asides = 0, gl_source_tiles = 0, gl_own_clears = 0,
          gl_transfer_passes = 0;
 uint64_t overlaps[kOverlapKinds];
@@ -270,6 +271,7 @@ void reset() {
   query_ns = query_count = 0;
   memset(&changes, 0, sizeof changes);
   memset(loads, 0, sizeof loads);
+  fill_scan_bytes_saved = fill_copy_bytes_saved = 0;
   gl_fills = gl_resizes = gl_asides = gl_source_tiles = gl_own_clears = gl_transfer_passes = 0;
   memset(overlaps, 0, sizeof overlaps);
   memset(overlaps_frequent, 0, sizeof overlaps_frequent);

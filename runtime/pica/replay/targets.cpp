@@ -6,6 +6,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <memory>
+#include <new>
+
 #include "glcompat.h"
 #include "profile.h"
 
@@ -981,11 +984,7 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
       int u = -1;
       for (int k = 0; k < kSurfaces; ++k) {
         if (k == use[0] || k == use[1] || k == from[0] || k == from[1] || keep[k]) continue;
-        if (!surf_[k].held) {
-          u = k;
-          break;
-        }
-        if (u < 0 || surf_[k].used < surf_[u].used) u = k;
+        if (u < 0 || better_slot(k, u, b == 1, gw, gh)) u = k;
       }
       Surface& x = surf_[u];
       if (x.held) {
@@ -1015,15 +1014,7 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
       }
     }
     if (load[0] >= 0 || load[1] >= 0) {
-      // At a scale the 1x pixels go up nearest (upscale()) into `big`, the GL size.
-      uint32_t* linear = static_cast<uint32_t*>(malloc(size_t(w) * h * 4));
-      uint32_t* big = scale.one() ? linear : static_cast<uint32_t*>(malloc(size_t(gw) * gh * 4));
-      if (linear == nullptr || big == nullptr) {
-        free(linear);
-        if (big != linear) free(big);
-        gl_failure_ = "out of memory for loading the buffers";
-        return 0x111;
-      }
+      std::unique_ptr<uint32_t[]> upload;
       glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
       for (int b = 0; b < 2; ++b) {
         if (load[b] < 0) continue;
@@ -1113,6 +1104,19 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
           x.changed = x.unwritten = false;
           continue;
         }
+        // Clears and GPU copies need no staging memory. Allocate on the first upload
+        // and share it between colour and depth, including space for upscaling.
+        const size_t pixels = size_t(w) * h;
+        if (!upload) {
+          const size_t extra = scale.one() ? 0 : size_t(gw) * gh;
+          upload.reset(new (std::nothrow) uint32_t[pixels + extra]);
+          if (!upload) {
+            gl_failure_ = "out of memory for loading the buffers";
+            return 0x111;
+          }
+        }
+        uint32_t* linear = upload.get();
+        uint32_t* big = scale.one() ? linear : linear + pixels;
         const uint32_t grows = rows == h ? gh : rows * scale.yn / scale.yd;
         profile::gpu_wait();
         profile::Scope scope(profile::kLoad);
@@ -1139,8 +1143,6 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
         x.held = true;
         x.changed = x.unwritten = false;
       }
-      if (big != linear) free(big);
-      free(linear);
     }
     // The pair's framebuffer object: one not held, else the one bound longest ago. A pair no
     // longer held leaves its buffers held: only the framebuffer object is taken.
@@ -1207,14 +1209,38 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
   return 0x111;
 }
 
+bool Targets::filled(uint32_t addr, uint32_t size) const {
+  for (const Fill& f : fills_)
+    if (f.addr <= addr && uint64_t(addr) + size <= uint64_t(f.addr) + f.size) return true;
+  return false;
+}
+
 bool Targets::clear_word(uint32_t addr, uint32_t size, bool depth, uint32_t* word) const {
   const uint8_t* from = vram_ + (addr - pica::kVramPhysical);
   uint32_t v;
   memcpy(&v, from, 4);
-  if (memcmp(from, from + 4, size - 4) != 0) return false;
+  if (filled(addr, size)) {
+    if (profile::on) profile::fill_scan_bytes_saved += size;
+  } else if (memcmp(from, from + 4, size - 4) != 0) {
+    return false;
+  }
   if (depth && (v & 0xFFFFFF) != 0 && (v & 0xFFFFFF) != 0xFFFFFF) return false;
   if (word != nullptr) *word = v;
   return true;
+}
+
+// Prefer a free surface of the right shape, then an unused slot, before replacing a texture.
+// This keeps both screens' images across size changes at the same address. Evict a held
+// surface only as a last resort, in the same least-recently-used order as before.
+bool Targets::better_slot(int k, int than, bool depth, uint32_t gw, uint32_t gh) const {
+  const Surface &a = surf_[k], &b = surf_[than];
+  if (a.held != b.held) return !a.held;
+  if (a.held) return a.used < b.used;
+  const auto rank = [&](const Surface& x) {
+    if (x.texture == 0) return 1;
+    return x.gw == gw && x.gh == gh && x.depth == depth ? 2 : 0;
+  };
+  return rank(a) > rank(b);
 }
 
 void Targets::allocate(Surface& x, bool depth, uint32_t gw, uint32_t gh) {
@@ -1248,11 +1274,7 @@ bool Targets::set_aside(int u, const int keep[2], const bool* keep_surf, const c
   int k = -1;
   for (int j = 0; j < kSurfaces; ++j) {
     if (j == u || j == keep[0] || j == keep[1] || (keep_surf != nullptr && keep_surf[j])) continue;
-    if (!surf_[j].held) {
-      k = j;
-      break;
-    }
-    if (k < 0 || surf_[j].used < surf_[k].used) k = j;
+    if (k < 0 || better_slot(j, k, surf_[u].depth, surf_[u].gw, surf_[u].gh)) k = j;
   }
   Surface& a = surf_[k];
   if (a.held) {
@@ -1408,7 +1430,30 @@ bool Targets::sync(uint32_t addr, uint32_t size, bool write, const uint8_t* byte
   return sync_held(addr, size, write, bytes, texture, one_word);
 }
 
+bool Targets::write_record(uint32_t addr, uint32_t size, const uint8_t* bytes, int one_word) {
+  if (size == 0) return sync(addr, size, true, bytes, nullptr, one_word);
+  uint8_t* to = memory(addr, size);
+  if (to == nullptr || !sync_held(addr, size, true, bytes, nullptr, one_word)) return false;
+  // Test after sync: a write-back there can change VRAM. The planner already compared all
+  // the record's words. When VRAM also repeats one word, the first four bytes decide it.
+  const bool fill = addr < kFcramPhysical && one_word == 1 && size >= 4 && size % 4 == 0;
+  if (fill && filled(addr, size) && memcmp(to, bytes, 4) == 0) {
+    if (profile::on) profile::fill_copy_bytes_saved += size;
+    return true;
+  }
+  forget_source(addr, size);
+  memcpy(to, bytes, size);
+  if (fill) {
+    fills_[next_fill_] = {addr, size};
+    next_fill_ = (next_fill_ + 1) % kSurfaces;
+  }
+  return true;
+}
+
 void Targets::forget_source(uint32_t addr, uint32_t size) {
+  if (addr < kFcramPhysical)
+    for (Fill& f : fills_)
+      if (overlap(addr, size, f.addr, f.size)) f.size = 0;
   for (Source& s : source_) {
     const uint64_t bytes = uint64_t(s.width) * s.height * 4;
     if (s.texture == 0 || !overlap(addr, size, s.addr, bytes)) continue;
@@ -1480,6 +1525,16 @@ bool Targets::upload_source(Source& s) {
   return true;
 }
 
+bool Targets::holds(uint32_t addr, uint32_t size) const {
+  for (const Surface& u : surf_)
+    if (u.held && overlap(addr, size, u.addr, uint64_t(u.width) * u.height * 4)) return true;
+  for (const Output& o : output_)
+    if (o.owed && overlap(addr, size, o.addr, o.bytes)) return true;
+  for (const Copy& c : copy_)
+    if (c.owed && overlap(addr, size, c.addr, c.bytes)) return true;
+  return false;
+}
+
 bool Targets::sync_held(uint32_t addr, uint32_t size, bool write, const uint8_t* bytes,
                         const pica::TexUnit* texture, int one_word) {
   gl_failure_ = stop_case_ = nullptr;
@@ -1490,6 +1545,11 @@ bool Targets::sync_held(uint32_t addr, uint32_t size, bool write, const uint8_t*
                           : texture != nullptr ? "texture read"
                                                : "vertex or index read";
   asker_ = nullptr;
+  // Everything below needs a byte that GL holds: a held buffer's, or an owed output's or copy's.
+  // Most reads and memory records are of vertices and textures that meet none (a record each,
+  // and several ranges a draw), and the walk over pairs and groups was 3 % of the render thread
+  // (RG DS, in play).
+  if (!holds(addr, size)) return true;
   // Only the pair bound last can hold changes not flushed (bind() stops before it moves away).
   if (write && current_ >= 0) {
     const Set& s = set_[current_];
@@ -1517,7 +1577,9 @@ bool Targets::sync_held(uint32_t addr, uint32_t size, bool write, const uint8_t*
           uint64_t(u.addr) + uint64_t(u.width) * u.height * 4 > uint64_t(addr) + size)
         continue;
       uint32_t v;
-      memcpy(&v, bytes, 4);
+      // The surface may start partway through a repeated word. Read the pixel
+      // at the surface's offset so that GL and VRAM use the same byte order.
+      memcpy(&v, bytes + (u.addr - addr), 4);
       // A depth buffer only at depth 0 or 0xFFFFFF: GL's 0.0 and 1.0, which its conversion to
       // 24 bits gives exactly; a float between may round to a neighbour.
       if (u.depth && (v & 0xFFFFFF) != 0 && (v & 0xFFFFFF) != 0xFFFFFF) continue;
