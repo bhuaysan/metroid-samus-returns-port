@@ -278,8 +278,9 @@ Specifications: <https://registry.khronos.org/vulkan/specs/latest/html/vkspec.ht
 
 ## Render CPU time and repeated presents (#335)
 
-In recorded play on the RG DS, the render thread used 13.14 ms of CPU per
-guest frame in the slowest quarter, down from 16.64 ms. Skipping framebuffer
-reloads that change neither screen also improved the median time to the panel.
-The 95th percentile rose. See [measurements and picture checks](render-cpu.md)
-for the device runs, timing definitions and remaining latency cost.
+In recorded play on the RG DS, the render thread used 13.00 ms of CPU per
+guest frame in the slowest quarter, down from 16.64 ms. The app avoids presents
+that repeat both screens, and the renderer limits Vulkan to five submissions
+in flight. Top receive-to-panel time fell from 69.5 to 60.2 ms at the median
+and from 90.0 to 87.2 ms at the 95th percentile. See the [measurements and
+picture checks](render-cpu.md) for the runs and timing definitions.

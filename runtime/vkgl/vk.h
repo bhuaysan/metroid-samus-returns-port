@@ -233,10 +233,11 @@ void transition(VkCommandBuffer cmd, Image* image, VkImageLayout layout,
 
 // --- the ring of submissions ---------------------------------------------------------------------
 
-// Submissions in flight. A frame makes three or four (a part of the passes, each window's swap),
-// and two frames are recorded ahead of the GPU: with 4 the drawing thread waited for a slot
-// 2.4 ms a frame on the RG DS.
-constexpr uint32_t kSlots = 8;
+// Submissions in flight. A frame can submit several passes and both window swaps.
+// With unchanged pictures left out on the RG DS, reducing the ring from eight to
+// five lowered p95 receive-to-panel time without reducing throughput in recorded
+// play (docs/render-cpu.md, #335). A slot still waits for its own fence before reuse.
+constexpr uint32_t kSlots = 5;
 
 // The serial of the open submission, from 1.
 uint64_t serial();
