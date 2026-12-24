@@ -19,9 +19,9 @@ void test_main(void) {
   dv_frame();
   CHECK(dv_status_is(4, 1, 0, 1, 480, 1));
   // Frame 4: 480 + 160 passes the playing buffer's 500 samples. Both queued buffers are gone,
-  // so the input ends at id 1 instead of moving on to id 2 or id 3.
+  // so the input reports completion instead of moving on to id 2 or id 3.
   dv_frame();
-  CHECK(dv_status_is(4, 0, 0, 1, 0, 1));
+  CHECK(dv_status_is(4, 0, 1, 1, 0, 0));
   // Frame 5: input 5 plays 400 samples (id 10) with a queued buffer id 11.
   dv_start(5, 400, 10, 0, DV_F32_1, 1);
   dv_queue(5, 0, 100, 11, 0);

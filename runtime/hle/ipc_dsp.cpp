@@ -470,6 +470,11 @@ bool dsp_input_next(DspInput& in, uint32_t i, uint32_t* turns, bool forced_end) 
         next = &q;
     if (next == nullptr) {
       in.has_buffer = false;
+      // ASSUMPTION: the last buffer ends with a one-frame change to id zero.
+      // In the #345 replay the game reuses voices only with both the flag and zero.
+      // Revisit if a reference run reports a different end-of-list status.
+      in.buffer_id = 0;
+      in.buffer_id_dirty = true;
       in.position = 0;
       return false;
     }
