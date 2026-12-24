@@ -178,3 +178,5 @@
 - <https://registry.khronos.org/vulkan/specs/latest/html/vkspec.html> — 2026-12-23 — sha256 8f42513c312661aa81452f6a2b845c6068ccc41cb534f35a7f93f5509fed61b2
 - <https://registry.khronos.org/SPIR-V/specs/unified1/SPIRV.html> — 2026-12-23 — sha256 67937fbf93f01adebc6bfd2d21629cc0b51e6cf30491c129634e5ee82d86563a
 - <https://www.3dbrew.org/wiki/FSFile:GetSize> — 2026-12-23 — sha256 29ba2b9a5e282e8483101be6c20632ed5843ccf8f006e34d6c1252971b49d455
+- <https://www.3dbrew.org/wiki/FS:FormatSaveData> — 2026-12-24 — sha256 b9f69134c263651ec253a688362ceca8d76cb760c3534bc2f13fd5e8980f7a94
+- <https://www.3dbrew.org/wiki/FS:DeleteDirectory> — 2026-12-24 — sha256 215d02309eaab1b86a1d0d26f034fc1fd307f6543250a789f13fdb0508a260ed

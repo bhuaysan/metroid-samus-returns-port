@@ -531,6 +531,24 @@ PY
           ls -la "$savedata" 2>&1 || true; fail=1
         fi
       fi
+      if [ "$tname" = t_fs_save_format ]; then
+        savedata=$FIX/guest-save-$tname/savedata
+        if [ "$(cd "$savedata" && find . | LC_ALL=C sort | tr '\n' ' ')" = ". ./last.bin " ]; then
+          echo "ok:   guest test fs_save_format leaves only what was written after the formats"
+        else
+          echo "FAIL: t_fs_save_format left other files in savedata/"
+          ls -laR "$savedata" 2>&1 || true; fail=1
+        fi
+      fi
+      if [ "$tname" = t_fs_save_delete_dir ]; then
+        savedata=$FIX/guest-save-$tname/savedata
+        if [ "$(cd "$savedata" && find . | LC_ALL=C sort | tr '\n' ' ')" = ". ./other ./other/two.bin " ]; then
+          echo "ok:   guest test fs_save_delete_dir leaves the other slot and nothing else"
+        else
+          echo "FAIL: t_fs_save_delete_dir left other files in savedata/"
+          ls -laR "$savedata" 2>&1 || true; fail=1
+        fi
+      fi
       if [ "$tname" = t_fs_save_existing ]; then
         savedata=$FIX/guest-save-$tname/savedata
         if [ "$(cd "$savedata" && find . -type f | LC_ALL=C sort | xargs cat)" = "first planted file
@@ -606,6 +624,16 @@ at the root" ] && [ "$(cd "$savedata" && find . | LC_ALL=C sort | tr '\n' ' ')" 
         echo "      expected a STOP line containing: $want"
         echo "      actual STOP line:                ${stopline:-<none>}"
         grep -v '^svc ' "$FIX/guest-$tname.txt" | tail -5; fail=1
+      fi
+    done
+    # A format stopped by a link out of the save directory deletes nothing, in it or outside.
+    for tname in s_fs_format_link s_fs_format_sub_link; do
+      d=$FIX/guest-save-$tname
+      if [ "$(cat "$d/outside/kept.txt" 2>/dev/null)" = outside ] &&
+         [ -f "$d/savedata/root.bin" ] && [ -f "$d/savedata/kept/one.bin" ]; then
+        echo "ok:   guest program $tname left the saves and the directory outside as they were"
+      else
+        echo "FAIL: $tname deleted something:"; ls -laR "$d" 2>&1 || true; fail=1
       fi
     done
     # c_<name>.c: a program that writes memory the game may only read (VRAM) or a page the game
