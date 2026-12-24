@@ -24,6 +24,16 @@ else
   echo "FAIL: tests/guest/svctrace-check.py:"; cat "$FIX/svctrace.txt"; fail=1
 fi
 
+# The tracked pages' own mappings (issue #331) on the host.
+if c++ -std=c++20 -O1 -g -Wall -Wextra -Werror -Iruntime/hle \
+     -o "$FIX/capture_pages" tests/capture_pages.cpp >"$FIX/capture_pages.txt" 2>&1 &&
+   "$FIX/capture_pages" >"$FIX/capture_pages.txt" 2>&1 &&
+   [ "$(cat "$FIX/capture_pages.txt")" = "PASS capture_pages" ]; then
+  echo "ok:   a tracked page is a mapping of its own through every change of protection"
+else
+  echo "FAIL: tests/capture_pages.cpp:"; cat "$FIX/capture_pages.txt"; fail=1
+fi
+
 # The prediction of written pages (issue #309) on the host, with the sanitizers where they link.
 PREDICT_SAN="-fsanitize=address,undefined -fno-sanitize-recover=all"
 echo 'int main() { return 0; }' | c++ -x c++ $PREDICT_SAN - -o "$FIX/capture_predict" >/dev/null 2>&1 || PREDICT_SAN=
@@ -957,9 +967,10 @@ PY
     fi
     # The programs below that count faults and re-guard calls run with the prediction of written
     # pages off (GUEST_TEST_CAPTURE_PREDICT, capture.cpp): their counts are those of the fault
-    # ahead and the bridged re-guard alone.
-    # A write fault unguards pages ahead of it and the re-guard bridges the guarded pages between
-    # two runs, and stops at a freed or read-only page.
+    # ahead and the re-guard alone.
+    # A write fault unguards pages ahead of it, the re-guard is one call a run of compared pages
+    # (none over the pages between), and neither goes over a freed or read-only page; every write
+    # of f_bridge_limit is recorded.
     rm -rf "$FIX/cap-fa" "$FIX/cap-fbl" "$FIX/cap-fca" "$FIX/cap-fcb"
     set +e
     GUEST_TEST_CAPTURE_PREDICT=off sh tools/run-guest.sh "$FIX/guest/f_fault_ahead.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 5 --capture "$FIX/cap-fa" --measure 1 >"$FIX/guest-fa.txt" 2>&1; echo "$?" >"$FIX/guest-fa.rc"
@@ -967,12 +978,13 @@ PY
     (ulimit -c 0; sh tools/run-guest.sh "$FIX/guest/c_ahead_freed.elf" 30 "$FIX/guest/guest" --save-dir "$(mktemp -d)" --capture "$FIX/cap-fca" >"$FIX/guest-fa-a.txt" 2>&1); far=$?
     (ulimit -c 0; sh tools/run-guest.sh "$FIX/guest/c_bridge_freed.elf" 30 "$FIX/guest/guest" --save-dir "$(mktemp -d)" --capture "$FIX/cap-fcb" >"$FIX/guest-fa-b.txt" 2>&1); fbr=$?
     set -e
+    python3 tests/capture-history-check.py "$FIX/cap-fbl" limit >"$FIX/capture-limit.txt" 2>&1
     fa_ok=$(python3 - "$FIX/guest-fa.txt" "$FIX/guest-fbl.txt" <<'PY'
 import re, sys
 pat = re.compile(r"per frame: ([0-9.]+) faults, .* re-guard per frame: ([0-9.]+) mprotect calls, ([0-9.]+) pages,")
 want = {  # per frame 1..: faults, guard calls, guard pages
     0: [(1, 1, 20), (3, 3, 3), (1, 1, 20), (0, 0, 0)],
-    1: [(3, 1, 51), (0, 0, 0), (0, 0, 0)]}
+    1: [(3, 2, 43), (0, 0, 0), (0, 0, 0)]}
 ok = True
 for k, path in enumerate(sys.argv[1:3]):
     got = [pat.search(l) for l in open(path, errors="replace") if l.startswith("guest: MEASURE faults ")]
@@ -983,10 +995,11 @@ PY
 )
     if [ "$(cat "$FIX/guest-fa.rc")" -eq 4 ] && [ "$(cat "$FIX/guest-fbl.rc")" -eq 4 ] &&
        grep -aqx 'debug: PASS fault_ahead' "$FIX/guest-fa.txt" && grep -aqx 'debug: PASS bridge_limit' "$FIX/guest-fbl.txt" &&
-       [ "$fa_ok" = 1 ]; then
-      echo "ok:   a write fault unguards pages ahead of it and the re-guard bridges the guarded pages between two runs (fewer faults and mprotect calls), stops at a freed or read-only page"
+       [ "$fa_ok" = 1 ] && grep -qx 'CAPTURE HISTORY: PASS the model equals the guest heap at 4 commands' "$FIX/capture-limit.txt"; then
+      echo "ok:   a write fault unguards pages ahead of it, the re-guard is one call a run of compared pages, neither goes over a freed or read-only page, and every write is recorded"
     else
-      echo "FAIL: the fault ahead and the bridged re-guard (exit $(cat "$FIX/guest-fa.rc") $(cat "$FIX/guest-fbl.rc"), counts $fa_ok):"; grep -a '^guest: MEASURE faults\|^debug:' "$FIX/guest-fa.txt" "$FIX/guest-fbl.txt" | cut -c1-160 | tail -n 10; fail=1
+      cat "$FIX/capture-limit.txt"
+      echo "FAIL: the fault ahead and the re-guard (exit $(cat "$FIX/guest-fa.rc") $(cat "$FIX/guest-fbl.rc"), counts $fa_ok):"; grep -a '^guest: MEASURE faults\|^debug:' "$FIX/guest-fa.txt" "$FIX/guest-fbl.txt" | cut -c1-160 | tail -n 10; fail=1
     fi
     # The pages a fault opens ahead follow the last 8 compares (f_fault_history), and every write
     # is recorded.
@@ -998,7 +1011,7 @@ PY
     fh_ok=$(python3 - "$FIX/guest-fhi.txt" <<'PY'
 import re, sys
 pat = re.compile(r"per frame: ([0-9.]+) faults, .* re-guard per frame: ([0-9.]+) mprotect calls, ([0-9.]+) pages,")
-want = [(1, 1, 16)] * 8 + [(1, 1, 1), (2, 1, 6), (1, 1, 6), (1, 1, 6), (1, 1, 1), (1, 1, 5)]
+want = [(1, 1, 16)] * 8 + [(1, 1, 1), (2, 2, 2), (1, 1, 6), (1, 1, 6), (1, 1, 1), (1, 1, 5)]
 got = [pat.search(l) for l in open(sys.argv[1], errors="replace") if l.startswith("guest: MEASURE faults ")]
 ok = len(got) >= len(want) and all(got) and \
     [tuple(float(m.group(j)) for j in (1, 2, 3)) for m in got[:len(want)]] == [tuple(float(x) for x in w) for w in want]
