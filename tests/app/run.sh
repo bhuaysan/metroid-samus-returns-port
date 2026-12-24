@@ -550,6 +550,25 @@ else
       [ -z "$bad" ] || { echo "      game image under assets/:"; printf '%s\n' "$bad" | sed 's/^/      /'; }
       fail=1
     fi
+
+    # Simulate the same objects archived under another locale, without requiring that
+    # locale on the host. A warm build must restore exactly the fresh library.
+    if [ "${MSR_RENDERER:-vulkan}" = vulkan ]; then
+      cache=$FIX/app/glslang-order
+      lib=$cache/libglslang.a
+      rm -rf "$cache"
+      if cp -a "$AK/glslang" "$cache" &&
+         first=$("$AK_BIN/llvm-ar" t "$lib" | sed -n '1p') &&
+         "$AK_BIN/llvm-ar" m "$lib" "$first" &&
+         ! cmp -s "$AK/glslang/libglslang.a" "$lib" &&
+         LC_ALL=C ANDROID_NDK="$AK_NDK" sh tools/build-glslang.sh "$cache" >/dev/null &&
+         cmp -s "$AK/glslang/libglslang.a" "$lib"; then
+        echo "ok:   the glslang archive returns to the fresh build's link order"
+      else
+        echo "FAIL: the glslang archive order after a warm build"
+        fail=1
+      fi
+    fi
   fi
 fi
 

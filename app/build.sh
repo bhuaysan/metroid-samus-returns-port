@@ -36,7 +36,8 @@ cp "$OUT/guest/f_boundary_draw.elf" "$LIB/libf_boundary_draw.so"
 # The native library: every runtime/pica source, the replay's GL half without its two programs,
 # and the app. --no-undefined: a source missing here fails the build, not the library's load on
 # the device.
-PICA=$(ls runtime/pica/*.cpp runtime/pica/replay/*.cpp | grep -v -e '/replay/main.cpp$' -e '/replay/live.cpp$')
+# The order of the linker inputs affects the layout of libmsr.so.
+PICA=$(LC_ALL=C ls runtime/pica/*.cpp runtime/pica/replay/*.cpp | grep -v -e '/replay/main.cpp$' -e '/replay/live.cpp$')
 CXX=$BIN/aarch64-linux-android34-clang++
 FLAGS="-std=c++20 -O2 -fPIC -Wall -Wextra -Werror -g1 -fno-exceptions -fno-rtti"
 if [ "$RENDERER" = vulkan ]; then
@@ -55,7 +56,7 @@ if [ "$RENDERER" = vulkan ]; then
       -isystem "$GLSLANG" -I runtime/vkgl -c -o "$OUT/vkgl/$(basename "$f" .cpp).o" "$f"
   done
   GL_FLAGS="-DMSR_VULKAN -I runtime/vkgl"
-  GL_LIBS="-Wl,--gc-sections $(echo "$OUT"/vkgl/*.o) $OUT/glslang/libglslang.a -ldl"
+  GL_LIBS="-Wl,--gc-sections $(LC_ALL=C ls "$OUT"/vkgl/*.o) $OUT/glslang/libglslang.a -ldl"
 else
   GL_FLAGS=""
   GL_LIBS="-lEGL -lGLESv3"
