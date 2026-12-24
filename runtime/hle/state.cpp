@@ -109,6 +109,7 @@ constexpr Module kModules[] = {
     {"srv: (ipc_srv.cpp)", Keep::nothing, "its sessions and semaphore are kernel objects", nullptr},
     {"cfg:u (ipc_cfg.cpp)", Keep::nothing, "answers from constants", nullptr},
     {"ndm:u (ipc_ndm.cpp)", Keep::nothing, "no state", nullptr},
+    {"nfc:u (ipc_nfc.cpp)", Keep::nothing, "no state: its events are kernel objects", nullptr},
     {"err:f (ipc_err.cpp)", Keep::nothing, "no state: its one command stops", nullptr},
     {"gsp::Gpu: rights, relay event, shared block (ipc_gsp.cpp)", Keep::saved, "", nullptr},
     {"gsp::Gpu: VRAM's contents (a read-only range GSP writes: its pages, state_memory.cpp)",

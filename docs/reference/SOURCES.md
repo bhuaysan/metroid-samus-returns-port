@@ -180,3 +180,13 @@
 - <https://www.3dbrew.org/wiki/FSFile:GetSize> — 2026-12-23 — sha256 29ba2b9a5e282e8483101be6c20632ed5843ccf8f006e34d6c1252971b49d455
 - <https://www.3dbrew.org/wiki/FS:FormatSaveData> — 2026-12-24 — sha256 b9f69134c263651ec253a688362ceca8d76cb760c3534bc2f13fd5e8980f7a94
 - <https://www.3dbrew.org/wiki/FS:DeleteDirectory> — 2026-12-24 — sha256 215d02309eaab1b86a1d0d26f034fc1fd307f6543250a789f13fdb0508a260ed
+- <https://www.3dbrew.org/wiki/NFC_Services> — 2026-12-24 — sha256 57a006c1a4483d7cc5ca2fec8c2bf315bacc4e29ce5eea7114694708a0dbdda3
+- <https://www.3dbrew.org/wiki/NFC:Initialize> — 2026-12-24 — sha256 0c7b3f833b3f22da02c5fb353a399a4a27d207085543f3e0c2c71e14193f08e4
+- <https://www.3dbrew.org/wiki/NFC:Shutdown> — 2026-12-24 — sha256 9302456680b9da3b53093c6b179cbfca86ff8b6481ae251ffb0cb69a60fc24ca
+- <https://www.3dbrew.org/wiki/NFC:StartCommunication> — 2026-12-24 — sha256 c387e5d0a925e80a924686b070f04510e946e15b73140a89cf5d3d6ff9fb824f
+- <https://www.3dbrew.org/wiki/NFC:StopCommunication> — 2026-12-24 — sha256 e280f074ef51dda8987361b882fdae0e69347304f4198b2009c514a9edd20403
+- <https://www.3dbrew.org/wiki/NFC:CommunicationGetStatus> — 2026-12-24 — sha256 108ed0331e709e6c93603b8f49811dced669aea6b7333accefbe587387320c46
+- <https://www.3dbrew.org/wiki/NFC:CommunicationGetResult> — 2026-12-24 — sha256 18b0e6a20cbac1d2708dd8c590a9cb3b4a8cd440120e738db0de460ea6f61e01
+- <https://www.3dbrew.org/wiki/NFC:GetTagState> — 2026-12-24 — sha256 29cca81573ccc5c3deadb6dfe6d99c8297cf7fd30271dc75defc088803288ebd
+- <https://www.3dbrew.org/wiki/NFC:StartTagScanning> — 2026-12-24 — sha256 a4b877cc852a08e93ac387733b2efddc1821b2f1e7792fe7def87496f506865d
+- <https://www.3dbrew.org/wiki/NFC:StopTagScanning> — 2026-12-24 — sha256 ea9c6264385df1aafd2813077f60ab63b24417ff66c2e20e9dc1971c871bc903
