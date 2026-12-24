@@ -6,6 +6,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <memory>
+#include <new>
+
 #include "glcompat.h"
 #include "profile.h"
 
@@ -1011,15 +1014,7 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
       }
     }
     if (load[0] >= 0 || load[1] >= 0) {
-      // At a scale the 1x pixels go up nearest (upscale()) into `big`, the GL size.
-      uint32_t* linear = static_cast<uint32_t*>(malloc(size_t(w) * h * 4));
-      uint32_t* big = scale.one() ? linear : static_cast<uint32_t*>(malloc(size_t(gw) * gh * 4));
-      if (linear == nullptr || big == nullptr) {
-        free(linear);
-        if (big != linear) free(big);
-        gl_failure_ = "out of memory for loading the buffers";
-        return 0x111;
-      }
+      std::unique_ptr<uint32_t[]> upload;
       glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
       for (int b = 0; b < 2; ++b) {
         if (load[b] < 0) continue;
@@ -1109,6 +1104,19 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
           x.changed = x.unwritten = false;
           continue;
         }
+        // Clears and GPU copies need no staging memory. Allocate on the first upload
+        // and share it between colour and depth, including space for upscaling.
+        const size_t pixels = size_t(w) * h;
+        if (!upload) {
+          const size_t extra = scale.one() ? 0 : size_t(gw) * gh;
+          upload.reset(new (std::nothrow) uint32_t[pixels + extra]);
+          if (!upload) {
+            gl_failure_ = "out of memory for loading the buffers";
+            return 0x111;
+          }
+        }
+        uint32_t* linear = upload.get();
+        uint32_t* big = scale.one() ? linear : linear + pixels;
         const uint32_t grows = rows == h ? gh : rows * scale.yn / scale.yd;
         profile::gpu_wait();
         profile::Scope scope(profile::kLoad);
@@ -1135,8 +1143,6 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
         x.held = true;
         x.changed = x.unwritten = false;
       }
-      if (big != linear) free(big);
-      free(linear);
     }
     // The pair's framebuffer object: one not held, else the one bound longest ago. A pair no
     // longer held leaves its buffers held: only the framebuffer object is taken.
