@@ -161,21 +161,27 @@ bool Store::read(uint32_t addr, uint32_t size, uint8_t* out) const {
   });
 }
 
+void Store::write_word(uint32_t addr, uint32_t size, uint32_t word) {
+  Piece p;
+  p.end = addr + size, p.kind = kWord, p.n = word;
+  cut(addr, p.end);
+  pieces_.emplace(addr, p);
+}
+
 bool Store::write_bytes(uint32_t addr, uint32_t size, const uint8_t* bytes) {
   if (size == 0) return false;
-  Piece p;
-  p.end = addr + size;
   const bool one_word = uniform(bytes, size);
   if (one_word && addr % 4 == 0) {
     uint32_t w;
     memcpy(&w, bytes, 4);
-    p.kind = kWord, p.n = w;
-  } else {
-    // Bytes that are already there leave the content as it is (a FlushDataCache of unchanged
-    // vertices).
-    if (same(addr, size, bytes)) return one_word;
-    p.kind = kBytes, p.n = unique(), p.bytes = bytes;
+    write_word(addr, size, w);
+    return true;
   }
+  // Bytes that are already there leave the content as it is (a FlushDataCache of unchanged
+  // vertices).
+  if (same(addr, size, bytes)) return one_word;
+  Piece p;
+  p.end = addr + size, p.kind = kBytes, p.n = unique(), p.bytes = bytes;
   cut(addr, p.end);
   pieces_.emplace(addr, p);
   return one_word;

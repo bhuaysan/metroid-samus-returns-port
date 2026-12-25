@@ -5,6 +5,7 @@
 
 #include <algorithm>
 
+#include "../../shared/fill_record.h"
 #include "combiner.h"
 #include "lighting.h"
 #include "texunit.h"
@@ -330,14 +331,20 @@ void Planner::memory(const uint8_t* r) {
   one_word_->push_back(2);
   uint32_t addr;
   if (!physical(u32(r + 8), size, &addr)) return refuse("memory outside VRAM and the linear heap");
-  wrote(addr, size, r + 16);
+  const bool fill = u32(r) == fill_record::kType;
+  wrote(addr, size, r + 16, fill);
   if (dirty_) {
     const uint32_t bytes = pair_.width * pair_.height * 4;
     if (overlap(addr, size, pair_.colour_addr, bytes) || overlap(addr, size, pair_.depth_addr, bytes))
       refuse("memory written under draws not flushed");
   }
   if (refusal_ != nullptr && !follow_) return;
-  one_word_->back() = store_.write_bytes(addr, size, r + 16);
+  if (fill) {
+    store_.write_word(addr, size, u32(r + 16));
+    one_word_->back() = 1;
+  } else {
+    one_word_->back() = store_.write_bytes(addr, size, r + 16);
+  }
   if (refusal_ != nullptr) return;
   reads_.clear();
   writes_.assign(1, {addr, size});
@@ -555,7 +562,7 @@ void Planner::walk(const uint8_t* frame, uint32_t size, const content::Memory& m
     const uint32_t type = u32(r);
     if (type == kGx) {
       gx(r);
-    } else if (type == kMemory) {
+    } else if (type == kMemory || type == fill_record::kType) {
       memory(r);
     } else if (type == kList) {
       if (gpu_.submit_list(reinterpret_cast<const uint32_t*>(r + 16), u32(r + 12) / 4).stop !=

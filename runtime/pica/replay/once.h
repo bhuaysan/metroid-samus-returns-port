@@ -65,6 +65,7 @@ class Planner final : public pica::Renderer {
   struct Write {
     uint32_t addr, size;
     const uint8_t* bytes;
+    bool fill;  // bytes points at just one word
   };
   // From now on the planner keeps the processor and the draws not flushed across plan() calls,
   // starting at `gpu`: each call gets the next record and walks all of it, also a frame it
@@ -142,8 +143,8 @@ class Planner final : public pica::Renderer {
 
   void walk(const uint8_t* frame, uint32_t size, const content::Memory& memory,
             const std::vector<Owed>& owed, Plan* plan);
-  void wrote(uint32_t addr, uint32_t size, const uint8_t* bytes = nullptr) {
-    if (follow_) written_.push_back({addr, size, bytes});
+  void wrote(uint32_t addr, uint32_t size, const uint8_t* bytes = nullptr, bool fill = false) {
+    if (follow_) written_.push_back({addr, size, bytes, fill});
   }
 
   bool follow_ = false;

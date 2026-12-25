@@ -51,6 +51,7 @@
 // parts: the slots are counted by part_seq (guest, 0x034) and part_done (app, 0x038), each slot
 // header names its part, the frame's number of parts and the record's whole size (0x10-0x1b),
 // and the app joins the parts of such a frame in a buffer of its own. See "Parts" below.
+// Version 12 allows compact VRAM fills in live records (fill_record.h).
 #ifndef RUNTIME_SHARED_BOUNDARY_H
 #define RUNTIME_SHARED_BOUNDARY_H
 
@@ -82,7 +83,7 @@ constexpr uint32_t kMagic = 0x52444E42u;  // the bytes "BNDR" in file order
 // 2: the input block; 3: stick, latch; 4: the audio ring; 5: app_event; 6: app_mark;
 // 7: a slot's publish_ns; 8: savestates, first_frame and the state words; 9: the gyroscope's
 // angles in the input sample; 10: the gravity in the input sample; 11: frames in parts
-constexpr uint32_t kLayoutVersion = 11;
+constexpr uint32_t kLayoutVersion = 12;
 constexpr uint32_t kPage = 0x1000;
 // The ring: one slot the guest writes, one the app renders, one ready.
 constexpr uint32_t kFrameSlots = 3;

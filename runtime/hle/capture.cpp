@@ -38,6 +38,7 @@
 #include "../guest/guest.h"
 #include "../guest/ranges.h"
 #include "../shared/boundary.h"
+#include "../shared/fill_record.h"
 #include "capture_blocks.h"
 #include "capture_pages.h"
 #include "capture_predict.h"
@@ -1055,6 +1056,17 @@ void capture_list(uint32_t addr, uint32_t size) {
   put_u32(addr);
   put_u32(size);
   put(reinterpret_cast<const void*>(addr), size);
+}
+
+void capture_fill(uint32_t addr, uint32_t size, uint32_t word) {
+  if (!g_on) return;
+  // A file needs the original records, and a linear write must update the shadow.
+  if (g_data != nullptr || addr < kVram || addr >= kVram + kVramSize)
+    return memory_record(addr, size);
+  record(fill_record::kType, fill_record::kBytes - 8);
+  put_u32(addr);
+  put_u32(size);
+  put_u32(word);
 }
 
 void capture_memory(uint32_t addr, uint32_t size) {

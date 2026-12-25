@@ -235,6 +235,8 @@ uint32_t capture_boundary_mark();
 // since they were last recorded, then its 8 words.
 void capture_gx(const uint32_t* entry);
 void capture_list(uint32_t addr, uint32_t size);        // ProcessCommandList's list, as it is now
+// A word fill that still covers the entire range after both GX buffers were written.
+void capture_fill(uint32_t addr, uint32_t size, uint32_t word);
 void capture_memory(uint32_t addr, uint32_t size);      // guest bytes the GPU sees from now on
 // The same for a flush outside a GX command: inside the linear heap only the 32-byte blocks the
 // recording does not hold yet.

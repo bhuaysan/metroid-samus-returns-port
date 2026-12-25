@@ -130,6 +130,13 @@ void records() {
   CHECK(profile::fill_copy_bytes_saved == kBytes);
   CHECK(t.bind(g) == pica::kNumRegs && gl_all(0x22334411u));
   put(g, 0x111, 1);
+  // One word covers a range starting before the held surface. The clear
+  // must use that word even at a nonzero offset from the record's start.
+  const uint8_t compact[4] = {1, 2, 3, 4};
+  CHECK(t.write_record(kColour - 8, kBytes + 8, compact, 1));
+  CHECK(word(kColour, kW * kH - 1) == 0x04030201);
+  CHECK(t.bind(g) == pica::kNumRegs && gl_all(0x01020304));
+  put(g, 0x111, 1);
   CHECK(t.finish());
 }
 

@@ -44,6 +44,8 @@ class Store {
   // A MEMORY record's bytes (kept by pointer: they live as long as the frame). True when they
   // are one 32-bit word repeated.
   bool write_bytes(uint32_t addr, uint32_t size, const uint8_t* bytes);
+  // A word-aligned range filled with a single repeated word.
+  void write_word(uint32_t addr, uint32_t size, uint32_t word);
   // [dst, dst + size) takes the content of [src, src + size); the two do not overlap.
   void copy(uint32_t dst, uint32_t src, uint32_t size);
 

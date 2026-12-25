@@ -9,6 +9,7 @@
 //           replay's end calls Targets::finish(), so that what a flush or a transfer in GL left
 //           reaches memory in time; every writer of either memory tells the pipeline's texture
 //           cache (Pipeline::written), and the targets tell it of their own writes.
+//   FILL    a VRAM MemoryFill with a single word in place of its full MEMORY payload.
 //   LIST    fed to runtime/pica as one command list (pica::Gpu::submit_list), in order; its
 //           FRAMEBUFFER_FLUSH and _INVALIDATE act on the GL targets (targets.h), which hold the
 //           colour and depth buffers between VRAM and GL, and its draws go to the pipeline
@@ -34,6 +35,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "../../shared/fill_record.h"
 #include "egl.h"
 #include "pica.h"
 #include "once_run.h"
@@ -83,6 +85,7 @@ uint32_t u32(const uint8_t* p) {
 // A record that the last GX command causes and that must come next.
 struct Expected {
   uint32_t type, addr, size;
+  uint32_t word = 0;  // GX MemoryFill
 };
 
 struct State {
@@ -232,7 +235,16 @@ bool check_frame(const uint8_t* frame, uint32_t size, uint32_t k) {
     if ((type == kFbInfo || type == kFbLoad) && rsize != 8 + kFbInfoBytes)
       return bad("frame %u record %u: %s of %u bytes", k, count,
                  type == kFbInfo ? "FBINFO" : "FBLOAD", rsize);
-    if (type < kGx || type > kFbLoad) return bad("frame %u record %u: unknown type %u", k, count, type);
+    if (type == fill_record::kType) {
+      if (rsize != fill_record::kBytes)
+        return bad("frame %u record %u: FILL of %u bytes", k, count, rsize);
+      const uint32_t addr = u32(frame + p + 8), n = u32(frame + p + 12);
+      if (n == 0 || ((addr | n) & 7) != 0 || addr < kVramBase ||
+          uint64_t(addr) + n > kVramBase + kVramSize)
+        return bad("frame %u record %u: invalid FILL range", k, count);
+    } else if (type < kGx || type > kFbLoad) {
+      return bad("frame %u record %u: unknown type %u", k, count, type);
+    }
     last = type;
     p += rsize;
   }
@@ -469,14 +481,13 @@ bool act(State& s, const uint8_t* r, uint32_t k, uint32_t index, bool* stop) {
       // 3dbrew "GSP Shared Memory", MemoryFill (listed in docs/reference/SOURCES.md): "If the
       // start address for a buffer is 0, that buffer is skipped". The guest fills the buffers and
       // records each one's bytes (runtime/hle/ipc_gsp.cpp, gx_memory_fill), so the fill is the
-      // MEMORY records announced here, applied as any other: the value and the fill width are
-      // the guest's business, not the replay's.
+      // MEMORY records announced here. A compact FILL must match the announced word too.
       for (int b = 0; b < 2; ++b) {
         const uint32_t start = w[1 + 3 * b], end = w[3 + 3 * b];
         if (start == 0) continue;
         if (end <= start)
           return bad("pica: STOP GX MemoryFill buffer %d 0x%08X to 0x%08X frame %u", b, start, end, k);
-        s.expected[s.expect_end++] = {kMemory, start, end - start};
+        s.expected[s.expect_end++] = {kMemory, start, end - start, w[2 + 3 * b]};
       }
     } else {
       return bad("pica: STOP GX 0x%02X frame %u", s.gx, k);
@@ -489,8 +500,11 @@ bool act(State& s, const uint8_t* r, uint32_t k, uint32_t index, bool* stop) {
   // now on (bytes of the linear heap that changed, recorded before the GX command that reads them
   // or at the end of a frame with a flush; anything else the recorder may add).
   // A LIST must be the one ProcessCommandList announced; only MEMORY records may come before it.
-  const bool matches =
-      want != nullptr && want->type == type && want->addr == addr && want->size == size;
+  const bool fill = type == fill_record::kType;
+  const bool matches = want != nullptr && want->type == (fill ? kMemory : type) &&
+                       want->addr == addr && want->size == size;
+  if (fill && (!matches || s.gx != 2 || want->word != u32(r + 16)))
+    return bad("frame %u record %u: FILL does not match GX MemoryFill", k, index);
   if (matches) ++s.expect_next;
   if (type == kList) {
     if (want == nullptr)
@@ -519,7 +533,9 @@ bool act(State& s, const uint8_t* r, uint32_t k, uint32_t index, bool* stop) {
                size, k);
   }
   s.targets->asked_by("memory record");
-  if (!s.targets->write_record(physical(addr), size, r + 16, s.once.one_word())) {
+  // Consume the planner entry even for a FILL. Its word is known without a plan too.
+  const int one_word = s.once.one_word();
+  if (!s.targets->write_record(physical(addr), size, r + 16, fill ? 1 : one_word)) {
     *stop = s.targets->gl_failure() == nullptr;
     if (!*stop)
       return bad("GL: frame %u MEMORY 0x%08X+0x%X: %s", k, addr, size, s.targets->gl_failure());
