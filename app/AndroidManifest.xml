@@ -14,12 +14,18 @@
         android:maxSdkVersion="29" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="29" />
-    <application android:label="MSR" android:hasCode="true"
+    <application android:label="Samus Returns" android:icon="@mipmap/launcher"
+        android:hasCode="true"
         android:requestLegacyExternalStorage="true"
         android:extractNativeLibs="true" android:debuggable="true">
         <activity android:name=".Main" android:exported="true" android:launchMode="singleTop"
             android:enableOnBackInvokedCallback="true"
-            android:theme="@android:style/Theme.NoTitleBar.Fullscreen" />
+            android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
         <activity android:name=".SettingsScreen" android:exported="true"
             android:label="MSR Settings" android:taskAffinity=":settings"
             android:theme="@android:style/Theme.NoTitleBar.Fullscreen" />

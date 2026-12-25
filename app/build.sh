@@ -83,7 +83,8 @@ WANT="developer mode: a renderer STOP"
 grep -q -a "$WANT" "$LIB/libmsr.so" ||
   { echo "APP BUILD: FAIL the native library is not built in the developer mode ($WANT)"; exit 1; }
 
-"$BT/aapt2" link -o "$OUT/base.apk" --manifest app/AndroidManifest.xml -I "$JAR"
+"$BT/aapt2" compile --dir app/res -o "$OUT/resources.zip"
+"$BT/aapt2" link -o "$OUT/base.apk" --manifest app/AndroidManifest.xml -I "$JAR" "$OUT/resources.zip"
 javac --release 11 -Xlint:-options -cp "$JAR" -d "$OUT/classes" \
   app/src/dev/msr/app/Main.java app/src/dev/msr/app/Input.java \
   app/src/dev/msr/app/Start.java \

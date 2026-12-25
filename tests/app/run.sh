@@ -531,6 +531,14 @@ else
     fail=1
   else
     set +e
+    if "$AK_BT/aapt2" dump badging "$AK/msr.apk" >"$FIX/app/badging.txt" &&
+       [ "$(grep -c '^launchable-activity:' "$FIX/app/badging.txt")" -eq 1 ] &&
+       grep -Fq "launchable-activity: name='dev.msr.app.Main'" "$FIX/app/badging.txt"; then
+      echo "ok:   the launcher opens the main activity"
+    else
+      echo "FAIL: the APK does not launch dev.msr.app.Main from the app list"
+      fail=1
+    fi
     unzip -Z1 "$AK/msr.apk" >"$AK_LIST" 2>&1; akuc=$?
     set -e
     akl=""; bad=""
