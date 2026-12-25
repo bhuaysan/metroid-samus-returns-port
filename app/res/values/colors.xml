@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The ring and ground match the icon in the settings header (Look.java). -->
+    <color name="launcher_ground">#104850</color>
+    <color name="launcher_ring">#E6F0EB</color>
+</resources>

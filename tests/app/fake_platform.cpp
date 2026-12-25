@@ -88,6 +88,7 @@ constexpr int kShownFrames = 4096;
 // Every how many frames the screens change (session_screen_changes), from the first.
 std::atomic<int> g_change_every{1};
 std::atomic<int> g_pause_from{0}, g_pause_len{0}; // fake::screen_pause
+std::atomic<int> g_top_every{1};
 std::atomic<int> g_bottom_every{1}; // fake::bottom_change_every
 std::atomic<bool> g_shown[kShownFrames];
 // A display for EGL_ANDROID_get_frame_timestamps (fake::frame_timestamps): it refreshes
@@ -119,6 +120,7 @@ struct FakeTimes {
 // Every presentation time given, in order (g_requested, under g_egl_mu).
 constexpr int64_t kLatency = 8000000;
 std::atomic<int> g_present_queue{0};
+std::atomic<int> g_late_times{0}; // fake::late_times
 std::atomic<int> g_names_asked{0}; // fake::timestamp_names_asked
 std::vector<int64_t> g_requested;
 std::vector<int64_t> g_leads; // each swap's presentation time less the swap's time (under g_egl_mu)
@@ -220,6 +222,7 @@ void surface_size(int w, int h) { g_surface_w.store(w), g_surface_h.store(h); }
 int most_frames_per_present() { return g_most_between.load(); }
 bool frame_shown(int n) { return n >= 0 && n < kShownFrames && g_shown[n].load(); }
 void screen_change_every(int n) { g_change_every.store(n); }
+void top_change_every(int m) { g_top_every.store(m); }
 void bottom_change_every(int m) { g_bottom_every.store(m); }
 void screen_pause(int from, int len) { g_pause_from.store(from), g_pause_len.store(len); }
 void stop_at_frame(int n) { g_stop_at.store(n); }
@@ -245,6 +248,7 @@ void display_hold_screen(const void* surface, int ms) {
 }
 void nice_default(int value) { g_nice_default.store(value); }
 void present_queue(int mode) { g_present_queue.store(mode); }
+void late_times(int presents) { g_late_times.store(presents); }
 int timestamp_names_asked() { return g_names_asked.load(); }
 int egl_ext_calls() {
   std::lock_guard<std::mutex> l(g_egl_mu);
@@ -457,6 +461,12 @@ EGLBoolean eglMakeCurrent(EGLDisplay, EGLSurface draw, EGLSurface, EGLContext ct
 }
 const char* eglQueryString(EGLDisplay, EGLint name) {
   if (name != EGL_EXTENSIONS) return nullptr;
+  if (g_late_times.load() != 0)
+    return g_present_queue.load() != 0
+               ? "EGL_KHR_surfaceless_context EGL_ANDROID_get_frame_timestamps "
+                 "EGL_ANDROID_presentation_time EGL_VKGL_late_present_times"
+               : "EGL_KHR_surfaceless_context EGL_ANDROID_get_frame_timestamps "
+                 "EGL_VKGL_late_present_times";
   if (g_frame_timestamps.load() != 0 && g_present_queue.load() != 0)
     return "EGL_KHR_fence_sync EGL_KHR_surfaceless_context EGL_ANDROID_get_frame_timestamps "
            "EGL_ANDROID_presentation_time";
@@ -576,7 +586,10 @@ EGLBoolean fake_frame_timestamps(EGLDisplay, EGLSurface s, uint64_t id, EGLint n
       continue;
     }
     if (names[i] != 0x343A) return EGL_FALSE;
-    values[i] = t.shown[id - 1] <= mono_ns() ? t.shown[id - 1] : -2; // PENDING until shown
+    values[i] = t.shown[id - 1] <= mono_ns() &&
+                        t.shown.size() >= id + uint64_t(g_late_times.load())
+                    ? t.shown[id - 1]
+                    : -2; // PENDING until shown, and until told (late_times)
   }
   return EGL_TRUE;
 }
@@ -621,6 +634,15 @@ EGLBoolean fake_presentation_time(EGLDisplay, EGLSurface s, int64_t t) {
   g_requested.push_back(t);
   return EGL_TRUE;
 }
+EGLBoolean fake_refresh_duration(EGLDisplay, EGLSurface s, int64_t* ns) {
+  std::lock_guard<std::mutex> l(g_egl_mu);
+  if (g_live_surfaces.count(s) == 0) {
+    ++g_misuse;
+    return EGL_FALSE;
+  }
+  *ns = kRefresh;
+  return EGL_TRUE;
+}
 } // namespace
 // GL_EXT_disjoint_timer_query's entry points, with fake::timer(1) or (2): the queries
 // give no results (never available); with (2) the begin sets GL_INVALID_OPERATION, as a driver
@@ -648,11 +670,14 @@ __eglMustCastToProperFunctionPointerType eglGetProcAddress(const char* name) {
       return reinterpret_cast<F>(fake_frame_timestamps);
     if (strcmp(name, "eglGetFrameTimestampSupportedANDROID") == 0)
       return reinterpret_cast<F>(fake_timestamp_supported);
-    if (g_present_queue.load() != 0 && strcmp(name, "eglGetCompositorTimingANDROID") == 0)
+    if (g_present_queue.load() != 0 && !fake::has_choreographer() &&
+        strcmp(name, "eglGetCompositorTimingANDROID") == 0)
       return reinterpret_cast<F>(fake_compositor_timing);
     if (g_present_queue.load() != 0 && strcmp(name, "eglPresentationTimeANDROID") == 0)
       return reinterpret_cast<F>(fake_presentation_time);
   }
+  if (fake::has_choreographer() && strcmp(name, "eglGetRefreshCycleDurationVKGL") == 0)
+    return reinterpret_cast<F>(fake_refresh_duration);
   if (g_timer.load() == 0) return nullptr;
   if (strcmp(name, "glGenQueriesEXT") == 0) return reinterpret_cast<F>(fake_gen_queries);
   if (strcmp(name, "glBeginQueryEXT") == 0) return reinterpret_cast<F>(fake_begin_query);
@@ -831,7 +856,9 @@ int session_frame(Session* s, const uint8_t*, uint32_t, uint32_t, const Shot*) {
 }
 const char* session_line(const Session*) { return g_session_why; }
 void session_plan_thread(Session*) {}
+void session_plan_cpus(Session*, uint32_t) {}
 void session_plan_ahead(Session*, const uint8_t*, uint32_t, uint32_t) {}
+void session_poll(Session*, void (*)(void*), void*) {}
 void session_leave_out_draws(Session* s) { s->leave = true; }
 uint32_t session_left_out_kinds(const Session* s) { return s->kinds; }
 const char* session_left_out_line(const Session* s, uint32_t i) {
@@ -903,11 +930,10 @@ uint32_t session_screen_changes(const Session* s) {
     f = f < from + len ? from - 1 : f - len; // nothing changes in the pause
   return uint32_t((f + n - 1) / n);
 }
-// Per screen: the top's are all of them; the bottom's the 1st, (1 + m)th, ... (fake::bottom_change_every).
+// A framebuffer load can leave the top, the bottom or both unchanged.
 uint32_t session_screen_changes_of(const Session* s, int screen) {
   const uint32_t all = session_screen_changes(s);
-  if (screen != 1) return all;
-  const uint32_t m = uint32_t(g_bottom_every.load());
+  const uint32_t m = uint32_t(screen == 1 ? g_bottom_every.load() : g_top_every.load());
   return (all + m - 1) / m;
 }
 void session_close(Session* s) {
@@ -1047,6 +1073,7 @@ void format_changes(char* buf, unsigned long size) {
   if (size > 7) memcpy(buf, "0 draws", 8);
 }
 LoadStat loads[kLoadCauses];
+uint64_t fill_scan_bytes_saved = 0, fill_copy_bytes_saved = 0;
 uint64_t gl_fills = 0, gl_resizes = 0; // no targets here: no load or overlap is counted
 uint64_t overlaps[kOverlapKinds];
 OverlapFrequent overlaps_frequent[kOverlapFrequent];

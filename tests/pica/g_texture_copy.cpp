@@ -122,6 +122,13 @@ void run(bool twice, bool cpu, uint32_t* texels, uint8_t* out) {
   read_texture(cache.bound(0), texels);
   // A second bind takes nothing again.
   CHECK(cache.bind(0, tu, mem(kTex)) == pica::kNumRegs && cache.copies() == (cpu ? 0u : 1u));
+  // A read just past the copy leaves it pending. Its last byte alone must fetch it.
+  if (!cpu) {
+    CHECK(t.sync(kTex + out_bytes, 1, false));
+    CHECK(reads() == before && cache.size() == 1);
+    CHECK(t.sync(kTex + out_bytes - 1, 1, false));
+    CHECK(reads() == before + 1 && cache.size() == 0);
+  }
   // A reader of the texture's memory that is not this texture: the copy reaches memory.
   CHECK(t.sync(kTex, kTexBytes, false));
   CHECK(reads() == before + 1);

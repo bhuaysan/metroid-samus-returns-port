@@ -3,14 +3,13 @@
 
   capture-flush-check.py DIR
 
-A flush outside a GX command records only the 32-byte blocks of the linear heap that differ from
-what the recording holds, cut to the flushed range. Frame 0's heap records must be exactly the
-six below, in order, each with the bytes the program held at its flush; the recording's model
+A flush inside the linear heap records nothing by itself. Frame 0's heap records must be exactly
+one, before the first RequestDMA, with the heap the program holds there; the recording's model
 heap must equal the program's heap at both RequestDMAs, and frame 1 must record no heap byte.
-Bytes 0x3FE4 and 0x0012 changed in blocks the flushes of step 4 do not wholly cover: 0x3FE4 is
-outside 0x3FF0+0x10, so it is recorded only by the RequestDMA's compare. Prints "CAPTURE FLUSH:
-PASS ..." (exit 0) or "... FAIL <reason>" (exit 1). The format is tests/capture-check.py's; it
-holds no game data.
+Frame 2 has a flush and no command: its two changed blocks, the flushed and the other, must be
+the last records before the FBINFO. Frames 3 and 4 have no flush and must record no heap byte.
+Prints "CAPTURE FLUSH: PASS ..." (exit 0) or "... FAIL <reason>" (exit 1). The format is
+tests/capture-check.py's; it holds no game data.
 """
 import importlib.util
 import os
@@ -32,15 +31,14 @@ def check(directory):
     h2 = bytearray(h1)
     for at in (0x0012, 0x3FE4, 0x3FFF):
         h2[at] ^= 0xFF
-    # (offset, size, the heap whose bytes it holds)
-    flushes = [(0x0000, 0x2000, h0), (0x2000, 0x2000, h0), (0x0FE0, 0x40, h1), (0x2040, 0x20, h1),
-               (0x0011, 0x3, h2), (0x3FF0, 0x10, h2)]
-    want = [(LINEAR + a, bytes(h[a:a + n])) for a, n, h in flushes]
-    # The RequestDMA's compare: the one block the flushes left behind, 0x3FE0 (byte 0x3FE4).
-    want_dma = [(LINEAR + 0x3FE0, bytes(h2[0x3FE0:0x3FF0]) + bytes(h2[0x3FF0:0x4000]))]
+    h3 = bytearray(h2)
+    for at in (0x1005, 0x3000):
+        h3[at] ^= 0xFF
+    want_dma = [(LINEAR, bytes(h2))]
+    want_end = [(LINEAR + a, bytes(h3[a:a + 32])) for a in (0x1000, 0x3000)]
     frames = cc.parse(directory)
-    if len(frames) != 3:
-        raise cc.Bad('%d frames recorded, want 3' % len(frames))
+    if len(frames) != 5:
+        raise cc.Bad('%d frames recorded, want 5' % len(frames))
     model = bytearray(HEAP_SIZE)
     dmas = 0
     for frame, records in frames:
@@ -53,11 +51,11 @@ def check(directory):
                 model[a:a + len(r[2])] = r[2]
                 heap.append((r[1], r[2]))
             elif r[0] == cc.GX and r[1][0] == 0x01000100:
-                if dmas == 0 and heap != want + want_dma:
+                if dmas == 0 and heap != want_dma:
                     got = ', '.join('0x%08x+0x%x' % (a, len(b)) for a, b in heap)
-                    exp = ', '.join('0x%08x+0x%x' % (a, len(b)) for a, b in want + want_dma)
-                    same = len(heap) == len(want + want_dma) and all(
-                        x[0] == y[0] and len(x[1]) == len(y[1]) for x, y in zip(heap, want + want_dma))
+                    exp = ', '.join('0x%08x+0x%x' % (a, len(b)) for a, b in want_dma)
+                    same = len(heap) == len(want_dma) and all(
+                        x[0] == y[0] and len(x[1]) == len(y[1]) for x, y in zip(heap, want_dma))
                     raise cc.Bad('frame 0: heap records %s, want %s%s' %
                                  (got, exp, ' (same ranges, other bytes)' if same else ''))
                 if bytes(model) != bytes(h2):
@@ -65,11 +63,16 @@ def check(directory):
                     raise cc.Bad('frame %d record %d: the model heap differs from the guest heap at %s '
                                  '(%d bytes)' % (frame, k, ', '.join('0x%04x' % i for i in bad[:6]), len(bad)))
                 dmas += 1
-        if frame == 1 and heap:
-            raise cc.Bad('frame 1 recorded %d heap records, want none (nothing changed)' % len(heap))
+        if frame in (1, 3, 4) and heap:
+            raise cc.Bad('frame %d recorded %d heap records, want none' % (frame, len(heap)))
+        if frame == 2:
+            last = [(r[1], r[2]) for r in records[-3:-1] if r[0] == cc.MEMORY]
+            if heap != want_end or last != want_end or records[-1][0] != cc.FBINFO:
+                raise cc.Bad('frame 2: heap records %s, want %s, last before the FBINFO' %
+                             ([hex(a) for a, _ in heap], [hex(a) for a, _ in want_end]))
     if dmas != 2:
         raise cc.Bad('%d RequestDMAs recorded, want 2' % dmas)
-    return 'CAPTURE FLUSH: PASS %d frames, 7 heap records, the model equals the guest heap at 2 commands' % len(frames)
+    return 'CAPTURE FLUSH: PASS %d frames, 3 heap records, the model equals the guest heap at 2 commands' % len(frames)
 
 
 def main(argv):

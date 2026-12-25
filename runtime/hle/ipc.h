@@ -19,6 +19,8 @@ enum ServiceId : uint32_t {
   kServiceY2r = 10,
   kServiceErrF = 11,   // the port err:f, reached by ConnectToPort (ipc_err.cpp)
   kServiceFsDir = 12,
+  kServiceNfc = 13,
+  kServiceLimit,  // One past the last service. Keep the saved ids consecutive.
 };
 
 // VRAM, mapped read-only under the ASSUMPTION in ipc_gsp.cpp; only GSP writes it (ipc_gsp.cpp
@@ -41,6 +43,8 @@ void cfg_request(uint32_t* cmd);           // the configuration service cfg:u; i
 // the image has no row, and its region or language request stops naming image_hash.
 void cfg_title_set(bool known, uint64_t image_hash, uint8_t region, uint8_t language);
 void hid_request(uint32_t* cmd);           // the input service hid:USER; ipc_hid.cpp
+// the NFC service nfc:u; returns how long the caller sleeps after the reply, in ns; ipc_nfc.cpp
+int64_t nfc_request(uint32_t* cmd);
 void ndm_request(uint32_t* cmd);           // the network daemon manager ndm:u; ipc_ndm.cpp
 void y2r_request(uint32_t* cmd);           // the YUV-to-RGB converter y2r:u; ipc_y2r.cpp
 void err_request(uint32_t* cmd);           // the error display port err:f; ipc_err.cpp
@@ -172,7 +176,12 @@ constexpr uint32_t kLeverDivider1 = 1u << 2;
 // Bit 3, kLeverPanel: a measuring switch for the top screen's vertical view; runtime/guest/main.cpp.
 // This port implements neither lever, so main() refuses both by name.
 constexpr uint32_t kLeverPanel = 1u << 3;
-constexpr uint32_t kLeversKnown = kLeverDivider1 | kLeverPanel;
+// Bit 8, kLeverTrack: a developer's switch that counts the write tracking's faults, mprotect calls
+// and compared pages and prints them every 100 guest frames (capture_shape.h). It changes no
+// record; it costs time of its own. Bit 4 stays unknown here: BananaOS's ship layout sets it
+// (app/linux/cli.h kShipLever), bits 0 and 5 to 7 are the renderer's (runtime/pica/replay/pipeline.h).
+constexpr uint32_t kLeverTrack = 1u << 8;
+constexpr uint32_t kLeversKnown = kLeverDivider1 | kLeverPanel | kLeverTrack;
 // The mask --lever gave (threads.cpp), for main() to apply what is not the scheduler's.
 uint32_t lever_mask();
 bool lever_set(const char* text, const char** why);
@@ -203,6 +212,9 @@ void capture_boundary_audio(const int16_t* frame);
 // MEASURE line names its time inside the game's; capture.cpp. Nothing without --measure.
 void capture_dsp_begin();
 void capture_dsp_end();
+// --measure: the clock (0 while off), and an FSFile Read timed with it (capture.cpp).
+uint64_t capture_measure_clock();
+void capture_measure_read(uint32_t bytes, uint64_t t0, uint64_t t1);
 // --boundary: the input sample the app wrote last into the boundary's input block
 // (runtime/shared/boundary.h, "Input"), read without waiting for the app; false, and nothing
 // set, without --boundary. *pad is this frame's buttons with the latch applied (boundary.h

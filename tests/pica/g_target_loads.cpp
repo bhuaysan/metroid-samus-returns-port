@@ -138,6 +138,22 @@ int main() {
   for (int i = 0; i < profile::kLoadCauses; ++i)
     CHECK(profile::loads[i].count == 0 && profile::loads[i].colour_bytes == 0 &&
           profile::loads[i].depth_bytes == 0);
+
+  // Two shapes alternate at one address. Each gets its own pair of textures on first
+  // use. Subsequent binds reuse the matching pair even with unused slots left.
+  {
+    pica::Gpu gpu;
+    targets::Targets targets(vram);
+    gpu.set_renderer(&targets);
+    for (uint32_t width : {16u, 32u, 16u, 32u}) {
+      setup_at(gpu, width, 8, colour[0], depth[0]);
+      CHECK(targets.bind(gpu) == pica::kNumRegs);
+      put(gpu, 0x110, 1);
+      CHECK(gpu.status().stop == pica::Stop::kNone);
+    }
+    CHECK(profile::loads[profile::kLoadFirst].count == 4);
+    CHECK(profile::loads[profile::kLoadInvalidate].count == 4);
+  }
   glFinish();
   return pass("target_loads");
 }

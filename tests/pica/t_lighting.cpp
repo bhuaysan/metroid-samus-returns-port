@@ -75,7 +75,6 @@ uint32_t judge(uint32_t reg, uint32_t value, const char** why) {
 int main() {
   static const char kUnlisted[] = "has a bit or value the pages do not list";
   static const char kShadow[] = "enables shadow: not implemented";
-  static const char kFresnel[] = "selects fresnel: not implemented";
   static const char kTangent[] = "selects a tangent map: not implemented";
   static const char kLightShadow[] = "enables a light's shadow: not implemented";
   static const char kSpot[] = "enables a spot light: not implemented";
@@ -100,8 +99,9 @@ int main() {
       {0x1C3, kConfig0 | 1u << 16, 0x1C3, kShadow},       // shadow on the primary colour
       {0x1C3, kConfig0 | 1u << 19, 0x1C3, kShadow},       // shadow on the alpha
       {0x1C3, kConfig0 | 1u << 24, 0x1C3, kShadow},       // shadow map unit 1
-      {0x1C3, kConfig0 | 2u << 2, 0x1C3, kFresnel},       // fresnel secondary alpha
-      {0x1C3, kConfig0 | 3u << 2, 0x1C3, kFresnel},       // fresnel both alphas
+      // Fresnel selectors 2 and 3 with the base's three lights: more than one light.
+      {0x1C3, kConfig0 | 2u << 2, 0x1C2, "Fresnel with more than one light: not implemented"},
+      {0x1C3, kConfig0 | 3u << 2, 0x1C2, "Fresnel with more than one light: not implemented"},
       {0x1C3, kConfig0 | 1u << 28, pica::kNumRegs, kPrimary},  // bump mode 1, unit 0
       {0x1C3, kConfig0 | 5u << 28 | 2u << 22, pica::kNumRegs, kPrimary},  // unit 2, bit 30
       {0x1C3, kConfig0 | 1u << 28 | 3u << 22, 0x1C3, kUnlisted},  // bump map unit 3
@@ -830,14 +830,35 @@ int main() {
       CHECK(pica::combiner_config(g, &c) == 0x1C2 && c.stop_why != nullptr &&
             strcmp(c.stop_why, kFrMulti) == 0);
     }
-    // Selector 2 and 3 still stop at CONFIG0.
-    for (uint32_t fresh : {2u, 3u}) {
-      pica::Gpu g;
-      fr_base(g, 1, 2);
-      set(g, 0x1C3, kConfig0 | fresh << 2 | 1u << 4);
-      pica::Combiner c;
-      CHECK(pica::combiner_config(g, &c) == 0x1C3 && c.stop_why != nullptr &&
-            strcmp(c.stop_why, kFresnel) == 0);
+    // Selectors 2 and 3 stop where selector 1 does, whichever colours the combiner reads: more
+    // than one light, the FR table off, an input of the spot direction, scale 4.
+    for (uint32_t fresnel : {2u, 3u}) {
+      for (uint32_t reads : {0x00010001u, 0x00020002u}) {
+        const struct {
+          uint32_t reg, value, want;
+          const char* why;
+        } stops[] = {
+            {0x1C2, 1, 0x1C2, kFrMulti},
+            {0x1C4, kConfig1, 0x1C4, kFrOff},
+            {0x1D1, 4u << 12, 0x1D1, kFrInput},
+            {0x1D2, 4u << 12, 0x1D2, kUnlisted},
+        };
+        for (const auto& t : stops) {
+          pica::Gpu g;
+          fr_base(g, 1, 2);
+          set(g, 0x1C3, kConfig0 | fresnel << 2 | 1u << 4);
+          set(g, 0x0C0, reads);
+          set(g, 0x0C2, 0);
+          set(g, t.reg, t.value);
+          pica::Combiner c;
+          const uint32_t got = pica::combiner_config(g, &c);
+          const bool ok = got == t.want && c.stop_why != nullptr && strcmp(c.stop_why, t.why) == 0;
+          if (!ok)
+            printf("FR %u reads %08X: 0x%03X %s\n", fresnel, reads, got,
+                   c.stop_why ? c.stop_why : "-");
+          CHECK(ok);
+        }
+      }
     }
     // FR off (CONFIG1 bit 19 set) with selector 1: stop by name at CONFIG1.
     {
@@ -1125,6 +1146,56 @@ int main() {
       CHECK(near(out[0], 0.25f) && near(out[1], 0.5f) && near(out[2], 0.75f) &&
             near(out[3], 0.8f));
       CHECK(near(lit[3], 0.8f) && lit2[3] == 1.0f);
+    }
+    // The selector names the alphas the FR value goes to (1 primary, 2 secondary, 3 both); the
+    // other stays 1.0, and only a colour that is read asks for it. Stage 0 Replace of source 1,
+    // of source 2, or RGB of source 2 and alpha of source 1; the light's colours all 0, so the
+    // secondary colour alone is enough to evaluate the FR input.
+    for (uint32_t fresnel : {1u, 2u, 3u}) {
+      const struct {
+        uint32_t source;
+        bool one, two;
+      } reads[] = {{0x00010001, true, false}, {0x00020002, false, true},
+                   {0x00010002, true, true}};
+      for (const auto& r : reads) {
+        for (uint32_t sel : {2u, 3u}) {
+          pica::Gpu g;
+          fr_gpu(g, 1, sel, 0, false);
+          set(g, 0x1C3, kConfig0 | fresnel << 2 | 1u << 4);
+          set(g, pica::light_reg(2), 0);
+          set(g, pica::light_reg(2) + 1, 0);
+          set(g, 0x0C0, r.source);
+          set(g, 0x0C2, 0);
+          pica::Combiner c;
+          const uint32_t got = pica::combiner_config(g, &c);
+          if (got != pica::kNumRegs)
+            printf("FR %u: 0x%03X %s\n", fresnel, got, c.stop_why ? c.stop_why : "-");
+          CHECK(got == pica::kNumRegs && c.lit);
+          const bool one = r.one && (fresnel & 1) != 0, two = r.two && (fresnel & 2) != 0;
+          CHECK(((c.lit_shape & pica::kLitFresnel) != 0) == one);
+          CHECK(((c.lit_shape & pica::kLitFrSecondary) != 0) == two);
+          CHECK(pica::lit_needs_quat(c.lit_shape) == (one || two));
+          // The light's vector is held only where the input reads it (L . N) for some alpha.
+          CHECK((c.lit_light[1][3] != 0) == ((one || two) && sel == 3));
+          const float up[3] = {0, 0, 0};
+          float lit[4], lit2[4];
+          pica::lighting_colours(c.lit_shape, c.lit_primary, c.lit_light, c.lit_spec, c.lit_lut,
+                                 c.lit_fr_lut, q6, v34, up, lit, lit2);
+          // N . V of q6's normal (0.6, 0, 0.8) with V^ (0, 0.6, 0.8): 0.64; L . N: 0.8.
+          const float fr = sel == 2 ? 0.64f : 0.8f;
+          CHECK(near(lit[3], one ? fr : 1.0f));
+          CHECK(near(lit2[3], two ? fr : 1.0f));
+        }
+      }
+      // No FR table in the configuration: both alphas 1.0.
+      pica::Gpu g;
+      fr_gpu(g, 0, 2, 7, false);
+      set(g, 0x1C3, kConfig0 | fresnel << 2);
+      set(g, 0x0C0, 0x00010002);
+      set(g, 0x0C2, 0);
+      pica::Combiner c;
+      CHECK(pica::combiner_config(g, &c) == pica::kNumRegs && c.lit &&
+            !pica::lit_fresnel(c.lit_shape));
     }
   }
   // Lighting on, no stage reading source 1 or 2 (the Hylia lab's draws): nothing is checked, so

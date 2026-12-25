@@ -25,7 +25,7 @@ fi
 # AAudio stand-in, tests/app/fake.h): one process per case, each with its own boundary file.
 AS=$FIX/app/audio-sink; rm -rf "$AS"; mkdir -p "$AS"
 nas=0; bas=""
-for c in play open-fails reopen error-in-reopen second-run late-error late-error-reused stop-in-reopen pause reopen-reused pause-next-run reopen-fails fade callback-times; do
+for c in play open-fails reopen error-in-reopen second-run late-error late-error-reused stop-in-reopen pause reopen-reused pause-next-run reopen-fails fade empty-resume callback-times stretch-full stretch-slow stretch-off stretch-recover stretch-stop stretch-limit stretch-window; do
   set +e
   timeout -s KILL 60 "$BUILD/app/t_audio_sink" "$c" "$AS" >"$AS/$c.txt" 2>&1; ras=$?
   set -e
@@ -36,7 +36,7 @@ for c in play open-fails reopen error-in-reopen second-run late-error late-error
   fi
 done
 if [ -z "$bas" ]; then
-  echo "ok:   the app's audio sink: play, a failed open, a reopen after an error, an error during the reopen, a second run, a late error of the last run (also at a reused address), stop() during a reopen, a pause, a reopen at the old address, a pause left by the last run, a failed reopen, fades at every start, pause and underrun, every callback's time counted as p50, p95 and max ($nas cases, t_audio_sink)"
+  echo "ok:   the app's audio sink: play, a failed open, a reopen after an error, an error during the reopen, a second run, a late error of the last run (also at a reused address), stop() during a reopen, a pause, a reopen at the old address, a pause left by the last run, a failed reopen, fades at every start, pause and underrun, every callback's time counted as p50, p95 and max, a slow guest's sound stretched at its pitch without gaps and left alone at full speed ($nas cases, t_audio_sink)"
 else
   echo "FAIL: t_audio_sink:$bas"; for c in $bas; do sed 's/^/      /' "$AS/$c.txt" | tail -n 8; done; fail=1
 fi
@@ -180,7 +180,7 @@ else
   echo "FAIL: t_linux_clock (exit $tlx):"; sed 's/^/      /' "$FIX/t_linux_clock.txt" | tail -n 12; fail=1
 fi
 if [ "$tla" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_audio.txt")" = "PASS linux_audio" ]; then
-  echo "ok:   the Linux shell's sound over a fake ALSA PCM: DSP-rate pacing, fade-in/out, underruns and xruns, dead device, pause/resume, startup silence, buffer and period edges (t_linux_audio)"
+  echo "ok:   the Linux shell's sound over a fake ALSA PCM: DSP-rate pacing, fade-in/out, underruns and xruns, dead device, pause/resume, startup silence, buffer and period edges, a slow guest's sound stretched at its pitch without gaps and left alone at full speed (t_linux_audio)"
 else
   echo "FAIL: t_linux_audio (exit $tla):"; sed 's/^/      /' "$FIX/t_linux_audio.txt" | tail -n 12; fail=1
 fi
@@ -270,7 +270,7 @@ fi
 # The app's run seam on the host (tests/app/t_app.cpp over app/jni/app.cpp and the other app files
 # with the stand-ins in tests/app/fake_*, tests/app/fake_guest.cpp): one process per case.
 TA=$FIX/app/t-app; rm -rf "$TA"; mkdir -p "$TA"
-TA_CASES="normal lever exit session-fails session-fault spawn-fails spawn-fault boundary-fails quiet quiet-stubborn slow restart activity-end pause pause-changed pause-quiet pause-stop pause-early takeover takeover-paused stop-in-startup no-surfaceless gles-lacking window-config-pick window-config-run window-config-rgba window-config-none window-config-first timer-fails present-newest present-cap present-all skip-rules skip-low skip-high skip-1 skip-2 skip-3 present-changed present-changed-behind wake-audio wake-ring wake-held wake-held-late wake-held-screen wake-nice wake-nice-values place-nice place-cores place-both place-order place-mask ship-layout defaults panel-layout native-layout native-twice native-first-small native-small native-off gyro gyro-none gyro-options gyro-bounds gyro-stop-busy gyro-race touch-lift touch-placed touch-placed-panel touch-scaled end-text guest-stop end-log-text stop-frame language left-out pica-stop-frame end-log-refused end-log-file record record-prune record-scripted record-nolink save-repair save-symlink shader-repair shader-symlink state-save state-load state-refused state-renderer state-start state-start-bad state-load-busy state-load-input state-stale-chord state-load-exit3 state-load-bad-renderer state-load-after-stop state-load-after-end-none mark focus-lost counter counter-measure counter-scripted counter-restart counter-forced measure-present measure-pictures measure-display present-queue present-queue-run present-queue-early present-queue-late present-queue-no-timing present-queue-interval0 measure-gpu-margin measure-gpu-margin-1x measure-gpu-done late-cause measure-compositor measure-compositor-gpu measure-compositor-display measure-compositor-off queue-phase measure-phase measure-phase-off egl-ext-order refused-extra resume-unpaused measure-ontime measure-late measure-refresh late-unmeasured measure-partial shared-save imported import-stop"
+TA_CASES="normal lever exit session-fails session-fault spawn-fails spawn-fault boundary-fails quiet quiet-stubborn slow restart activity-end pause pause-changed pause-quiet pause-stop pause-early takeover takeover-paused stop-in-startup no-surfaceless gles-lacking window-config-pick window-config-run window-config-rgba window-config-none window-config-first timer-fails present-newest present-cap present-all skip-rules skip-low skip-high skip-1 skip-2 skip-3 present-changed present-changed-behind present-reloads wake-audio wake-ring wake-held wake-held-late wake-held-lazy wake-held-screen wake-nice wake-nice-values place-nice place-cores place-both place-order place-mask ship-layout defaults panel-layout native-layout native-twice native-first-small native-small native-off gyro gyro-none gyro-options gyro-bounds gyro-stop-busy gyro-race touch-lift touch-placed touch-placed-panel touch-scaled end-text guest-stop end-log-text stop-frame language left-out pica-stop-frame end-log-refused end-log-file record record-prune record-scripted record-nolink save-repair save-symlink shader-repair shader-symlink state-save state-load state-refused state-renderer state-start state-start-bad state-load-busy state-load-input state-stale-chord state-load-exit3 state-load-bad-renderer state-load-after-stop state-load-after-end-none mark focus-lost counter counter-measure counter-scripted counter-restart counter-forced measure-present measure-pictures measure-display present-queue present-queue-run present-queue-early present-queue-late present-queue-no-timing present-queue-interval0 present-queue-vsync present-queue-vsync-resume present-queue-vsync-none present-queue-vsync-stops measure-gpu-margin measure-gpu-margin-1x measure-gpu-done late-cause measure-compositor measure-compositor-gpu measure-compositor-display measure-compositor-off queue-phase measure-phase measure-phase-off egl-ext-order refused-extra resume-unpaused measure-ontime measure-late measure-refresh late-unmeasured measure-partial shared-save imported import-stop"
 TA_CASES=$(printf '%s\n' $TA_CASES | awk '!seen[$0]++' | tr '\n' ' ')
 nat=0; bat=""
 for c in $TA_CASES; do
@@ -531,6 +531,14 @@ else
     fail=1
   else
     set +e
+    if "$AK_BT/aapt2" dump badging "$AK/msr.apk" >"$FIX/app/badging.txt" &&
+       [ "$(grep -c '^launchable-activity:' "$FIX/app/badging.txt")" -eq 1 ] &&
+       grep -Fq "launchable-activity: name='dev.msr.app.Main'" "$FIX/app/badging.txt"; then
+      echo "ok:   the launcher opens the main activity"
+    else
+      echo "FAIL: the APK does not launch dev.msr.app.Main from the app list"
+      fail=1
+    fi
     unzip -Z1 "$AK/msr.apk" >"$AK_LIST" 2>&1; akuc=$?
     set -e
     akl=""; bad=""
@@ -549,6 +557,25 @@ else
       [ -z "$akl" ] || echo "      missing from the APK:$akl"
       [ -z "$bad" ] || { echo "      game image under assets/:"; printf '%s\n' "$bad" | sed 's/^/      /'; }
       fail=1
+    fi
+
+    # Simulate the same objects archived under another locale, without requiring that
+    # locale on the host. A warm build must restore exactly the fresh library.
+    if [ "${MSR_RENDERER:-vulkan}" = vulkan ]; then
+      cache=$FIX/app/glslang-order
+      lib=$cache/libglslang.a
+      rm -rf "$cache"
+      if cp -a "$AK/glslang" "$cache" &&
+         first=$("$AK_BIN/llvm-ar" t "$lib" | sed -n '1p') &&
+         "$AK_BIN/llvm-ar" m "$lib" "$first" &&
+         ! cmp -s "$AK/glslang/libglslang.a" "$lib" &&
+         LC_ALL=C ANDROID_NDK="$AK_NDK" sh tools/build-glslang.sh "$cache" >/dev/null &&
+         cmp -s "$AK/glslang/libglslang.a" "$lib"; then
+        echo "ok:   the glslang archive returns to the fresh build's link order"
+      else
+        echo "FAIL: the glslang archive order after a warm build"
+        fail=1
+      fi
     fi
   fi
 fi

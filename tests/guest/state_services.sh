@@ -1,7 +1,7 @@
 #!/bin/sh
 # Savestates of the services: synthetic programs for gsp::Gpu with VRAM, hid:USER with an input
-# script, APT:U, dsp::DSP, fs:USER and y2r:u, saved at a VBlank pair and loaded in a new process,
-# must print what the uninterrupted run prints. tests/guest/state.sh does the same for the
+# script, APT:U, dsp::DSP, fs:USER, nfc:u and y2r:u. A save at a VBlank pair loaded in a new
+# process must print what the uninterrupted run prints. tests/guest/state.sh does the same for the
 # kernel's side; this one runs the programs as tests/guest/run-one.sh does (--romfs, a --save-dir
 # made by save_dir, an f_ program's --frames and input script).
 #
@@ -27,7 +27,7 @@ T=${STATE_DIR:-build/state-services}
 STEP=${STEP:-5}
 rm -rf "$T"
 mkdir -p "$T/save"
-PROGRAMS=${*:-f_apt_notify f_apt_home_held f_apt_notify_closed f_hid_input f_hid_accel_script f_hid_cpad f_hid_touch f_hid_five_events f_hid_gyro_event f_hid_gyro_state f_dsp_frame t_dsp_mix_pcm t_dsp_mix_adpcm t_dsp_mix_aux t_dsp_mix_filter t_dsp_mix_filter_edge t_dsp_voice_queue t_dsp_voice_state t_state_services f_input_anchor f_hid_no_input}
+PROGRAMS=${*:-f_apt_notify f_apt_home_held f_apt_notify_closed f_hid_input f_hid_accel_script f_hid_cpad f_hid_touch f_hid_five_events f_hid_gyro_event f_hid_gyro_state f_dsp_frame t_dsp_mix_pcm t_dsp_mix_adpcm t_dsp_mix_aux t_dsp_mix_filter t_dsp_mix_filter_edge t_dsp_voice_queue t_dsp_voice_state t_state_services t_nfc f_input_anchor f_hid_no_input}
 fail=0
 splits=0
 after() { sed -n "/$2/,\$p" "$1" | tail -n +2; }

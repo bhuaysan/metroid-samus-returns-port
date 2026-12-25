@@ -3,7 +3,9 @@
 // (https://www.3dbrew.org/wiki/FS:CloseArchive), "FS:CreateDirectory"
 // (https://www.3dbrew.org/wiki/FS:CreateDirectory), "FS:OpenFile"
 // (https://www.3dbrew.org/wiki/FS:OpenFile), "FS:DeleteFile"
-// (https://www.3dbrew.org/wiki/FS:DeleteFile), "FS:ControlArchive"
+// (https://www.3dbrew.org/wiki/FS:DeleteFile), "FS:DeleteDirectory"
+// (https://www.3dbrew.org/wiki/FS:DeleteDirectory), "FS:FormatSaveData"
+// (https://www.3dbrew.org/wiki/FS:FormatSaveData), "FS:ControlArchive"
 // (https://www.3dbrew.org/wiki/FS:ControlArchive), "FSFile:Read"
 // (https://www.3dbrew.org/wiki/FSFile:Read), "FSFile:Write"
 // (https://www.3dbrew.org/wiki/FSFile:Write), "FSFile:SetSize"
@@ -78,6 +80,25 @@ static inline void sv_create_dir(uint32_t fs, uint32_t handle, uint32_t attrs, u
   uint32_t* cmd = t_cmd();
   cmd[0] = 0x08090182u; cmd[1] = 0; cmd[2] = handle; cmd[3] = 0; cmd[4] = type; cmd[5] = bytes;
   cmd[6] = attrs; cmd[7] = (bytes << 14) | 2; cmd[8] = (uint32_t)path;
+  sv_send(fs);
+}
+
+// DeleteDirectory in archive `handle`, of a UTF16 path of `bytes` bytes.
+static inline void sv_delete_dir(uint32_t fs, uint32_t handle, const void* path, uint32_t bytes) {
+  uint32_t* cmd = t_cmd();
+  cmd[0] = 0x08060142u; cmd[1] = 0; cmd[2] = handle; cmd[3] = 0; cmd[4] = 4; cmd[5] = bytes;
+  cmd[6] = (bytes << 14) | 2; cmd[7] = (uint32_t)path;
+  sv_send(fs);
+}
+
+// FormatSaveData of archive `id` with the EMPTY path, as the game sends it: block size 0x200,
+// 8 directories, 0x40 files, bucket counts 9 and 0x43, duplicate flag 0.
+static inline void sv_format(uint32_t fs, uint32_t id) {
+  static const uint8_t empty[4] = {0};
+  uint32_t* cmd = t_cmd();
+  cmd[0] = 0x084C0242u; cmd[1] = id; cmd[2] = 1; cmd[3] = 1; cmd[4] = 0x200; cmd[5] = 8;
+  cmd[6] = 0x40; cmd[7] = 9; cmd[8] = 0x43; cmd[9] = 0xABCDEF00u; cmd[10] = 0x4002;
+  cmd[11] = (uint32_t)empty;
   sv_send(fs);
 }
 

@@ -109,6 +109,7 @@ constexpr Module kModules[] = {
     {"srv: (ipc_srv.cpp)", Keep::nothing, "its sessions and semaphore are kernel objects", nullptr},
     {"cfg:u (ipc_cfg.cpp)", Keep::nothing, "answers from constants", nullptr},
     {"ndm:u (ipc_ndm.cpp)", Keep::nothing, "no state", nullptr},
+    {"nfc:u (ipc_nfc.cpp)", Keep::nothing, "no state: its events are kernel objects", nullptr},
     {"err:f (ipc_err.cpp)", Keep::nothing, "no state: its one command stops", nullptr},
     {"gsp::Gpu: rights, relay event, shared block (ipc_gsp.cpp)", Keep::saved, "", nullptr},
     {"gsp::Gpu: VRAM's contents (a read-only range GSP writes: its pages, state_memory.cpp)",
@@ -927,7 +928,7 @@ const char* check_records() {
     // A session's service: one srv: or ConnectToPort hands out (ipc.h ServiceId), or a file or
     // directory of fs:USER, whose fields fs_state_check checks (a file's c is not a descriptor
     // here: a load opens its own).
-    if (o.kind == uint32_t(ObjKind::session) && (o.a < kServiceSrv || o.a > kServiceFsDir))
+    if (o.kind == uint32_t(ObjKind::session) && (o.a < kServiceSrv || o.a >= kServiceLimit))
       return fail("object %u is a session of service %u, which a state cannot hold", i, o.a);
   }
   StateRange service = {0, 0, 1, 1};   // DSP memory, when the DSP record says it is mapped

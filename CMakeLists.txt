@@ -67,8 +67,16 @@ set_target_properties(app_t_resample PROPERTIES OUTPUT_NAME t_resample
 add_executable(app_t_audio_sink tests/app/t_audio_sink.cpp tests/app/fake_audio.cpp app/jni/audio.cpp)
 target_include_directories(app_t_audio_sink PRIVATE tests/app/fake tests/app app/jni)
 target_compile_options(app_t_audio_sink PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
-target_link_libraries(app_t_audio_sink PRIVATE pthread)
+target_link_libraries(app_t_audio_sink PRIVATE m pthread)
 set_target_properties(app_t_audio_sink PROPERTIES OUTPUT_NAME t_audio_sink
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+
+# A host simulation of the sink under a model of the guest (tests/app/sim_stretch.cpp), run by hand.
+add_executable(app_sim_stretch tests/app/sim_stretch.cpp tests/app/fake_audio.cpp app/jni/audio.cpp)
+target_include_directories(app_sim_stretch PRIVATE tests/app/fake tests/app app/jni)
+target_compile_options(app_sim_stretch PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+target_link_libraries(app_sim_stretch PRIVATE m pthread)
+set_target_properties(app_sim_stretch PROPERTIES OUTPUT_NAME sim_stretch
                       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
 
 add_executable(app_t_chord tests/app/t_chord.cpp)
@@ -139,6 +147,7 @@ target_compile_options(app_t_linux_clock PRIVATE -Wall -Wextra -Werror -fno-exce
 set_target_properties(app_t_linux_clock PROPERTIES OUTPUT_NAME t_linux_clock
                       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
 add_executable(app_t_linux_core tests/app/t_linux_core.cpp tests/app/fake_platform.cpp
+               tests/app/fake_choreographer.cpp
                tests/app/fake_audio.cpp app/jni/app.cpp
                app/linux/platform_linux.cpp app/linux/kms.cpp app/linux/standins.cpp
                app/linux/audio_alsa.cpp app/jni/input_core.cpp app/linux/text.cpp
@@ -249,6 +258,7 @@ function(add_app_t_app target out)
   add_executable(${target} tests/app/t_app.cpp app/jni/app.cpp app/jni/app_android.cpp
                  app/jni/audio.cpp app/jni/input.cpp app/jni/input_core.cpp app/jni/motion.cpp
                  app/jni/motion_core.cpp app/jni/import.cpp romtool/src/romtool.cpp
+                 app/jni/vsync.cpp tests/app/fake_choreographer.cpp
                  tests/app/fake_audio.cpp tests/app/fake_platform.cpp tests/app/fake_sensor.cpp
                  app/linux/text.cpp runtime/guest/title.cpp)
   target_include_directories(${target} PRIVATE tests/app/fake tests/app app/jni romtool/src
@@ -337,6 +347,11 @@ foreach(src ${PICA_GL_TESTS})
   set_target_properties(pica_${name} PROPERTIES OUTPUT_NAME ${name}
                         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/pica")
 endforeach()
+
+# The Vulkan renderer's shaders (runtime/vkgl/shader.h).
+include(runtime/vkgl/shader.cmake)
+# vkgl: the renderer's GL half on Vulkan (runtime/vkgl/vkgl.cmake).
+include(runtime/vkgl/vkgl.cmake)
 
 # Optional guest target. With tools/build-guest.sh and an NDK compiler present,
 # build/guest/guest is part of ALL; without either one the target is simply absent, so the

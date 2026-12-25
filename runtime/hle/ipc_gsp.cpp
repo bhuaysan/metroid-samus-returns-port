@@ -772,7 +772,7 @@ void gsp_request(uint32_t* cmd) {
           addr >= kLinearEnd || !guest_range_ok(addr, size))
         hle_stop("FlushDataCache 0x%08x+0x%x process 0x%08x", unsigned(addr), unsigned(size),
                  unsigned(cmd[4]));
-      capture_flush(addr, size);    // what the GPU sees there from now on
+      capture_flush(addr, size);    // recorded before the next GX command or at the frame's end
       cmd[0] = ipc_header(0x8, 1, 0);
       cmd[1] = 0;               // result
       return;
@@ -802,7 +802,7 @@ void gsp_request(uint32_t* cmd) {
           addr >= kLinearEnd || size > kLinearEnd - addr || !guest_range_ok(addr, size))
         hle_stop("StoreDataCache 0x%08x+0x%x process 0x%08x", unsigned(addr), unsigned(size),
                  unsigned(cmd[4]));
-      capture_flush(addr, size);    // what the GPU sees there from now on
+      capture_flush(addr, size);    // recorded before the next GX command or at the frame's end
       cmd[0] = ipc_header(0x1F, 1, 0);
       cmd[1] = 0;               // result
       return;

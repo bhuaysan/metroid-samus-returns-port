@@ -1,4 +1,4 @@
-// expect-stop: service fs:USER file command 0x08040000
+// expect-stop: service fs:USER file command 0x08090000
 #include "fs_test.h"
 static const uint32_t path[3] = {0, 0, 0};
 void test_main(void) {
@@ -9,7 +9,7 @@ void test_main(void) {
   cmd[12] = (uint32_t)path;
   fs_send(fs);
   const uint32_t file = cmd[3];
-  cmd[0] = 0x08040000u;                               // GetSize: not answered
+  cmd[0] = 0x08090000u;                               // Flush: not answered
   fs_send(file);
   PASS("s_fs_file_commands");  // reaching this line is the failure
 }

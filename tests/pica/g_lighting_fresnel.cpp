@@ -1,6 +1,6 @@
-// The fragment lighting's Fresnel primary alpha through the renderer (runtime/pica/lighting.h,
-// replay/pipeline.cpp): a draw with lighting on, Fresnel selector 1, one light and the FR table
-// writes source 1's alpha as scale x FR(input), clamped to 0..1, using table 3 and the D0 abs
+// The fragment lighting's Fresnel alphas through the renderer (runtime/pica/lighting.h,
+// replay/pipeline.cpp): a draw with lighting on, Fresnel selector 1, 2 or 3, one light and the FR
+// table writes source 1's alpha, source 2's or both as scale x FR(input), clamped to 0..1, using table 3 and the D0 abs
 // rule; where the environment configuration has no FR table it reads 1.0. The pixels are pinned
 // by hand and equal combiner_run()'s colour over lighting_colours()'s; what is not implemented
 // stops by name. The setup is g_lighting_specular's (a quad over a 16x16 RGBA8 target, an 8x8
@@ -184,38 +184,87 @@ int main() {
       {"FR positional, N . H",
        {{0x1D1, 0}, {0x149, 0}, {0x144, 0x42000000}, {0x145, 0x4500}}, qz, vpos, 81},
   };
-  for (const auto& t : drawn) {
+  // One case: the registers of `regs` over setup()'s, the quaternion and view vector; the
+  // reference and the drawn pixels are `want`.
+  auto draw = [&](const char* what, const uint32_t (&regs)[8][2], const float* q,
+                  const float* view, const uint8_t (&want)[4]) {
     plain();
     pica::Gpu g;
     setup(g, p);
-    for (const auto& r : t.regs)
+    for (const auto& r : regs)
       if (r[0] != 0) put(g, r[0], r[1]);
-    uniform(g, 0, t.q[0], t.q[1], t.q[2], t.q[3]);
-    uniform(g, 1, t.view[0], t.view[1], t.view[2], 1);
+    uniform(g, 0, q[0], q[1], q[2], q[3]);
+    uniform(g, 1, view[0], view[1], view[2], 1);
     // The reference: combiner_run() over lighting_colours() on the decoded combiner, rounded as
     // GL writes it.
     pica::Combiner c;
     const uint32_t got = pica::combiner_config(g, &c);
     if (got != pica::kNumRegs)
-      printf("%s: 0x%03X %s\n", t.what, got, c.stop_why ? c.stop_why : "-");
+      printf("%s: 0x%03X %s\n", what, got, c.stop_why ? c.stop_why : "-");
     CHECK(got == pica::kNumRegs && c.lit);
     const float texel[3][4] = {{0x40 / 255.0f, 0x50 / 255.0f, 0x60 / 255.0f, 0x70 / 255.0f}};
     const float primary[4] = {0, 0, 0, 1};
     float lit[4], lit2[4], ref[4];
     pica::lighting_colours(c.lit_shape, c.lit_primary, c.lit_light, c.lit_spec, c.lit_lut,
-                           c.lit_fr_lut, t.q, t.view, texel[0], lit, lit2);
+                           c.lit_fr_lut, q, view, texel[0], lit, lit2);
     pica::combiner_run(c, primary, texel, ref, lit, lit2);
-    const uint8_t want[4] = {0x40, 0x50, 0x60, t.want_a};
     bool same = true;
     for (uint32_t n = 0; n < 4; ++n) same &= uint8_t(ref[n] * 255.0f + 0.5f) == want[n];
-    if (!same) printf("%s: combiner_run %f %f %f %f\n", t.what, ref[0], ref[1], ref[2], ref[3]);
+    if (!same) printf("%s: combiner_run %f %f %f %f\n", what, ref[0], ref[1], ref[2], ref[3]);
     CHECK(same);
     go(g);
     const bool ok = g.status().stop == pica::Stop::kNone && p.stop_case() == nullptr &&
                     all(want[0], want[1], want[2], want[3]);
-    if (!ok) printf("case: %s\n", t.what);
+    if (!ok) printf("case: %s\n", what);
     CHECK(ok);
+  };
+  for (const auto& t : drawn) {
+    const uint8_t want[4] = {0x40, 0x50, 0x60, t.want_a};
+    draw(t.what, t.regs, t.q, t.view, want);
   }
+  // Selectors 2 and 3, the FR value in the secondary alpha (and, with 3, the primary). Stage 0's
+  // sources are source 1 and 2: kBoth, RGB the alpha of source 2 (operand 2) and alpha that of
+  // source 1; kTwo, both halves source 2's alpha, so that source 1 is not read. N . V of q6 and
+  // v34 is 0.64 (163), L . N 0.8 (204); an alpha the selector does not name is 255.
+  constexpr uint32_t kBoth = 0x0EE10E32, kTwo = 0x0EE20E32, kAlphaOp = 2;
+  constexpr uint32_t kSel2 = kConfig0Fr + (1u << 2), kSel3 = kConfig0Fr + (2u << 2);
+  const struct {
+    const char* what;
+    uint32_t regs[8][2];
+    const float *q, *view;
+    uint8_t want[4];
+  } second[] = {
+      {"selector 2, source 2 alone", {{0x1C3, kSel2}, {0x0C0, kTwo}, {0x0C1, kAlphaOp}}, q6, v34,
+       {163, 163, 163, 163}},
+      {"selector 2, both read", {{0x1C3, kSel2}, {0x0C0, kBoth}, {0x0C1, kAlphaOp}}, q6, v34,
+       {163, 163, 163, 255}},
+      {"selector 2, source 1 alone", {{0x1C3, kSel2}}, q6, v34, {0x40, 0x50, 0x60, 255}},
+      {"selector 3, both read", {{0x1C3, kSel3}, {0x0C0, kBoth}, {0x0C1, kAlphaOp}}, q6, v34,
+       {163, 163, 163, 163}},
+      {"selector 3, source 2 alone", {{0x1C3, kSel3}, {0x0C0, kTwo}, {0x0C1, kAlphaOp}}, q6, v34,
+       {163, 163, 163, 163}},
+      {"selector 3, source 1 alone", {{0x1C3, kSel3}}, q6, v34, {0x40, 0x50, 0x60, 163}},
+      {"selector 1, both read", {{0x0C0, kBoth}, {0x0C1, kAlphaOp}}, q6, v34,
+       {255, 255, 255, 163}},
+      // The light's vector is read by the input alone, its colours 0.
+      {"selector 2, L . N", {{0x1C3, kSel2}, {0x1D1, 3u << 12}, {0x0C0, kTwo}, {0x0C1, kAlphaOp}},
+       q6, v34, {204, 204, 204, 204}},
+      // Positional light, N . H 0.31623 as above (80.64).
+      {"selector 2, positional",
+       {{0x1C3, kSel2}, {0x1D1, 0}, {0x149, 0}, {0x144, 0x42000000}, {0x145, 0x4500},
+        {0x0C0, kTwo}, {0x0C1, kAlphaOp}},
+       qz, vpos, {81, 81, 81, 81}},
+      {"selector 3, abs off",
+       {{0x1C3, kSel3}, {0x1D0, 1u << 13}, {0x0C0, kBoth}, {0x0C1, kAlphaOp}}, q6, v34,
+       {82, 82, 82, 82}},
+      // Light 0's SPECULAR1 0x40 per channel: the secondary colour and its alpha together.
+      {"selector 2, specular and alpha",
+       {{0x1C3, kSel2}, {0x141, 0x04010040}, {0x0C0, kTwo}}, q6, v34, {64, 64, 64, 163}},
+      {"selector 3, no FR table",
+       {{0x1C3, 0x8000040C}, {0x0C0, kBoth}, {0x0C1, kAlphaOp}}, qz, vback,
+       {255, 255, 255, 255}},
+  };
+  for (const auto& t : second) draw(t.what, t.regs, t.q, t.view, t.want);
   // What stops: two lights at NUM_LIGHTS, FR off with selector 1 at CONFIG1, input 4 at
   // LUTINPUT_SELECT; each writes nothing.
   plain();

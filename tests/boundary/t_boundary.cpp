@@ -16,6 +16,14 @@
 //              slow so the guest waits between parts; the counters end where the parts say;
 // "frames" and "parts" also look ahead (peek): a frame seen is byte for byte the one published,
 // and next() returns it at the same place.
+// "frames" and "parts" run twice: the guest publishing a finished record (publish()), and building
+// it in pieces as the capture does (Record: in its slot when that is free).
+//   in slot    a record built in the next slot is read there, and neither next() nor peek() sees
+//              it before it is published; its publish time is the publish's, not the start's;
+//   full ring  with no slot free the record is built in the buffer, without a wait, and waits at
+//              its publish as before;
+//   overflow   a record that outgrows its slot moves to the buffer and goes in three parts;
+//   stop built a stop while a record is built in a slot: nothing is published.
 //   torn       a slot whose part number is not the next one is refused by name;
 //   cut        the app's stop while the guest waits between two parts ends the publish: the app
 //              gets no frame, and frame_seq does not count it.
@@ -73,8 +81,22 @@ uint32_t make_frame(uint32_t k, uint8_t* out) {
   return size;
 }
 
+// Frame k's record `from` published: whole by publish(), or (`built`) put in three pieces into a
+// Record, which builds it in its slot when that is free. `pause_us` between the first two pieces.
+Publish send(Map& m, Record& r, bool built, uint32_t k, const uint8_t* from, uint32_t size,
+             uint32_t pause_us = 0) {
+  if (!built) return publish(m, k, from, size);
+  record_begin(m, r);
+  const uint32_t a = size < 16 ? size : 16, b = a + (size - a) / 2;
+  if (record_put(r, from, a) != nullptr) _exit(9);
+  if (pause_us != 0) sleep_us(pause_us);
+  if (record_put(r, from + a, b - a) != nullptr || record_put(r, from + b, size - b) != nullptr)
+    _exit(9);
+  return record_publish(m, k, r);
+}
+
 // The guest's side of "frames": publish frames 0..n-1, slowly in the first half, then end.
-[[noreturn]] void guest_frames(uint32_t n) {
+[[noreturn]] void guest_frames(uint32_t n, bool built) {
   Map m;
   const char* why;
   if (!attach(g_path, &m, &why)) {
@@ -83,10 +105,13 @@ uint32_t make_frame(uint32_t k, uint8_t* out) {
   }
   set_state(m, kRunning, 0);
   static uint8_t frame[0x10000];
+  Record r;
   for (uint32_t k = 0; k < n; ++k) {
-    if (k < n / 2) sleep_us(200);  // the app waits for each of these
+    // The app waits for each of the first half, `built` with the record half made in its slot.
+    const uint32_t pause = k < n / 2 ? 200 : 0;
+    if (!built && pause != 0) sleep_us(pause);
     const uint32_t size = make_frame(k, frame);
-    if (publish(m, k, frame, size) != Publish::kOk) {
+    if (send(m, r, built, k, frame, size, built ? pause : 0) != Publish::kOk) {
       printf("FAIL guest publish %u\n", k);
       _exit(1);
     }
@@ -95,14 +120,14 @@ uint32_t make_frame(uint32_t k, uint8_t* out) {
   _exit(0);
 }
 
-void frames() {
+void frames(bool built) {
   constexpr uint32_t kFrames = 2000;
   Map m;
   const char* why;
   CHECK(create(g_path, 2000, &m, &why));
   const uint64_t t_start = now_us() * 1000;
   const pid_t guest = fork();
-  if (guest == 0) guest_frames(kFrames);
+  if (guest == 0) guest_frames(kFrames, built);
   static uint8_t want[0x10000];
   uint32_t k = 0, bad_payload = 0, bad_time = 0, peeked = 0, bad_peek = 0;
   const uint8_t* seen[kFrameSlots] = {};  // by frame number: where peek() saw it
@@ -352,7 +377,7 @@ constexpr uint32_t kBigSizes[] = {16, kPartBytes, kPartBytes + 4, kPartBytes * 2
                                   40, kPartBytes * 4 + 8, 16};
 constexpr uint32_t kBigFrames = sizeof kBigSizes / sizeof kBigSizes[0];
 
-[[noreturn]] void guest_parts() {
+[[noreturn]] void guest_parts(bool built) {
   Map m;
   const char* why;
   if (!attach(g_path, &m, &why)) {
@@ -361,9 +386,10 @@ constexpr uint32_t kBigFrames = sizeof kBigSizes / sizeof kBigSizes[0];
   }
   set_state(m, kRunning, 0);
   uint8_t* frame = static_cast<uint8_t*>(malloc(kPartBytes * 4 + 8));
+  Record r;
   for (uint32_t k = 0; k < kBigFrames; ++k) {
     make_big(k, kBigSizes[k], frame);
-    if (publish(m, k, frame, kBigSizes[k]) != Publish::kOk) {
+    if (send(m, r, built, k, frame, kBigSizes[k]) != Publish::kOk) {
       printf("FAIL parts guest publish %u\n", k);
       _exit(1);
     }
@@ -372,12 +398,12 @@ constexpr uint32_t kBigFrames = sizeof kBigSizes / sizeof kBigSizes[0];
   _exit(0);
 }
 
-void parts() {
+void parts(bool built) {
   Map m;
   const char* why;
   CHECK(create(g_path, 2000, &m, &why));
   const pid_t guest = fork();
-  if (guest == 0) guest_parts();
+  if (guest == 0) guest_parts(built);
   uint8_t* want = static_cast<uint8_t*>(malloc(kPartBytes * 4 + 8));
   uint32_t k = 0, bad_payload = 0, bad_time = 0, all_parts = 0;
   uint64_t last_pub = 0;
@@ -428,6 +454,153 @@ void parts() {
   free(want);
   munmap(m.base, kFileBytes);
   close(m.fd);
+}
+
+// Takes the next published frame k and checks it is make_big's of `size` bytes; returns where.
+const uint8_t* take(Map& m, uint32_t k, uint32_t size) {
+  const uint8_t* record = nullptr;
+  uint32_t got = 0;
+  bool bad = false;
+  const char* why = "";
+  const Next r = next(m, k, &record, &got, &bad, &why);
+  CHECK(r == Next::kFrame && !bad);
+  if (r != Next::kFrame) return nullptr;
+  uint8_t* want = static_cast<uint8_t*>(malloc(size));
+  make_big(k, size, want);
+  CHECK(got == size && memcmp(record, want, size) == 0);
+  free(want);
+  return record;
+}
+
+// Both sides in this process, for the steps in between: a ring of its own for each case.
+void both(Map& app, Map& guest) {
+  const char* why;
+  CHECK(create(g_path, 20, &app, &why));
+  CHECK(attach(g_path, &guest, &why));
+}
+
+void both_end(Map& app, Map& guest) {
+  munmap(guest.base, kFileBytes);
+  close(guest.fd);
+  munmap(app.base, kFileBytes);
+  close(app.fd);
+}
+
+// "in slot": the second frame is built in slot 1 while the app holds frame 0: nothing shows it,
+// neither next() (the app waits and times out) nor peek(), until it is published.
+void in_slot() {
+  Map m, g;
+  both(m, g);
+  Record r;
+  constexpr uint32_t kSize = 4096;
+  static uint8_t frame[kSize];
+  make_big(0, kSize, frame);
+  CHECK(send(g, r, true, 0, frame, kSize) == Publish::kOk);
+  CHECK(take(m, 0, kSize) == slot(m, 0) + kSlotHeaderBytes);
+  make_big(1, kSize, frame);
+  record_begin(g, r);
+  CHECK(r.in_slot && r.data == slot(g, 1) + kSlotHeaderBytes && r.room == kPartBytes);
+  CHECK(record_put(r, frame, kSize / 2) == nullptr);
+  const uint8_t* ahead = nullptr;
+  uint32_t bytes = 0;
+  CHECK(!peek(m, 1, 1, &ahead, &bytes));
+  CHECK(record_put(r, frame + kSize / 2, kSize / 2) == nullptr);  // whole, and still unseen
+  CHECK(!peek(m, 1, 1, &ahead, &bytes) && m.control->part_seq == 1 && m.control->frame_seq == 1);
+  done(m, 0);
+  const uint8_t* record;
+  uint32_t size;
+  bool bad = false;
+  const char* why;
+  CHECK(next(m, 1, &record, &size, &bad, &why) == Next::kTimeout);
+  sleep_us(2000);
+  const uint64_t before = now_us() * 1000;
+  CHECK(record_publish(g, 1, r) == Publish::kOk && !r.in_slot && r.used == 0);
+  CHECK(take(m, 1, kSize) == slot(m, 1) + kSlotHeaderBytes);
+  CHECK(published_ns(m, 1) >= before);  // of the publish, not of the record's start
+  done(m, 1);
+  CHECK(m.control->part_seq == 2 && m.control->part_done == 2 && m.control->guest_timeouts == 0);
+  both_end(m, g);
+}
+
+// "full ring": three frames unread. The fourth is built in the buffer, at once; once the app has
+// freed a slot its publish copies it there.
+void full_ring() {
+  Map m, g;
+  both(m, g);
+  Record r;
+  constexpr uint32_t kSize = 4096;
+  static uint8_t frame[kSize];
+  for (uint32_t k = 0; k < kFrameSlots; ++k) {
+    make_big(k, kSize, frame);
+    CHECK(send(g, r, true, k, frame, kSize) == Publish::kOk);
+  }
+  CHECK(free_slot(g) == nullptr);
+  make_big(3, kSize, frame);
+  record_begin(g, r);
+  CHECK(!r.in_slot && record_put(r, frame, kSize) == nullptr && !r.in_slot && r.data == r.own);
+  CHECK(g.control->guest_timeouts == 0);  // neither waited
+  CHECK(take(m, 0, kSize) != nullptr);
+  done(m, 0);
+  // The slot freed during the frame does not move the record; its publish takes it.
+  CHECK(!r.in_slot && record_publish(g, 3, r) == Publish::kOk);
+  for (uint32_t k = 1; k <= 3; ++k) {
+    CHECK(take(m, k, kSize) == slot(m, k) + kSlotHeaderBytes);
+    done(m, k);
+  }
+  CHECK(m.control->frame_seq == 4 && m.control->part_seq == 4 && m.control->guest_timeouts == 0);
+  both_end(m, g);
+}
+
+// "overflow": a record that fills its slot exactly stays there; one more word moves it to the
+// buffer, and it grows to 2.5 parts: three slots, the first written again, joined by the app.
+void overflow() {
+  Map m, g;
+  both(m, g);
+  Record r;
+  constexpr uint32_t kSize = kPartBytes * 2 + kPartBytes / 2;
+  uint8_t* frame = static_cast<uint8_t*>(malloc(kSize));
+  make_big(0, kSize, frame);
+  record_begin(g, r);
+  CHECK(r.in_slot);
+  CHECK(record_put(r, frame, 1000) == nullptr);
+  CHECK(record_put(r, frame + 1000, kPartBytes - 1000) == nullptr && r.in_slot &&
+        r.used == kPartBytes);
+  CHECK(record_put(r, frame + kPartBytes, 4) == nullptr && !r.in_slot && r.data == r.own);
+  CHECK(record_put(r, frame + kPartBytes + 4, kSize - kPartBytes - 4) == nullptr);
+  CHECK(m.control->part_seq == 0);
+  CHECK(record_publish(g, 0, r) == Publish::kOk);
+  CHECK(m.control->part_seq == 3 && m.control->frame_seq == 1);
+  take(m, 0, kSize);
+  done(m, 0);
+  CHECK(m.control->part_done == 3 && m.control->guest_timeouts == 0);
+  // The buffer is kept; the next record is built in a slot again.
+  record_begin(g, r);
+  CHECK(r.in_slot && r.data == slot(g, 3) + kSlotHeaderBytes);
+  free(frame);
+  free(r.own);
+  both_end(m, g);
+}
+
+// "stop built": the app asks the guest to end while a record is built in a slot.
+void stop_built() {
+  Map m, g;
+  both(m, g);
+  Record r;
+  static uint8_t frame[4096];
+  make_big(0, sizeof frame, frame);
+  record_begin(g, r);
+  CHECK(r.in_slot && record_put(r, frame, 64) == nullptr);
+  request_stop(m);
+  CHECK(record_put(r, frame + 64, sizeof frame - 64) == nullptr);
+  CHECK(record_publish(g, 0, r) == Publish::kStop);
+  set_state(g, kStopped, 5);
+  const uint8_t* record;
+  uint32_t size;
+  bool bad = false;
+  const char* why;
+  CHECK(next(m, 0, &record, &size, &bad, &why) == Next::kStopped && !bad);
+  CHECK(m.control->part_seq == 0 && m.control->frame_seq == 0);
+  both_end(m, g);
 }
 
 // "torn": a frame of two parts whose second slot names part 0 again is refused by name.
@@ -500,13 +673,19 @@ int main(int argc, char** argv) {
   }
   snprintf(g_path, sizeof g_path, "%s/boundary.bin", argv[1]);
   setvbuf(stdout, nullptr, _IONBF, 0);
-  frames();
+  frames(false);
+  frames(true);
+  in_slot();
+  full_ring();
+  overflow();
+  stop_built();
   stop();
   waited();
   state();
   gone();
   refuse();
-  parts();
+  parts(false);
+  parts(true);
   torn();
   cut();
   unlink(g_path);

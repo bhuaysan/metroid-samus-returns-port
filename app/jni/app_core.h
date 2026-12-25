@@ -61,6 +61,9 @@ struct DisplayTimes {
   bool frames;        // per picture: next_frame, frame_times, frame_time_supported
   bool compositor;    // compositor_timing
   bool presentation;  // present_at
+  // A picture's times are told only after later pictures were presented: a time still pending
+  // says nothing about the display then.
+  bool late = false;
 };
 // Once per run, before the first surface is used, with the EGL display's extension string. May log.
 DisplayTimes display_times(const char* egl_ext);
@@ -152,6 +155,9 @@ struct Start {
   // place by the guest; never with `romfs`. nullptr or "": none.
   const char* absolute_romfs;
   int stop_frame, pica_stop_frame;
+  // 1: the sink plays a slow guest's sound slower at the same pitch (stretch.h), 0: with gaps.
+  // Android gives 1; so does msr-linux unless --stretch 0.
+  int stretch;
   // Parts of a profiled run's profile (profile 1 or 2) left out, ProfileOff bits (0: all of them).
   // Android gives 0; the Linux app gives kProfileOffGpuTimer unless asked.
   int profile_off;

@@ -104,12 +104,16 @@ struct LoadStat {
   uint64_t depth_bytes;    // bytes loaded from VRAM, depth and stencil
 };
 extern LoadStat loads[kLoadCauses];
+// The cause's name in format_loads().
+const char* load_cause_name(LoadCause cause);
 // Adds one load of a buffer of `bytes`, depth/stencil when `depth`, else colour, for `cause`,
 // while `on`.
 void record_load(LoadCause cause, bool depth, uint64_t bytes);
 // Writes that cleared a held colour or depth buffer in GL instead of dropping it (targets.cpp,
 // Targets::sync: a fill over the whole buffer), counted only while `on`; reset() clears it.
 extern uint64_t gl_fills;
+// Sizes of VRAM ranges for which a known fill spared a scan or a copy.
+extern uint64_t fill_scan_bytes_saved, fill_copy_bytes_saved;
 // Buffers whose flushed bytes were set aside in GL at a pair switch instead of read back
 // (targets.cpp, Targets::set_aside)
 extern uint64_t gl_asides;
@@ -136,6 +140,8 @@ enum Tally : int {
   kClearedLoads,  // of the loads below, those cleared in GL because memory repeats one word
   kGlCopies,      // a whole image or rows of one copied from one GL texture to another:
                   // "<why> <GL size>"
+  kUploadedLoads,  // a buffer loaded from memory and not by a clear: "<which> <size>, <rows>
+                  // rows: <cause>" (and what kept a buffer of another scale from GL)
   kTallies
 };
 // Counts one of `t` under the key `format` gives (printf), while `on`.

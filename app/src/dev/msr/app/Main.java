@@ -28,10 +28,13 @@
 //            2^24 depths on this GPU and log the result (default 0)
 //   profile  1: log the measured frames' time per stage (app/jni/app.cpp), and the
 //            intervals over one refresh by cause and the sound over the window; 2: the same with
-//            glFinish before each read-back and before the swaps (default 0)
+//            glFinish before each read-back and before the swaps; 4: as 1, and each second a
+//            BLOCKED line, what the replay waited for (runtime/shared/blocked.h) (default 0)
 //   audio    1: play the guest's audio through an AAudio stream, which then paces the guest
 //            (app/jni/audio.cpp); 0: no sound, the guest unpaced (default 1)
 //   audiohw  the audio ring's high-water mark in audio frames of 4.9 ms, 1-32 (default 8)
+//   stretch  1: a guest below full speed is played slower at the same pitch, without gaps
+//            (app/jni/stretch.h); 0: gaps, for comparison (default 1)
 //   quiet    ms the app waits for the guest's next frame before it ends the run and the guest
 //            (0 never; default 5000)
 //   counter  1: R3's counter of new pictures a second (app/jni/counter.h) is shown from the start,
@@ -53,7 +56,7 @@
 //   native   1: the screens rendered at the panels' own size, 640x384 and 640x480, and presented
 //            1:1 (runtime/pica/replay/targets.h); 2: each at twice its 3DS size, 800x480 and
 //            640x480, the top box-filtered to its 640x384 place (app/jni/blit.h); any other
-//            value, 0 included: 1x (default 2: 2x with the top on the whole panel)
+//            value, 0 included: 1x (default 1: the panels' size, Settings.java)
 //   gyro     1 aims by motion, the gyroscope's turn given to the game
 //            (app/jni/motion.cpp); 0 off, the angles stay 0 (default 1)
 //   gyrosens the turn given per turn of the device in percent, 1-1000; out of range: off for the
@@ -66,6 +69,7 @@
 //            the renderer cannot draw - in a player's build it is left out, told once and the
 //            game plays on; in the developer build the run ends with "pica: STOP DRAWELEMENTS
 //            (0x22F) forced by the test hook ..."; 0 or less: none
+//   pipetest  1: the run does not read the pipeline cache, 2: nor the pipeline list (3 both)
 //   shaders  1: link the program list before a developer run of an image and a RomFS in files/
 //            (default 0)
 // and (am start ... --ez <name> true):
@@ -180,6 +184,7 @@ public final class Main extends Activity {
                                      int bottomDisplay, String files, String libs,
                                      int frames, int interval, int warmup, int measure, int wait,
                                      int depthcheck, int profile, int audio, int audioHw,
+                                     int stretch,
                                      String image, String romfs, String save, String input,
                                      String fault, int quiet, int skip, int counter,
                                      int place, int lever, int nativeRes, String state,
@@ -206,6 +211,8 @@ public final class Main extends Activity {
     private static native int shaderTotal();
     private static native void shaderStop(long id);
     private static final AtomicLong SHADER_IDS = new AtomicLong();
+    // --ei pipetest (app/jni/pipeline_files.h).
+    private static native void pipelineTest(int bits);
     // Whether the run is still going on; and the activity's end, which ends a run that still goes
     // on and releases what the run left (app/jni/app.cpp). pause() when the activity leaves the
     // screen (it returns once the render thread no longer touches either surface), resume() when
@@ -1010,6 +1017,8 @@ public final class Main extends Activity {
             return;
         }
         String sharedSave = "", gameRomfs = "";
+        // A developer's: a start without the pipeline cache or list (app/jni/pipeline_files.h).
+        pipelineTest(i.getIntExtra("pipetest", 0));
         try {
             cfg = settings(i);
             if (asked.kind == Start.IMPORT_SCREEN) {
@@ -1078,7 +1087,7 @@ public final class Main extends Activity {
               i.getIntExtra("interval", 1), i.getIntExtra("warmup", 0),
               i.getIntExtra("measure", 0), i.getIntExtra("wait", WAIT_MS),
               i.getIntExtra("depthcheck", 0), i.getIntExtra("profile", 0),
-              cfg.get("audio"), i.getIntExtra("audiohw", 8),
+              cfg.get("audio"), i.getIntExtra("audiohw", 8), i.getIntExtra("stretch", 1),
               image, romfs, text(i, "save", "save"), text(i, "input", ""),
               text(i, "fault", ""), i.getIntExtra("quiet", 5000), i.getIntExtra("skip", SKIP),
               cfg.get("counter"), i.getIntExtra("place", PLACE),

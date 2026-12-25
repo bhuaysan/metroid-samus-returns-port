@@ -42,6 +42,11 @@ class Ahead {
   // From now on the plans are made on a thread of its own. Once, before the first submit().
   void start();
   bool threaded() const { return thread_.joinable(); }
+  // The thread runs on the CPUs of `cpus` (bit n: CPU n, not 0) from its next record on (#302).
+  // A failure to set it changes nothing.
+  void cpus(uint32_t cpus) { cpus_.store(cpus, std::memory_order_relaxed); }
+  // The thread's id, 0 while it has not started; for the tests.
+  int tid() const { return tid_.load(); }
   // Feed::open(), before the first record, number `first`, is given.
   bool open(const pica::Gpu& gpu, const uint8_t* vram, const uint8_t* linear,
             uint32_t linear_bytes, uint32_t first) {
@@ -80,6 +85,7 @@ class Ahead {
   uint32_t next_ = 0, taking_ = 0;
   bool broken_ = false;
   std::atomic<int> tid_{0};
+  std::atomic<uint32_t> cpus_{0};
   int nice_ = 0;
 };
 

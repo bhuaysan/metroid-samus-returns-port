@@ -21,12 +21,22 @@ struct Counts {
   int32_t xruns = 0;        // AAudioStream_getXRunCount: the stream's own underruns, all streams
   uint32_t reopened = 0;    // streams reopened after an error callback (a route change)
   int32_t rate = 0;         // the rate of the stream opened last (output frames a second)
+  // The time stretcher (stretch.h), at 32728 Hz; with it off src_in follows src_out. A window's ratio is
+  // the difference of src_in over that of src_out, its delay that of ahead_sum over ahead_n.
+  uint64_t src_in = 0;      // samples passed by (a repeat counts once)
+  uint64_t src_out = 0;     // samples given to the resampler
+  uint64_t ahead_sum = 0;   // samples waiting (ring and store) at each callback's start, summed
+  uint32_t ahead_n = 0;     // the callbacks summed
+  uint32_t jumps = 0;       // places where the sound was repeated or left out
+  uint32_t holds = 0;       // times the sound ran out and the stretcher held it
   bool bad = false;         // read_audio found a broken index: the callback stopped reading
 };
 
 // Opens the stream (not yet started). False, logged, when there is none: the app then runs
 // without sound and must not set audio_consumer.
 bool open();
+// Whether the sink stretches the sound of a slow guest (stretch.h; default on). Before start().
+void set_stretch(bool on);
 // Starts the stream reading `m`'s ring; `m` must stay mapped until stop().
 bool start(boundary::Map* m);
 // Pauses the stream (no callback reads the ring) and starts it again; a stream reopened after an

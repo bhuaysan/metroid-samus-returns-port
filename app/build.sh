@@ -4,6 +4,8 @@
 # directory the installer extracts, the 32-bit guest and the synthetic program it runs
 # (tests/guest/f_boundary_draw.c; no game data).
 # Usage: sh app/build.sh <out-dir>     (ANDROID_SDK may override the SDK)
+# The renderer is Vulkan (runtime/vkgl); MSR_RENDERER=gles builds the app on the device's OpenGL
+# ES, to compare the two.
 # Prints "APP BUILD: PASS <out-dir>/msr.apk". The debug keystore is the SDK's standard one in
 # ~/.android and never enters the repo.
 set -eu
@@ -12,6 +14,11 @@ OUT=${1:?usage: app/build.sh <out-dir>}
 cd "$(dirname "$0")/.."
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
+RENDERER=${MSR_RENDERER:-vulkan}
+case $RENDERER in
+  vulkan | gles) ;;
+  *) echo "APP BUILD: FAIL MSR_RENDERER is vulkan or gles, not '$RENDERER'"; exit 2 ;;
+esac
 SDK=${ANDROID_SDK:-$HOME/Tools/android-sdk}
 BT=$SDK/build-tools/35.0.0
 JAR=$SDK/platforms/android-34/android.jar
@@ -29,16 +36,45 @@ cp "$OUT/guest/f_boundary_draw.elf" "$LIB/libf_boundary_draw.so"
 # The native library: every runtime/pica source, the replay's GL half without its two programs,
 # and the app. --no-undefined: a source missing here fails the build, not the library's load on
 # the device.
-PICA=$(ls runtime/pica/*.cpp runtime/pica/replay/*.cpp | grep -v -e '/replay/main.cpp$' -e '/replay/live.cpp$')
+# The order of the linker inputs affects the layout of libmsr.so.
+PICA=$(LC_ALL=C ls runtime/pica/*.cpp runtime/pica/replay/*.cpp | grep -v -e '/replay/main.cpp$' -e '/replay/live.cpp$')
+CXX=$BIN/aarch64-linux-android34-clang++
+FLAGS="-std=c++20 -O2 -fPIC -Wall -Wextra -Werror -g1 -fno-exceptions -fno-rtti"
+if [ "$RENDERER" = vulkan ]; then
+  # vkgl, the renderer's OpenGL ES on Vulkan, and glslang for its shaders. No libEGL and no
+  # libGLESv3: their functions are vkgl's.
+  sh tools/build-glslang.sh "$OUT/glslang" >/dev/null
+  GLSLANG=$SDK/ndk/27.2.12479018/sources/third_party/shaderc/third_party/glslang
+  # What names the shader translator in the program binaries' cache key (gl_state.cpp).
+  BUILD_ID=$(cat runtime/vkgl/shader.h runtime/vkgl/shader.cpp runtime/vkgl/gl_program.cpp |
+    sha256sum | cut -c1-16)
+  rm -rf "$OUT/vkgl"
+  mkdir -p "$OUT/vkgl"
+  # shellcheck disable=SC2086
+  for f in runtime/vkgl/*.cpp; do
+    "$CXX" $FLAGS -Wno-missing-field-initializers -DVKGL_BUILD="\"$BUILD_ID\"" \
+      -isystem "$GLSLANG" -I runtime/vkgl -c -o "$OUT/vkgl/$(basename "$f" .cpp).o" "$f"
+  done
+  GL_FLAGS="-DMSR_VULKAN -I runtime/vkgl"
+  GL_LIBS="-Wl,--gc-sections $(LC_ALL=C ls "$OUT"/vkgl/*.o) $OUT/glslang/libglslang.a -ldl"
+else
+  GL_FLAGS=""
+  GL_LIBS="-lEGL -lGLESv3"
+fi
 # shellcheck disable=SC2086
-"$BIN/aarch64-linux-android34-clang++" -std=c++20 -O2 -shared -fPIC -Wall -Wextra -Werror \
-  -g1 -fno-exceptions -fno-rtti -I runtime/pica -I runtime/pica/replay -I runtime/guest \
+"$CXX" $FLAGS -shared $GL_FLAGS -I runtime/pica -I runtime/pica/replay -I runtime/guest \
   -I romtool/src -DROMTOOL_NO_MAIN -Wl,--no-undefined \
   -o "$OUT/libmsr.unstripped.so" app/jni/app.cpp app/jni/app_android.cpp app/jni/audio.cpp \
   app/jni/input.cpp app/jni/input_core.cpp app/jni/motion.cpp app/jni/motion_core.cpp \
+  app/jni/vsync.cpp app/jni/vsync_android.cpp \
   app/jni/import.cpp romtool/src/romtool.cpp app/jni/shaders.cpp app/jni/shader_link.cpp \
   app/linux/text.cpp runtime/guest/title.cpp $PICA \
-  -landroid -llog -lEGL -lGLESv3 -laaudio -static-libstdc++
+  $GL_LIBS -landroid -llog -laaudio -static-libstdc++
+if [ "$RENDERER" = vulkan ] &&
+   "$BIN/llvm-readelf" -d "$OUT/libmsr.unstripped.so" | grep -E 'NEEDED.*lib(EGL|GLESv[0-9])'; then
+  echo "APP BUILD: FAIL the Vulkan build's library still needs the GLES libraries"
+  exit 1
+fi
 # The APK carries the library without its line tables; the one with them (-g1: function names and
 # source lines, no change to the code) stays beside it.
 "$BIN/llvm-strip" --strip-debug -o "$LIB/libmsr.so" "$OUT/libmsr.unstripped.so"
@@ -47,7 +83,8 @@ WANT="developer mode: a renderer STOP"
 grep -q -a "$WANT" "$LIB/libmsr.so" ||
   { echo "APP BUILD: FAIL the native library is not built in the developer mode ($WANT)"; exit 1; }
 
-"$BT/aapt2" link -o "$OUT/base.apk" --manifest app/AndroidManifest.xml -I "$JAR"
+"$BT/aapt2" compile --dir app/res -o "$OUT/resources.zip"
+"$BT/aapt2" link -o "$OUT/base.apk" --manifest app/AndroidManifest.xml -I "$JAR" "$OUT/resources.zip"
 javac --release 11 -Xlint:-options -cp "$JAR" -d "$OUT/classes" \
   app/src/dev/msr/app/Main.java app/src/dev/msr/app/Input.java \
   app/src/dev/msr/app/Start.java \

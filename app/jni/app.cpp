@@ -62,6 +62,7 @@
 #include "fshader.h"
 #include "glcompat.h"
 #include "pairlink.h"
+#include "pipeline_files.h"
 #include "preload_keys.h"
 #include "game_romfs.h"
 #include "shared_save.h"
@@ -76,11 +77,15 @@
 #include "cbtime.h"
 #include "pipeline.h"
 #include "profile.h"
+#include "../../runtime/shared/blocked.h"
 #include "replay.h"
 #include "targets.h"
 #include "app_log.h"
 #include "ledger.h"
 #include "app_core.h"
+#ifdef MSR_VULKAN
+#include "vkgl.h"
+#endif
 
 extern char** environ;
 
@@ -95,6 +100,7 @@ struct Options {
   int preload; // core::Start's: 1 loads preload.keys' linked pairs before the guest starts
   int preload_reserve_mb; // core::Start's: the MemAvailable the preload leaves (0: no bound)
   int audio, audio_hw; // 1 plays the audio ring; its high-water mark in frames
+  int stretch;         // --ei stretch (audio::set_stretch)
   int quiet_ms; // a guest that publishes no frame for this long is ended (0: never)
   int skip; // which replayed frames go unshown (SkipRule)
   int display[2]; // the display id each screen is on (top, bottom), for the log
@@ -500,6 +506,8 @@ bool top_fills_panel(unsigned lever) { return (lever & kGuestLeverPanel) != 0; }
 // so the guest refuses either bit by name and the app does not pass one by default. An extra
 // given (0 included) replaces the default whole.
 int resolve_lever(int given, bool = false) { return given < 0 ? 0 : given; }
+// Not given (-1) is 2x: msr-linux's default. The app's own default is Settings.java's and arrives
+// as a value.
 int resolve_native(int given) { return given < 0 ? 2 : given; }
 
 // Which of `n` EGL configs, given as their R, G, B and A sizes in eglChooseConfig's order, the
@@ -579,6 +587,7 @@ struct DisplayClock {
   static constexpr int kDoneBins = 1000;
   static constexpr int64_t kDoneBin = 100000;
   bool usable = false; // the platform's per-picture times (platform::display_times)
+  bool late = false; // they are told only after later presents (platform::DisplayTimes::late)
   // New pictures are queued (picture_refresh) when the compositor's timing and the platform's
   // presentation time are there and the swap interval is 1. The time given to the presentation
   // time is half a period before the refresh chosen, so the picture is not shown at the refresh
@@ -670,11 +679,27 @@ struct DisplayClock {
     QueuePhase qp;
     int64_t given = 0;
     int64_t queued_at = 0; // when queue_picture chose the refresh of the picture about to be swapped
+    // In a profiled run, from a new picture's swap ([0]) and from its frame's receive by the app
+    // ([1]) to its present time, in kDoneBin steps: the latency a queue adds.
+    uint32_t latency_hist[2][kDoneBins] = {};
+    uint64_t latency_n = 0;
+    // The queued pictures shown within half a period of their queued refresh: the sum of their
+    // present time less that refresh.
+    int64_t off_sum = 0;
+    uint64_t off_n = 0;
   } screen[2];
+  // In a profiled run, the two panels' phase: each new picture's present time on the bottom less
+  // the last one's on the top, modulo the top's measured refresh, in (-half, +half] of it.
+  int64_t panel_sum = 0, panel_min = 0, panel_max = 0;
+  uint64_t panel_n = 0;
 
   void open(const char* egl_ext) {
     const platform::DisplayTimes times = platform::display_times(egl_ext);
     usable = times.frames;
+    late = times.late;
+    if (usable && late)
+      LOG("display clock: present times come only after later presents: no picture is held back "
+          "for one that is pending");
     queue = usable && times.compositor && times.presentation && g_opt.interval == 1;
     LOG("present: new pictures %s",
         !queue ? "shown as soon as they are ready (no EGL_ANDROID_presentation_time, compositor "
@@ -756,7 +781,10 @@ struct DisplayClock {
       memset(c.cause_hist, 0, sizeof c.cause_hist);
       c.gpu_comp = c.device_comp = c.comp_unknown = c.again = c.comp_failed = 0;
       c.qp.clear();
+      memset(c.latency_hist, 0, sizeof c.latency_hist);
+      c.latency_n = 0, c.off_sum = 0, c.off_n = 0;
     }
+    panel_sum = panel_min = panel_max = 0, panel_n = 0;
     late_lines = 0;
     at[0] = at[1] = LateAcc();
     added[0] = added[1] = -1;
@@ -794,10 +822,12 @@ struct DisplayClock {
   // ASSUMPTION: a surface whose two last frames both still wait for the display has no free
   // buffer, so a present into it would wait; flips if a window surface has more than three
   // buffers (the rule then leaves out a present that would not have waited). False when the
-  // present times are not collected.
+  // present times are not collected, and when they are told late (`late`): the last two swapped
+  // then have no time however the display does, and holding them back would keep the presents from
+  // coming that bring the times (on the RG DS 2 pictures in the 3 s after a resume).
   bool backed_up(int i, EGLDisplay display, EGLSurface s) {
     const Screen& c = screen[i];
-    if (!c.on || c.recents < 2) return false;
+    if (late || !c.on || c.recents < 2) return false;
     const platform::Stamp name = kDisplayPresentTime;
     int64_t newer = 0, older = 0;
     return platform::frame_times(display, s, c.recent[1], 1, &name, &newer) && newer == kPending &&
@@ -837,6 +867,7 @@ struct DisplayClock {
             late_line(i, p, t, c.last + vb * kRefresh, rr - vb);
         }
         c.last = t, c.last_frame = p.frame;
+        if (profile_has(core::kProfileOffClock)) timed(i, p, t);
         if (p.target != 0) {
           if (t < p.target - kRefresh / 2) ++c.earlier;
           else if (t > p.target + kRefresh / 2) ++c.later;
@@ -851,6 +882,39 @@ struct DisplayClock {
       }
       c.head = (c.head + 1) % kRing, --c.count;
     }
+  }
+  // Picture p of screen i was shown at t: its latency, its distance from the queued refresh, and
+  // on the bottom the panels' phase.
+  void timed(int i, const Picture& p, int64_t t) {
+    Screen& c = screen[i];
+    const int64_t from[2] = {p.swap, int64_t(p.recv)};
+    for (int k = 0; k < 2; ++k) {
+      const int64_t b = t < from[k] ? 0 : (t - from[k]) / kDoneBin;
+      ++c.latency_hist[k][b >= kDoneBins ? kDoneBins - 1 : b];
+    }
+    ++c.latency_n;
+    if (p.target != 0 && t - p.target <= kRefresh / 2 && p.target - t <= kRefresh / 2)
+      c.off_sum += t - p.target, ++c.off_n;
+    const Screen& top = screen[0];
+    if (i != 1 || top.last == 0) return;
+    const int64_t period =
+        top.period_n == 0 ? kRefresh : top.period_ns / int64_t(top.period_n);
+    int64_t d = (t - top.last) % period;
+    if (d > period / 2) d -= period;
+    else if (d <= -(period / 2)) d += period;
+    if (panel_n == 0 || d < panel_min) panel_min = d;
+    if (panel_n == 0 || d > panel_max) panel_max = d;
+    panel_sum += d, ++panel_n;
+  }
+  // The upper edge of the step that holds the share q of the n values of a kDoneBin histogram (ms).
+  static double step_at(const uint32_t* hist, uint64_t n, double q) {
+    const uint64_t want = uint64_t(q * double(n) + 0.999999);
+    uint64_t sum = 0;
+    for (int b = 0; b < kDoneBins; ++b) {
+      sum += hist[b];
+      if (sum >= want && sum > 0) return double((b + 1) * kDoneBin) / 1e6;
+    }
+    return 0;
   }
   // Picture p's GPU completion, once its present time is known (poll()).
   void done(Screen& c, EGLDisplay display, EGLSurface s, const Picture& p) {
@@ -1040,6 +1104,24 @@ struct DisplayClock {
           (unsigned long long)c.comp_failed, (unsigned long long)later, causes,
           (unsigned long long)c.cause[6], missing[0] ? missing : "none");
     }
+    // MEASURE latency, per screen, and the panels' phase (timed()).
+    for (int i = 0; i < 2; ++i) {
+      const Screen& c = screen[i];
+      LOG("MEASURE latency, %s: %llu new pictures; ms to the panel from the swap: p50 %.1f p95 "
+          "%.1f, from the frame's receive: p50 %.1f p95 %.1f; present - queued refresh of the "
+          "pictures shown at it: mean %+.3f ms of %llu",
+          i == 0 ? "top" : "bottom", (unsigned long long)c.latency_n,
+          step_at(c.latency_hist[0], c.latency_n, 0.50),
+          step_at(c.latency_hist[0], c.latency_n, 0.95),
+          step_at(c.latency_hist[1], c.latency_n, 0.50),
+          step_at(c.latency_hist[1], c.latency_n, 0.95),
+          c.off_n == 0 ? 0.0 : double(c.off_sum) / double(c.off_n) / 1e6,
+          (unsigned long long)c.off_n);
+    }
+    LOG("MEASURE panels: the bottom screen's presents are %+.3f ms after the top's, modulo the "
+        "refresh (mean of %llu; from %+.3f to %+.3f ms)",
+        panel_n == 0 ? 0.0 : double(panel_sum) / double(panel_n) / 1e6,
+        (unsigned long long)panel_n, double(panel_min) / 1e6, double(panel_max) / 1e6);
     // MEASURE phase, per screen (QueuePhase).
     for (int i = 0; i < 2; ++i) {
       const Screen& c = screen[i];
@@ -1352,7 +1434,8 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, ui
 // before the first second is complete. A present time comes a few refreshes after its swap:
 // seconds are closed 200 ms behind now, so that a second's last pictures are in it.
   if (index == 0 && g_counter.load(std::memory_order_relaxed)) {
-    clock.rate.advance(int64_t(now_ns()) - 200000000);
+    // Times told late come up to four presents after their swap (DisplayClock::late).
+    clock.rate.advance(int64_t(now_ns()) - (clock.late ? 500000000 : 200000000));
     if (clock.rate.last >= 0) {
       int r[21][4];
       const int n = counter::rects(uint32_t(clock.rate.last), 12, 11, s.height, r);
@@ -1606,6 +1689,19 @@ struct Causes {
 // pictures on the display against the guest's VBlanks (ontime.h) are counted when their present
 // time became known. The window's last part (from the last whole second to the window's end, or
 // to the run's end when that comes first) has its WINDOW line too.
+// The sound between two readings of the sink's counts: the time stretcher's ratio (input samples
+// a sample played, 1 at full speed) and what waited ahead of the stream's buffer, ms.
+double audio_ratio(const audio::Counts& from, const audio::Counts& to) {
+  const uint64_t out = to.src_out - from.src_out;
+  // A reopened stream starts the counts over: that reading says nothing.
+  if (out == 0 || to.src_out < from.src_out) return 1.0;
+  return double(int64_t(to.src_in - from.src_in)) / double(out);
+}
+double audio_delay_ms(const audio::Counts& from, const audio::Counts& to) {
+  const uint32_t n = to.ahead_n - from.ahead_n;
+  return n == 0 ? 0.0 : double(to.ahead_sum - from.ahead_sum) / n * 1e3 / boundary::kAudioRate;
+}
+
 struct Window {
   static constexpr uint64_t kNs = 1000000000ull;
   uint64_t next = 0, longest = 0, last_shown = 0;
@@ -1685,7 +1781,7 @@ struct Window {
         "display top: on time %llu, late %llu (2+ %llu), early %llu, load pauses %llu; bottom: on "
         "time %llu, late %llu (2+ %llu), early %llu, load pauses %llu; audio callback us p50 %u p95 "
         "%u max %u (%u callbacks); display refresh top %.5f ms (%llu), bottom %.5f ms (%llu); "
-        "guest VBlanks %.4f a second (%u)",
+        "guest VBlanks %.4f a second (%u); audio stretch ratio %.3f, delay %.1f ms",
         double(t - since) / 1e9, from_k, k, a.read - a0.read, a.underruns - a0.underruns,
         (unsigned long long)(a.silent - a0.silent), double(wait) / 1e6, ms(profile::kParse),
         ms(profile::kDraw) + ms(profile::kDrawArrays) + ms(profile::kDrawConfig) +
@@ -1706,7 +1802,8 @@ struct Window {
         (unsigned long long)v[1].late, (unsigned long long)v[1].late2,
         (unsigned long long)v[1].early, (unsigned long long)v[1].pauses, cb.p50, cb.p95, cb_max,
         cb.count, period[0], (unsigned long long)refreshes[0], period[1],
-        (unsigned long long)refreshes[1], span > 0 ? double(vblanks) / span : 0.0, vblanks);
+        (unsigned long long)refreshes[1], span > 0 ? double(vblanks) / span : 0.0, vblanks,
+        audio_ratio(a0, a), audio_delay_ms(a0, a));
 // The render thread's whole wall second by part, with its CPU time (ledger.h); the replay's
 // stages are the ones the WINDOW line shows. Its own line, so that WINDOW's fields keep their
 // places.
@@ -1715,6 +1812,11 @@ struct Window {
     char led[900];
     ledger::format(led, sizeof led, double(t - since) / 1e9, sheet, double(stage_ns) / 1e6);
     LOG("%s", led);
+    if (blocked::on) {
+      blocked::format(led, sizeof led, unsigned(double(t - since) / 1e9 + 0.5));
+      LOG("%s", led);
+      blocked::reset();
+    }
   }
 // the callback over the measure window, for the MEASURE audio line (after the last
 // part's log).
@@ -2202,6 +2304,10 @@ void guest_cores(Run& r) {
   const int e = sched_setaffinity(r.child, sizeof g, &g) == 0 ? 0 : errno;
   LOG("PLACE cores: the render thread on core %d, the guest on cores 0-%d%s%s", kRenderCore,
       kCores - 2, e != 0 ? ", failed for the guest: " : "", e != 0 ? strerror(e) : "");
+  // Draw-once's plan thread on the guest's cores too: woken on the render thread's core it ran
+  // in that thread's place, up to 10 ms at a time (#302).
+  session_plan_cpus(r.session, (1u << kRenderCore) - 1);
+  static_assert(kRenderCore == kCores - 1);
 }
 
 // one step of the sound after a resume (wake_audio), at the top of the frame loop and
@@ -2673,6 +2779,25 @@ void plan_ahead(Session* session, const boundary::Map& m, uint32_t k, const uint
   }
 }
 
+// The same for the frames published while frame `k` is replayed (replay.h, session_poll): a
+// record is given as soon as the guest has published it, not only between frames, so that its
+// plan is made while the frame before is drawn (#302). Unchanged part_seq: one load.
+struct PlanPoll {
+  Session* session;
+  const boundary::Map* m;
+  uint32_t k;
+  const uint8_t* record;
+  uint32_t size;
+  uint32_t seen;  // part_seq at the last look
+  static void call(void* ctx) {
+    PlanPoll& p = *static_cast<PlanPoll*>(ctx);
+    const uint32_t seq = boundary::load(p.m->control->part_seq);
+    if (seq == p.seen) return;
+    p.seen = seq;
+    plan_ahead(p.session, *p.m, p.k, p.record, p.size);
+  }
+};
+
 void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint program,
           GLuint vao, GpuTimer& gpu_timer, DisplayClock& clock) {
   char path[1200], guest[1200], image[1300], frames[32], save[1300], log[1200], romfs[1300];
@@ -2806,6 +2931,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   }
   // The stream first, so that the boundary says the app reads the ring only when a stream exists to
   // read it (audio_consumer; without it the guest neither writes nor waits).
+  audio::set_stretch(g_opt.stretch != 0);
   r.sink = g_opt.audio != 0 && audio::open();
   bool& sound = r.sound;
   sound = r.sink;
@@ -2821,7 +2947,8 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     m.control->audio_consumer = 0; // before the guest starts: it never waits on a silent stream
     sound = false;
   }
-  LOG("audio %s, high-water %d frames", sound ? "on" : "off", g_opt.audio_hw);
+  LOG("audio %s, high-water %d frames, stretch %s", sound ? "on" : "off", g_opt.audio_hw,
+      g_opt.stretch != 0 ? "on" : "off");
   LOG("present: skip rule %d (%s)", g_opt.skip, kSkipName[g_opt.skip]);
   input_attach(m.control); // the UI thread's input goes into the block from now on
   if (r.from[0] == '\0') { // (a run from a state has its session already)
@@ -2994,6 +3121,9 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
 // through runtime/pica and the GL calls it queues, not their completion on the GPU).
   uint64_t* work = static_cast<uint64_t*>(malloc(max_times * sizeof(uint64_t)));
   size_t ntimes = 0, nwork = 0;
+#ifdef MSR_VULKAN
+  uint32_t traced = 0;  // the frames of the measured window, for the pass table
+#endif
   // The measured frames' app stages (ns): the wait for the frame, the screens' textures, the
   // present before the swaps, the swaps; the replay's own are profile::ns.
   uint64_t app_wait = 0, app_shown = 0, app_present = 0, app_swap = 0;
@@ -3077,6 +3207,9 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       char loads_line[512];
       profile::format_loads(loads_line, sizeof loads_line);
       LOG("MEASURE %s", loads_line);
+      LOG("MEASURE fill bytes saved: scan %llu copy %llu",
+          (unsigned long long)profile::fill_scan_bytes_saved,
+          (unsigned long long)profile::fill_copy_bytes_saved);
       char overlaps_line[1024];
       profile::format_overlaps(overlaps_line, sizeof overlaps_line);
       LOG("MEASURE %s", overlaps_line);
@@ -3122,12 +3255,15 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       const cbtime::Stats cb = window.all(sound);
       LOG("MEASURE audio over the window (%.1f s): read %u frames, %.2f a second (204.55 is real "
           "time), underruns %u, silence %llu of %.0f output frames at %d Hz (%.2f %%), xruns %d; "
-          "the data callback: p50 %u us, p95 %u us, max %u us over %u callbacks",
+          "the data callback: p50 %u us, p95 %u us, max %u us over %u callbacks; stretch %s: ratio "
+          "%.3f, delay %.1f ms, %u jumps, %u holds",
           s, a.read - audio_at_window.read, double(a.read - audio_at_window.read) / s,
           a.underruns - audio_at_window.underruns,
           (unsigned long long)(a.silent - audio_at_window.silent), out, a.rate,
           out > 0 ? 100.0 * double(a.silent - audio_at_window.silent) / out : 0.0, a.xruns, cb.p50,
-          cb.p95, window.cb_max_all, cb.count);
+          cb.p95, window.cb_max_all, cb.count, g_opt.stretch != 0 ? "on" : "off",
+          audio_ratio(audio_at_window, a), audio_delay_ms(audio_at_window, a),
+          a.jumps - audio_at_window.jumps, a.holds - audio_at_window.holds);
     }
     if (gpu_timer.usable) {
       gpu_timer.poll(true);
@@ -3271,6 +3407,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       window.start_all(sound);
       window.begin(w0, k, sound, clock);
       ledger::render().take(); // the ledger's first second starts with the window
+      blocked::reset();
       if (profile_has(core::kProfileOffLate)) { // the LATE lines from here, measured runs only
         acc = LateAcc();
         sched.start(child);
@@ -3290,6 +3427,15 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       sched.scan(), clock.threads = sched.n; // threads the guest started since
     }
     if (counted) app_wait += w0 - wait0, causes.wait += w0 - wait0, window.wait += w0 - wait0;
+#ifdef MSR_VULKAN
+    // --ei profile 3: profile 1, and the GPU's passes of 60 frames as a table
+    // (runtime/vkgl/trace.h).
+    // Frames 5000-5059: the same pictures in every run from the quick savestate.
+    if (g_opt.profile == 3 && k >= 5000 && traced < 2) {
+      if (traced == 0) vkgl::trace_passes(60), traced = 1;
+      else vkgl::trace_frame(), traced = k >= 5060 ? 2 : 1;
+    }
+#endif
     if (counted) gpu_timer.start();
 // this frame's publish time (boundary.h), and the replay's stages for the LATE lines.
     const uint64_t pub = boundary::published_ns(m, k);
@@ -3298,11 +3444,19 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     const uint64_t q0 = profile::query_count, qns0 = profile::query_ns;
     if (late_on) memcpy(st, profile::ns, sizeof st);
     ledger::render().enter(ledger::kReplay);
-    plan_ahead(session, m, k, record, size);
-    const int rc = session_frame(session, record, size, k, nullptr);
-    // Frames published while this one was replayed: planned while it is presented. The frame
-    // itself is taken already, so only those after it are given.
-    if (rc == 0) plan_ahead(session, m, k, record, size);
+    int rc;
+    {
+      const blocked::Section section;  // --ei profile 4: what the replay waits for (#302)
+      // What is published after this load is given by the poll or below.
+      PlanPoll poll = {session, &m, k, record, size, boundary::load(c.part_seq)};
+      plan_ahead(session, m, k, record, size);
+      session_poll(session, &PlanPoll::call, &poll);
+      rc = session_frame(session, record, size, k, nullptr);
+      session_poll(session, nullptr, nullptr);
+      // Frames published after the last look: planned while this one is presented. The frame
+      // itself is taken already, so only those after it are given.
+      if (rc == 0) plan_ahead(session, m, k, record, size);
+    }
     ledger::render().enter(ledger::kLoop);
     gpu_timer.stop();
     if (late_on) {
@@ -3338,7 +3492,12 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     // skip rule limits how many go unshown in a row (skip_present), so a replay that stays slower
     // than real time does not freeze the picture: rule 0 still shows every fourth frame, rule 4
     // every second new picture.
-    const uint32_t changes = session_screen_changes(session);
+    // A transfer can reload the same framebuffers without touching either picture.
+    // Count possible changes on both screens, including writes to a displayed buffer.
+    const uint32_t changes = g_opt.skip == kSkipChanged
+                                 ? session_screen_changes_of(session, 0) +
+                                       session_screen_changes_of(session, 1)
+                                 : session_screen_changes(session);
     const bool changed = r.must_show || changes != r.changes_shown;
     // Frame k - 1 (the one just replayed) holds a new picture of the game's when the screens
     // changed in it, shown or not; its gap counts from the one before (ontime.h). A frame shown
@@ -3484,6 +3643,41 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   free(times);
   free(work);
 }
+
+#ifdef MSR_VULKAN
+Run* g_vk_run = nullptr;  // the run the render thread plays, for vk_stopped()
+
+// vkgl ends the process by name (a call or a case it does not have, a lost device): the run's END
+// line and its log are written first, as a run that fails leaves them.
+void vk_stopped(const char* why) {
+  char line[2300];
+  snprintf(line, sizeof line, "END STOP: %s", why);
+  LOG("%s", line);
+  if (g_vk_run == nullptr) return;
+  char path[1300];
+  write_log(*g_vk_run, line, "the app's END line", path, sizeof path);
+  if (g_vk_run->child > 0 && !g_vk_run->exited) kill(g_vk_run->child, SIGKILL);
+}
+#endif
+
+#ifdef MSR_VULKAN
+// The pipelines earlier runs made are made again before the guest starts (vkgl.h). A start without the pipeline cache may take seconds; past
+// kWaitForPipelinesMs the run starts and the threads go on, a draw then waiting only for its own.
+constexpr uint64_t kWaitForPipelinesMs = 20000;
+constexpr unsigned kPipelineThreads = 3;
+void make_pipelines_ahead() {
+  const uint64_t t0 = now_ns();
+  vkgl::start_pipelines(kPipelineThreads);
+  bool done = false;
+  while (!(done = vkgl::wait_pipelines(50)) && !g_quit &&
+         now_ns() - t0 < kWaitForPipelinesMs * 1000000u) {
+  }
+  const vkgl::PipelinesAhead a = vkgl::pipelines_ahead();
+  LOG("vkgl: pipelines before play: %u of %u listed made, %u not, in %.0f ms%s, the longest "
+      "%.1f ms", a.made, a.listed, a.failed, double(now_ns() - t0) / 1e6,
+      done ? "" : " (still being made)", double(a.longest_ns) / 1e6);
+}
+#endif
 
 // Ends whatever play got as far as, then logs the END line with why the run ended.
 // how long finish waits for a guest to end by itself - after its own stop, or after
@@ -3667,6 +3861,15 @@ void* run(void*) {
   DisplayClock clock;
 // --- EGL: one context, a window surface per display --------------------------------------
   EGLDisplay display = platform::egl_display();
+#ifdef MSR_VULKAN
+  LOG("renderer: Vulkan (runtime/vkgl)");
+  // The pipelines of earlier runs, beside the program binaries (play() makes the directory).
+  pipeline_files(g_opt.files);
+  vkgl::set_stop_handler(vk_stopped);
+#else
+  LOG("renderer: OpenGL ES");
+#endif
+  blocked::on = g_opt.profile == 4; // before the device opens: the Vulkan calls are marked then
   eglInitialize(display, nullptr, nullptr);
   const EGLint config_attribs[] = {EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT, EGL_SURFACE_TYPE,
                                    EGL_WINDOW_BIT,      EGL_RED_SIZE,        8,
@@ -3847,6 +4050,9 @@ void* run(void*) {
     LOG("END FAIL: start-up: an unknown fault");
     return nullptr;
   }
+#ifdef MSR_VULKAN
+  make_pipelines_ahead();
+#endif
   // A run the player plays (not measured, not profiled, no input script): after its end, a load
   // chord starts a run from the last state (wait_for_load).
   const bool player = g_opt.measure_s <= 0 && g_opt.profile == 0 && g_opt.input[0] == '\0';
@@ -3859,8 +4065,41 @@ void* run(void*) {
   for (;;) {
     Run r;
     snprintf(r.from, sizeof r.from, "%s", from);
+#ifdef MSR_VULKAN
+    g_vk_run = &r;
+    vkgl::take_pipeline_times();
+    const vkgl::Stats before = vkgl::stats();
+#endif
     play(r, display, context, screen, program, vao, gpu_timer, clock);
     finish(r);
+#ifdef MSR_VULKAN
+    g_vk_run = nullptr;
+    {
+      const vkgl::PipelineTimes made = vkgl::take_pipeline_times();
+      const vkgl::Stats& now = vkgl::stats();
+      LOG("vkgl: pipelines made during the run %llu, the longest %.1f ms, all %.1f ms, %llu of "
+          "them listed; draws that waited for one being made %llu, the longest %.1f ms; submissions held "
+          "for one %llu, %.1f ms, the longest %.1f ms; draws %llu, "
+          "render passes %llu, submissions %llu (%llu at the bound), waits for a ring slot "
+          "%llu (%.1f ms), for a "
+          "result %llu, descriptor sets made %llu, uploads %llu (%.1f MiB)",
+          (unsigned long long)made.made, double(made.longest_ns) / 1e6, double(made.all_ns) / 1e6,
+          (unsigned long long)made.listed, (unsigned long long)made.waits,
+          double(made.longest_wait_ns) / 1e6, (unsigned long long)made.held,
+          double(made.held_ns) / 1e6, double(made.longest_held_ns) / 1e6,
+          (unsigned long long)(now.draws - before.draws),
+          (unsigned long long)(now.passes - before.passes),
+          (unsigned long long)(now.submits - before.submits),
+          (unsigned long long)(now.bound_submits - before.bound_submits),
+          (unsigned long long)(now.ring_waits - before.ring_waits),
+          double(now.ring_wait_ns - before.ring_wait_ns) / 1e6,
+          (unsigned long long)(now.finishes - before.finishes),
+          (unsigned long long)(now.descriptor_sets - before.descriptor_sets),
+          (unsigned long long)(now.uploads - before.uploads),
+          double(now.upload_bytes - before.upload_bytes) / 1048576.0);
+      vkgl::save_pipeline_cache();
+    }
+#endif
     if (r.session != nullptr) {
       // What draw-once did (runtime/pica/replay/once.h, lever bit 7 turns it off).
       const once::Counts& c = session_once_counts(r.session);
@@ -4015,6 +4254,7 @@ uint64_t start(const Start& a) {
   g_opt.preload = a.preload;
   g_opt.preload_reserve_mb = a.preload_reserve_mb;
   g_opt.audio = a.audio, g_opt.audio_hw = a.audio_hw;
+  g_opt.stretch = a.stretch;
   g_opt.quiet_ms = a.quiet_ms;
   g_opt.skip = a.skip;
   g_opt.stop_frame = a.stop_frame;

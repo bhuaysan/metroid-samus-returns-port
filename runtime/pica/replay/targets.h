@@ -112,6 +112,11 @@ class Targets final : public pica::Renderer {
   // held, the ones bound longest ago are. A buffer at another height in the same place (kind,
   // address, width and scale) takes the rows both have from a held or set-aside surface in GL
   // and loads only the rows it lacks from VRAM; a set-aside copy stays held and owed to VRAM.
+  // At another scale (native_screens: a screen's 400 and 320 rows) the shared rows are resampled
+  // in GL to the values a load from VRAM would give them (resample()), unless VRAM is current and
+  // a clear gives the whole buffer. Through VRAM, and named in the uploads counted (profile.h,
+  // kUploadedLoads), go: shared rows that do not end on a GL row, other bytes owed to VRAM there,
+  // and a depth buffer on a GPU where no conversion of resample() is exact.
   // Returns pica::kNumRegs, or
   // the register to stop at: pica::framebuffer()'s, or, while a changed buffer is held
   // unflushed, the first of COLORBUFFER_LOC, DEPTHBUFFER_LOC, FRAMEBUFFER_DIM that names other
@@ -149,6 +154,10 @@ class Targets final : public pica::Renderer {
   // caller that knows, -1 to look here.
   bool sync(uint32_t addr, uint32_t size, bool write, const uint8_t* bytes = nullptr,
             const pica::TexUnit* texture = nullptr, int one_word = -1);
+
+  // Apply a MEMORY record, including the sync before the write. A known fill can reuse
+  // identical bytes already in VRAM. The caller still notifies texture and screen readers.
+  bool write_record(uint32_t addr, uint32_t size, const uint8_t* bytes, int one_word);
 
   // A TextureCopy (pica::texture_copy's, transfer.h) of `in_bytes` from physical `src` to
   // `out_bytes` at `dst`, which do not overlap. When its source is exactly the colour buffer of a
@@ -274,6 +283,9 @@ class Targets final : public pica::Renderer {
   // chosen, -1 none.
   int depth_conversion() const { return depth_model_; }
   bool depth_check(uint32_t first, uint32_t count, uint32_t step);
+  // The same for the resample to another scale (resample()): `count` values written by its pass
+  // into a second texture and compared, stencil bit by bit. Chooses its conversion first.
+  bool resample_check(uint32_t first, uint32_t count, uint32_t step);
 
   // `watcher` (not owned, or nullptr) is told of every write to memory, after it is done.
   void watch(Watcher* watcher) { watcher_ = watcher; }
@@ -334,6 +346,9 @@ class Targets final : public pica::Renderer {
     // draw or other write since: a copy of its rows is then a clear.
     bool one_value = false;
     uint32_t value = 0;
+    // A depth buffer's stencil value when every pixel has the same, else -1: what a resample to
+    // another scale writes in one go (resample()). Draws change it only with the stencil test on.
+    int stencil = -1;
     // The clear that makes it so is not made in GL yet: the texture holds something else. Made
     // (realize()) before the texture is read or drawn into, at the latest when a pair with it is
     // bound, and never for a buffer that is filled again or given up first.
@@ -371,14 +386,19 @@ class Targets final : public pica::Renderer {
     uint32_t flags = 0;
   };
   uint8_t* memory(uint32_t addr, uint32_t size) const;
-  // sync() without forget_source(): for this class's own passes, which sync a destination they
-  // then hold in GL; memory changes only when write_back(), write_output() or write_copy()
-  // writes there.
+  // Whether a held buffer, an owed output or an owed copy shares a byte with the range.
+  bool holds(uint32_t addr, uint32_t size) const;
+  // sync() without forget_source(): for writes where we know when memory actually changes.
   bool sync_held(uint32_t addr, uint32_t size, bool write, const uint8_t* bytes,
                  const pica::TexUnit* texture, int one_word = -1);
   // The scale of a colour/depth pair of w x h pixels in memory.
   static Scale scale_of(uint32_t w, uint32_t h);
   uint32_t moved(const Set& s, const pica::Framebuffer& fb) const;
+  // A single known fill covers the whole range in VRAM.
+  bool filled(uint32_t addr, uint32_t size) const;
+  // True when the `size` bytes of VRAM at `addr` repeat one 32-bit word that a clear gives GL
+  // exactly (depth: only 0 and 0xFFFFFF); the word in *word, when not nullptr.
+  bool clear_word(uint32_t addr, uint32_t size, bool depth, uint32_t* word) const;
   Surface& surf(const Set& s, int i) { return surf_[s.surf[i]]; }
   const Surface& surf(const Set& s, int i) const { return surf_[s.surf[i]]; }
   bool changed(const Set& s) const { return surf(s, 0).changed || surf(s, 1).changed; }
@@ -390,6 +410,8 @@ class Targets final : public pica::Renderer {
   bool set_aside(int u, const int keep[2], const bool* keep_surf, const char* why);
   // Gives up the set-aside surface `u`: what it owed is superseded.
   void release(int u);
+  // Whether surface `k` takes a new buffer of this shape rather than surface `than`.
+  bool better_slot(int k, int than, bool depth, uint32_t gw, uint32_t gh) const;
   // (Re)allocates surface `x`'s texture as a buffer of its kind at gw x gh.
   void allocate(Surface& x, bool depth, uint32_t gw, uint32_t gh);
   // Marks what a draw with `fb`'s write masks does to the pair's buffers.
@@ -457,7 +479,7 @@ class Targets final : public pica::Renderer {
   // The source texture for that input, the one it had when there is one, else a free one, else
   // the one used longest ago. Under save(); nullptr when out of memory.
   Source* source(uint32_t addr, uint32_t width, uint32_t height);
-  // Memory in [addr, addr + size) is written: the tiles of the source textures there are stale.
+  // Memory in [addr, addr + size) is written: forget overlapping fills and source tiles.
   void forget_source(uint32_t addr, uint32_t size);
   // Converts and uploads into `s`, bound on the active unit, the tiles that are 0 in
   // `from_memory` and marks them 1. False when out of memory.
@@ -475,6 +497,22 @@ class Targets final : public pica::Renderer {
                    uint32_t into = 0, bool mirrored = false);
   // One of the kPacks RGBA8 targets at w x h, (re)allocated when none is; under save().
   int pack_target(uint32_t w, uint32_t h);
+  // Gives the GL rows y to y + rows - 1 of `x` the values that the way through memory gives a
+  // buffer of x's place and scale from `f`, a buffer of the same address and width at another
+  // height and scale: for each GL pixel of x the 1x pixel it holds after a load (upscale()),
+  // and of that 1x pixel the texel of f a read-back takes (kPackFragment, kDownFragment). Memory
+  // row r is GL row height - 1 - r at 1x in both. Depth is written through gl_FragDepth
+  // (resample_model()), stencil as one value when f has one, else bit by bit; no read-back.
+  bool resample(const Surface& f, Surface& x, uint32_t y, uint32_t rows);
+  // resample()'s passes, from texture `from` at `fs` into `to` (to_w x to_h) at `ts`, 1x rows
+  // of `from` offset by `off`; depth and stencil with `depth`, `stencil` the one value or -1.
+  bool resample_pass(bool depth, uint32_t from, Scale fs, uint32_t to, uint32_t to_w,
+                     uint32_t to_h, Scale ts, int off, uint32_t y, uint32_t rows, int stencil);
+  // Chooses, once, the float resample() writes as gl_FragDepth for the depth n: one whose
+  // round trip gives a sample back exactly on this GPU. False when none does (depth then goes
+  // through memory between scales).
+  bool resample_model();
+  bool resample_sample(uint32_t first, uint32_t count, uint32_t step);
   // gl_ok(): glGetError() == GL_NO_ERROR, keeping the first error's value for gl_line().
   bool gl_ok();
   // The outermost of bind(), invalidate() and sync() running, for gl_line()'s site.
@@ -505,6 +543,9 @@ class Targets final : public pica::Renderer {
   bool check(uint32_t first, uint32_t count, uint32_t step);
   int depth_model_ = -1;  // the pass's depth conversion (targets.cpp), -1 until chosen
   char check_line_[448] = {};
+  // resample(): colour, depth, one stencil bit; the conversion chosen (-1 not yet, -2 none).
+  uint32_t resample_program_[3] = {};
+  int resample_model_ = -1;
   // The passes' programs and vertex array, made once (false with gl_failure() when they cannot).
   bool passes();
   // The depth/stencil read-back's pass: its two programs (depth, stencil), a vertex array with no
@@ -522,6 +563,13 @@ class Targets final : public pica::Renderer {
   static constexpr int kSources = 4;
   Source source_[kSources];
   uint64_t sources_ = 0;  // uses of source_
+  // Recent uniform MEMORY writes. These describe the bytes in VRAM even when GL owes
+  // newer pixels. A write-back invalidates them like any other write to memory.
+  struct Fill {
+    uint32_t addr, size;
+  };
+  Fill fills_[kSurfaces] = {};
+  uint32_t next_fill_ = 0;
   uint8_t* vram_;
   uint8_t* fcram_;
   Set set_[kSets];

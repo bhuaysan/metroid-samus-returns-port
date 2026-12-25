@@ -37,6 +37,7 @@ constexpr ServiceEntry kServices[] = {
     {"hid:USER", 8, kServiceHid},
     {"ndm:u", 5, kServiceNdm},
     {"y2r:u", 5, kServiceY2r},
+    {"nfc:u", 5, kServiceNfc},
     {nullptr, 0, kServiceSrv},
 };
 
@@ -62,6 +63,8 @@ const char* service_name(uint32_t id) {
       return "ndm:u";
     case kServiceY2r:
       return "y2r:u";
+    case kServiceNfc:
+      return "nfc:u";
     case kServiceErrF:
       return "err:f";
     default:

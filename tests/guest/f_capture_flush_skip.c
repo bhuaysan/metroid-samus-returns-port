@@ -1,12 +1,11 @@
 // frames: 3
 #include "dma_test.h"
 
-// A flush outside a GX command skips the linear-heap pages that the write tracking holds as
-// guarded (capture.cpp): they equal what the recording holds (issue #260). The records must be
-// those of a compare of the whole flushed range, over guarded, dirty, never-compared, freed and
-// re-written pages, with unaligned ends. tests/capture-flush-skip-check.py computes them that way
-// from a model of this program and, with --measure 1, counts the pages each frame's flushes
-// compared. The commits, above dt_setup's two pages: B, 32 pages; F, one page, freed in frame 1;
+// Flushes of guarded, dirty, never-compared, freed and re-written pages of the linear heap, with
+// unaligned ends, record nothing by themselves and compare no page (issue #283): the records are
+// those of the compare before each RequestDMA. tests/capture-flush-skip-check.py computes them
+// from a model of this program and, with --measure 1, checks that each frame's flushes compared
+// none. The commits, above dt_setup's two pages: B, 32 pages; F, one page, freed in frame 1;
 // C, two pages, committed after frame 0's compare.
 //
 // A write to a guarded page also unguards up to 8 guarded pages after it, so the writes below
@@ -45,38 +44,37 @@ void test_main(void) {
   commit(F, 0x1000);
   vb_done = gsp_new_event();
   CHECK(vb_start_reader() == 0);
-  // Frame 0: nothing is compared yet, so the flush compares all of B; the RequestDMA's compare
-  // then guards every page.
+  // Frame 0: the RequestDMA's compare records B and F's byte and guards every page.
   for (uint32_t i = 0; i < B_SIZE; ++i) AT(B + i) = (uint8_t)(i * 7 + 1);
   AT(F + 5) = 0x55;
   flush(B, B_SIZE);
   dma_and_two_idles();
   // Frame 1: all of B guarded.
-  flush(B + 0x13, B_SIZE - 0x13 - 0x1F);              // no page compared
+  flush(B + 0x13, B_SIZE - 0x13 - 0x1F);
   AT(B + 0x2000) ^= 0xFF;                             // pages 2-10 dirty
   AT(B + 0x14000) = AT(B + 0x14000);                  // pages 20-28 dirty, page 20 still equal
   AT(B + 0x16005) ^= 0xFF;                            // page 22
-  flush(B + 0x13, B_SIZE - 0x13 - 0x1F);              // 18 pages compared
+  flush(B + 0x13, B_SIZE - 0x13 - 0x1F);
   AT(B + 0x2001) ^= 0xFF;
-  flush(B + 0x0FF0, 0x20);                            // guarded to guarded: none
-  flush(B + 0x1FF0, 0x41);                            // guarded page 1 into dirty page 2: one
+  flush(B + 0x0FF0, 0x20);                            // guarded to guarded
+  flush(B + 0x1FF0, 0x41);                            // guarded page 1 into dirty page 2
   AT(B + 0xAFFF) ^= 0xFF;
-  flush(B + 0xAFF0, 0x25);                            // dirty page 10 into guarded page 11: one
+  flush(B + 0xAFF0, 0x25);                            // dirty page 10 into guarded page 11
   struct Regs f = {{0x10001, F, 0, 0x1000, 0, 0}};    // ControlMemory free
   svc_call(0x01, &f);
   CHECK(f.r[0] == 0);
   commit(C, 0x2000);                                  // never compared
   AT(C + 0x20) = 1;
   AT(C + 0x1FE1) = 2;
-  flush(C + 0x11, 0x2000 - 0x22);                     // two pages
+  flush(C + 0x11, 0x2000 - 0x22);
   AT(B + 0x18007) ^= 0xFF;                            // not flushed: the compare records it
   dma_and_two_idles();
   // Frame 2: guarded again; one write after it.
-  flush(B, B_SIZE);                                   // no page compared
+  flush(B, B_SIZE);
   AT(B + 0x21) ^= 0xFF;                               // pages 0-8 dirty
   AT(C + 0x40) = 3;
-  flush(B + 1, B_SIZE - 2);                           // 9 pages
-  flush(C, 0x2000);                                   // two: the fault on page 0 took page 1 with it
+  flush(B + 1, B_SIZE - 2);
+  flush(C, 0x2000);
   dma_and_two_idles();
   PASS("capture_flush_skip");
   for (;;) vb_wait(vb_done);                          // the next idle is the END
