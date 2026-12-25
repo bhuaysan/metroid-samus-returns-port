@@ -57,6 +57,7 @@
 #include "../../runtime/shared/boundary.h"
 #include "audio.h"
 #include "blit.h"
+#include "interpolate.h"
 #include "input.h"
 #include "motion.h"
 #include "fshader.h"
@@ -127,6 +128,7 @@ struct Options {
   int pica_stop_frame;
   int lever; // the guest's --lever mask, resolved by resolve_lever; 0: not passed
   int native; // resolved by resolve_native: 1 panels' size, 2 twice theirs (targets.h)
+  int interpolate;
   int smooth; // core::Start's: 1 an upscaled screen is drawn with blit.h's area filter
   int shot; // core::Start's: the guest frame from which each panel's picture is written once
   int screen_w[2], screen_h[2]; // core::Start's: the screens' sizes at native 1; 0 the default
@@ -396,6 +398,8 @@ GLuint compile(GLenum kind, const char* text) {
 }
 
 struct Screen {
+  interpolate::History history;
+  bool after_middle = false;
   EGLint width = 0, height = 0;
   int x = 0, y = 0, w = 0, h = 0; // where the image goes
   bool placed = false;
@@ -409,7 +413,13 @@ bool make_surfaces() {
   bool ok = true;
   for (int i = 0; i < 2; ++i) {
     if (g_surface[i] != EGL_NO_SURFACE || !platform::has_window(i)) continue;
+#ifdef MSR_VULKAN
+    vkgl::pair_swaps(i == 0 && g_opt.interpolate);
+#endif
     g_surface[i] = platform::window_surface(i, g_display, g_config);
+#ifdef MSR_VULKAN
+    vkgl::pair_swaps(false);
+#endif
     if (g_surface[i] == EGL_NO_SURFACE) {
       LOG("FAIL EGL: no window surface for the %s screen: error 0x%x", i == 0 ? "top" : "bottom",
           eglGetError());
@@ -608,6 +618,7 @@ struct DisplayClock {
     int64_t swap; // when its swap was called (CLOCK_MONOTONIC ns; the GPU's completion's origin)
     int64_t given; // the presentation time given to its swap (0: none)
     int64_t queued; // when its refresh was chosen (queue_picture; 0: not queued): the LATE cause
+    bool middle;
   };
   // The frame of the picture about to be swapped and its gap, set by play() before the present.
   uint32_t frame = 0, gap = 0;
@@ -631,6 +642,8 @@ struct DisplayClock {
     int head = 0, count = 0;
     bool on = false; // collection enabled on the current surface and present times supported
     int64_t last = 0;
+    int64_t first_visible = 0, last_visible = 0;
+    uint64_t visible = 0, midpoints = 0;
     uint64_t pictures[5] = {}; // intervals in refreshes rounded: 1, 2, 3, 4 or more
     uint64_t same = 0; // a picture shown in the refresh of the one before (rounds to 0)
     uint64_t not_shown = 0; // EGL_TIMESTAMP_INVALID_ANDROID: never shown
@@ -704,6 +717,7 @@ struct DisplayClock {
     LOG("present: new pictures %s",
         !queue ? "shown as soon as they are ready (no EGL_ANDROID_presentation_time, compositor "
                  "timing or swap interval 1)"
+        : g_opt.interpolate ? "queued one refresh apart on top with interpolation"
         : picture_spacing(unsigned(g_opt.lever)) == 1
             ? "queued one refresh apart on the display's clock (guest lever divider 1)"
             : "queued two refreshes apart on the display's clock");
@@ -717,11 +731,14 @@ struct DisplayClock {
     int64_t v[3] = {};
     if (!platform::compositor_timing(display, s, v)) return 0;
     c.latency = v[2];
-    int64_t spacing = picture_spacing(unsigned(g_opt.lever));
+    int64_t spacing = i == 0 && g_opt.interpolate ? 1 : picture_spacing(unsigned(g_opt.lever));
     if (g_opt.pace == 1 && c.target != 0) spacing = vblank_spacing(spacing, int64_t(frame - c.target_frame));
     c.queued_at = int64_t(now_ns());
-    const int64_t t = picture_refresh(c.target, c.queued_at, v[0], v[2], v[1], spacing,
-                                      queue_margin(g_opt.native));
+    // Give the pair a full period at 1x and an extra half at higher resolutions.
+    // The RG DS compositor can replace a late midpoint with its endpoint (#352).
+    int64_t margin = queue_margin(g_opt.native);
+    if (i == 0 && g_opt.interpolate) margin = v[1] + (g_opt.native ? v[1] / 2 : 0);
+    const int64_t t = picture_refresh(c.target, c.queued_at, v[0], v[2], v[1], spacing, margin);
     if (t == 0 || !platform::present_at(display, s, t - v[1] / 2)) return 0;
     c.target = t, c.given = t - v[1] / 2, c.target_frame = frame;
     return t;
@@ -771,6 +788,8 @@ struct DisplayClock {
     for (Screen& c : screen) {
       memset(c.pictures, 0, sizeof c.pictures);
       c.same = c.not_shown = c.lost = 0;
+      c.first_visible = c.last_visible = 0;
+      c.visible = c.midpoints = 0;
       c.off_grid = 0;
       c.on_time = c.later = c.earlier = 0;
       c.vblank = ontime::Counts();
@@ -791,7 +810,7 @@ struct DisplayClock {
   }
   // Before the swap of a new picture on screen i: its frame id, kept until its present time is
   // known.
-  void swapping(int i, EGLDisplay display, EGLSurface s, int64_t target) {
+  void swapping(int i, EGLDisplay display, EGLSurface s, int64_t target, bool middle) {
     Screen& c = screen[i];
     if (!c.on) return;
     uint64_t id = 0;
@@ -804,7 +823,7 @@ struct DisplayClock {
     added[i] = (c.head + c.count) % kRing;
     c.ring[added[i]] = Picture{id, target, frame, gap, recv, pub, c.latency, LateAcc(),
                                int64_t(now_ns()), target != 0 ? c.given : 0,
-                               target != 0 ? c.queued_at : 0};
+                               target != 0 ? c.queued_at : 0, middle};
     ++c.count;
   }
   // Before every swap on screen i, the frame's id, the last two kept (backed_up).
@@ -853,7 +872,13 @@ struct DisplayClock {
       } else {
         done(c, display, s, p);
         compose(c, display, s, p);
-        if (i == 0) rate.picture(t); // a new picture shown on the top screen
+        if (t > c.last_visible) {
+          if (!c.first_visible) c.first_visible = t;
+          c.last_visible = t;
+          ++c.visible;
+          if (p.middle) ++c.midpoints;
+          if (i == 0) rate.picture(t);
+        }
         if (c.last != 0) {
           const int64_t r = (t - c.last + kRefresh / 2) / kRefresh;
           if (r < 1) ++c.same;
@@ -1036,6 +1061,10 @@ struct DisplayClock {
     for (int i = 0; i < 2; ++i) {
       const Screen& c = screen[i];
       const uint64_t* q = c.pictures;
+      if (i == 0 && g_opt.interpolate && c.last_visible > c.first_visible)
+        LOG("MEASURE top interpolation: %llu distinct display times, %llu midpoints, %.2f fps",
+            (unsigned long long)c.visible, (unsigned long long)c.midpoints,
+            double(c.visible - 1) * 1e9 / double(c.last_visible - c.first_visible));
       LOG("MEASURE pictures on the display, %s: %llu intervals between new pictures shown; in "
           "refreshes: 1: %llu, 2: %llu, 3: %llu, 4+: %llu; in the same refresh %llu, never shown "
           "%llu, present time lost %llu; the largest distance of an interval from whole refreshes "
@@ -1340,7 +1369,7 @@ void grab_surface(int index, int width, int height) {
 bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, uint32_t width,
              uint32_t tex_w, uint32_t tex_h, GLuint program, GLuint vao, int index,
              uint64_t* swap_ns, DisplayClock& clock, bool picture, uint64_t* buffer_ns,
-             PresentCount::Screen* count) {
+             PresentCount::Screen* count, bool middle = false) {
   const EGLSurface surface = g_surface[index];
   uint64_t b0 = now_ns();
   const uint64_t w0 = b0, c0 = count != nullptr ? cpu_ns() : 0;
@@ -1349,7 +1378,9 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, ui
   const uint64_t c1 = count != nullptr ? cpu_ns() : 0; // the make-current's CPU ends here
   if (s.made != g_surfaces_made) s.placed = false, s.made = g_surfaces_made;
   if (!s.placed) clock.surface(index, display, surface); // a new surface
-  clock.poll(index, display, surface); // a LATE line is printed here (not timed)
+  // A timestamp query waits for vkgl's presenter. Poll once per pair, before the midpoint.
+  if (!s.after_middle) clock.poll(index, display, surface);
+  s.after_middle = middle;
 // Invariant: the placement fits the image shown. The screen's texture size is the game's
 // transfer's (targets.h screen_texture): a screen's first image can come at another size than
 // the later ones (a cropped transfer at --ei native 2: 240 instead of 480 texels across), and a
@@ -1390,45 +1421,50 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, ui
   const uint64_t blit_w = now_ns(), blit_c = count != nullptr ? cpu_ns() : 0;
   buffer += blit_w - b0;
   *buffer_ns += buffer;
-  glActiveTexture(GL_TEXTURE0);
-  glBindTexture(GL_TEXTURE_2D, image);
-  const int filter = blit::filter({s.x, s.y, s.w, s.h}, int(tex_h), int(tex_w), g_opt.native == 2,
-                                  g_opt.smooth != 0);
-// blit.h's `reduce` 2 reads through a linear sampler, made once in each context.
-  static GLuint linear = 0;
-  static EGLContext linear_in = EGL_NO_CONTEXT; // a later run's context has no such sampler
-  if (filter == 2 && (linear == 0 || linear_in != context)) {
-    linear_in = context;
-    glGenSamplers(1, &linear);
-    glSamplerParameteri(linear, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glSamplerParameteri(linear, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glSamplerParameteri(linear, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glSamplerParameteri(linear, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  if (middle) {
+    glBindVertexArray(vao);
+    s.history.draw(image, 0, s.x, s.y, s.w, s.h);
+  } else {
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, image);
+    const int filter = blit::filter({s.x, s.y, s.w, s.h}, int(tex_h), int(tex_w), g_opt.native == 2,
+                                    g_opt.smooth != 0);
+  // blit.h's `reduce` 2 reads through a linear sampler, made once in each context.
+    static GLuint linear = 0;
+    static EGLContext linear_in = EGL_NO_CONTEXT; // a later run's context has no such sampler
+    if (filter == 2 && (linear == 0 || linear_in != context)) {
+      linear_in = context;
+      glGenSamplers(1, &linear);
+      glSamplerParameteri(linear, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+      glSamplerParameteri(linear, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+      glSamplerParameteri(linear, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+      glSamplerParameteri(linear, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
+  // blit.h's `reduce` 0 reads through a nearest sampler, whatever the image's own filter is.
+    static GLuint nearest = 0;
+    static EGLContext nearest_in = EGL_NO_CONTEXT;
+    if (filter == 0 && (nearest == 0 || nearest_in != context)) {
+      nearest_in = context;
+      glGenSamplers(1, &nearest);
+      glSamplerParameteri(nearest, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+      glSamplerParameteri(nearest, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+      glSamplerParameteri(nearest, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+      glSamplerParameteri(nearest, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
+    glBindSampler(0, filter == 2 ? linear : filter == 0 ? nearest : 0);
+    glViewport(s.x, s.y, s.w, s.h);
+    glUseProgram(program);
+    glUniform2i(glGetUniformLocation(program, "size"), GLint(tex_w), GLint(tex_h));
+  // ASSUMPTION: the 3DS top screen's 400x240 at 2x is 800x480 and its place on the target's
+  // 640x480 panel is 640x384 (5:3); flips if the panel size or the screen's native size differs.
+  // --ei native 2 : the top's 800x480 on its 640x384 place, box-filtered (blit.h).
+    glUniform2i(glGetUniformLocation(program, "place"), s.w, s.h);
+  // Only with --ei native 2: at 1x and native 1 an image larger than a small surface keeps the
+  // nearest pick it always had.
+    glUniform1i(glGetUniformLocation(program, "reduce"), filter);
+    glBindVertexArray(vao);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
   }
-// blit.h's `reduce` 0 reads through a nearest sampler, whatever the image's own filter is.
-  static GLuint nearest = 0;
-  static EGLContext nearest_in = EGL_NO_CONTEXT;
-  if (filter == 0 && (nearest == 0 || nearest_in != context)) {
-    nearest_in = context;
-    glGenSamplers(1, &nearest);
-    glSamplerParameteri(nearest, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glSamplerParameteri(nearest, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    glSamplerParameteri(nearest, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glSamplerParameteri(nearest, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-  }
-  glBindSampler(0, filter == 2 ? linear : filter == 0 ? nearest : 0);
-  glViewport(s.x, s.y, s.w, s.h);
-  glUseProgram(program);
-  glUniform2i(glGetUniformLocation(program, "size"), GLint(tex_w), GLint(tex_h));
-// ASSUMPTION: the 3DS top screen's 400x240 at 2x is 800x480 and its place on the target's
-// 640x480 panel is 640x384 (5:3); flips if the panel size or the screen's native size differs.
-// --ei native 2 : the top's 800x480 on its 640x384 place, box-filtered (blit.h).
-  glUniform2i(glGetUniformLocation(program, "place"), s.w, s.h);
-// Only with --ei native 2: at 1x and native 1 an image larger than a small surface keeps the
-// nearest pick it always had.
-  glUniform1i(glGetUniformLocation(program, "reduce"), filter);
-  glBindVertexArray(vao);
-  glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 // R3's counter, the top screen's new pictures in the last whole
 // second of the display's clock (counter.h), as digits in the bar above the image; nothing
 // before the first second is complete. A present time comes a few refreshes after its swap:
@@ -1449,19 +1485,25 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, ui
       glDisable(GL_SCISSOR_TEST);
     }
   }
-  if (g_grab[index].due) grab_surface(index, s.width, s.height);
+  if (!middle && g_grab[index].due) grab_surface(index, s.width, s.height);
   overlay_draw(index, s.width, s.height, context, vao);
-  if (g_shot_due[index]) g_shot_due[index] = false, write_shot(index, s.width, s.height);
+  if (!middle && g_shot_due[index]) g_shot_due[index] = false, write_shot(index, s.width, s.height);
   if (g_opt.profile == 2) glFinish();
   const uint64_t blit_end_w = now_ns(), blit_end_c = count != nullptr ? cpu_ns() : 0;
   const int64_t target = clock.queue_picture(index, display, surface);
-  if (picture) clock.swapping(index, display, surface, target);
+  if (picture) clock.swapping(index, display, surface, target, middle);
   clock.queued(index, display, surface);
   const uint64_t t = now_ns(), tc = count != nullptr ? cpu_ns() : 0;
   bool ok;
   {
     ledger::Scope part(&ledger::render(), ledger::kSwap);
+#ifdef MSR_VULKAN
+    vkgl::pair_swaps(middle);
+#endif
     ok = platform::swap(index, display, surface); // eglSwapBuffers, and KMS's flip on Linux
+#ifdef MSR_VULKAN
+    vkgl::pair_swaps(false);
+#endif
   }
   const uint64_t t1 = now_ns();
   *swap_ns += t1 - t;
@@ -1872,6 +1914,7 @@ struct Run {
 // The game's own new pictures (ontime.h): the replay's count of screen changes at the last frame
 // that changed them, and that frame.
   uint32_t changes_seen = 0, game_frame = 0;
+  uint32_t top_seen = 0, top_frame = 0;
 // The sound after the last resume (wake_audio): its phase, when the resume was, and the presents
 // in the 3 s after it - shown, and left out by the guard.
   int wake = 0; // WakePhase, kWakeOff
@@ -1925,7 +1968,7 @@ constexpr uint32_t kMaxSkippedChanged = 1;
 //                         session_screen_changes()): it is not shown, whatever is published,
 //                         since a present would show the same picture again; a frame with a new
 //                         picture is skipped only while two or more newer frames are published,
-//                         at most kMaxSkippedChanged in a row.
+//                         at most kMaxSkippedChanged in a row, and never when overdue.
 // Rule 0 leaves a frame unshown only while a newer one is published, so the last frame of a
 // stretch the app keeps up with is shown; rule 4 leaves out an unchanged last frame, whose
 // picture is on the screens already. The removed rules 1-3 are refused by number.
@@ -1939,8 +1982,9 @@ const char* const kSkipName[kSkipRules] = {"newest", "", "", "", "changed"};
 // `in_row` frames before it in a row went unshown (rule 4: of those with a new picture),
 // `changed`: its screens are not the ones the last present showed (rule 4 only). Outside the
 // anonymous namespace so that tests/app/t_app.cpp checks both rules case by case (skip-rules).
-bool skip_present(int rule, uint32_t newer, uint32_t in_row, bool changed) {
-  if (rule == kSkipChanged) return !changed || (newer >= 2 && in_row < kMaxSkippedChanged);
+bool skip_present(int rule, uint32_t newer, uint32_t in_row, bool changed, bool overdue) {
+  if (rule == kSkipChanged)
+    return !changed || (!overdue && newer >= 2 && in_row < kMaxSkippedChanged);
   return newer >= 1 && in_row < kMaxSkippedNewest;
 }
 
@@ -3135,6 +3179,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   audio::Counts audio_at_window; // the sink's counts at the window's first frame
   uint64_t audio_window_from = 0;
   bool counting = false;
+  uint64_t last_present = 0;
   uint64_t first = 0, measure_from = 0, measure_to = 0;
   bool stopping = false;
   bool &ok = r.ok, &exited = r.exited;
@@ -3494,9 +3539,12 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     // every second new picture.
     // A transfer can reload the same framebuffers without touching either picture.
     // Count possible changes on both screens, including writes to a displayed buffer.
+    // A changed picture may be presented one record later under backlog. Pair the
+    // transfers by source frame even when the presents themselves are one or three apart.
+    const uint32_t top = session_screen_changes_of(session, 0);
+    if (top != r.top_seen) r.top_seen = top, r.top_frame = k - 1;
     const uint32_t changes = g_opt.skip == kSkipChanged
-                                 ? session_screen_changes_of(session, 0) +
-                                       session_screen_changes_of(session, 1)
+                                 ? top + session_screen_changes_of(session, 1)
                                  : session_screen_changes(session);
     const bool changed = r.must_show || changes != r.changes_shown;
     // Frame k - 1 (the one just replayed) holds a new picture of the game's when the screens
@@ -3511,7 +3559,10 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       ++r.wake_skipped; // the guard, audio first
       continue;
     }
-    if (skip_present(g_opt.skip, newer, r.skipped_in_row, changed)) {
+    // A long replay can already have spent several refreshes on this picture. Skipping
+    // it then adds the cost of the next replay to the same visible stall (RG DS, #352).
+    const bool overdue = last_present && now_ns() - last_present >= 3 * DisplayClock::kRefresh;
+    if (skip_present(g_opt.skip, newer, r.skipped_in_row, changed, overdue)) {
       if (g_opt.skip == kSkipChanged && !changed) ++r.unchanged; // its picture is shown already
       else ++r.skipped, ++r.skipped_in_row;
       continue;
@@ -3537,7 +3588,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     r.changes_shown = changes, r.must_show = false;
     if (!r.wake_counted) ++r.wake_shown;
     uint64_t swap = 0, buffer = 0;
-    bool shown = true;
+    bool shown = true, presented = false;
     // The presents that add a picture to the display's count (and so may be late).
     const bool picture =
         ((counted && g_opt.profile != 0) || g_counter.load(std::memory_order_relaxed)) && changed;
@@ -3547,7 +3598,6 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       // loop's top and here), the frame is replayed but not shown.
       std::lock_guard<std::mutex> l(g_present_mu);
       const uint64_t p_all = now_ns();
-      bool presented = false;
       for (int i = 0; i < 2 && shown && !g_paused; ++i) {
 // The screen shows the picture its last present on this surface showed.
         const uint32_t of = session_screen_changes_of(session, i);
@@ -3567,15 +3617,39 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
           shown = false;
           continue;
         }
+        const uint32_t guest_frame = clock.frame, guest_gap = clock.gap;
+        if (i == 0 && g_opt.interpolate && !same) {
+          auto& history = screen[i].history;
+          if (fresh || screen[i].made != g_surfaces_made) history.valid = false;
+          clock.frame = r.top_frame;
+          if (!overdue && history.pair(clock.frame, tex_w, tex_h)) {
+            --clock.frame;
+            clock.gap = 1;
+            shown = present(display, context, screen[i], image, rows[i], tex_w, tex_h, program,
+                            vao, i, &swap, clock, picture, &buffer, pc, true);
+            ++clock.frame;
+            if (late_on && picture) clock.fill(i, acc);
+            if (!shown) {
+              LOG("FAIL top midpoint: EGL error 0x%x", eglGetError());
+              break;
+            }
+          }
+          if (!history.remember(image, clock.frame, tex_w, tex_h)) {
+            LOG("FAIL top interpolation history");
+            shown = false;
+            break;
+          }
+        }
         if (g_opt.shot > 0 && r.k >= uint32_t(g_opt.shot) && (r.shot_done & (1u << i)) == 0)
           r.shot_done |= 1u << i, g_shot_due[i] = true;
         // With R3's counter on, every new picture's present time is collected too (never in a
         // measurement run: the counter is off there).
         if (!present(display, context, screen[i], image, rows[i], tex_w, tex_h, program, vao, i,
-                     &swap, clock, picture, &buffer, pc)) {
+                     &swap, clock, picture && !(i == 0 && g_opt.interpolate && same), &buffer, pc)) {
           LOG("FAIL present display %d: EGL error 0x%x", g_opt.display[i], eglGetError());
           ok = false;
         }
+        clock.frame = guest_frame, clock.gap = guest_gap; // the lower panel keeps its cadence
         r.shown_of[i] = of, presented = true;
         if (i == 1 && ok) g_menu_ready.store(true); // both screens hold a picture
         if (counted) app_shown += p1 - p0, app_present += now_ns() - p1;
@@ -3607,6 +3681,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       break;
     }
     const uint64_t t = now_ns();
+    if (presented) last_present = t;
     if (first == 0) {
       first = t;
       measure_from = first + uint64_t(g_opt.warmup_s) * 1000000000ull;
@@ -3993,6 +4068,14 @@ void* run(void*) {
   glUniform1i(glGetUniformLocation(program, "image"), 0);
   GLuint vao;
   glGenVertexArrays(1, &vao);
+  if (g_opt.interpolate < 0 || g_opt.interpolate > 1) {
+    LOG("END FAIL: interpolate %d: expected 0 or 1", g_opt.interpolate);
+    return nullptr;
+  }
+  if (g_opt.interpolate && (!screen[0].history.init(compile) || !screen[0].history.warm(vao))) {
+    LOG("END FAIL: top interpolation shader or resource initialization");
+    return nullptr;
+  }
 
 // --- the boundary and the guest (play) ---------------------------------------------------
 // The names the extras give: files of the app's private storage only. The romfs name is what
@@ -4070,6 +4153,7 @@ void* run(void*) {
     vkgl::take_pipeline_times();
     const vkgl::Stats before = vkgl::stats();
 #endif
+    screen[0].history.valid = false;
     play(r, display, context, screen, program, vao, gpu_timer, clock);
     finish(r);
 #ifdef MSR_VULKAN
@@ -4263,6 +4347,7 @@ uint64_t start(const Start& a) {
   g_opt.lever = resolve_lever(a.lever, g_opt.image[0] == '\0' && g_opt.game_romfs[0] == '\0');
   g_opt.native = resolve_native(a.native_res);
   for (int i = 0; i < 2; ++i) g_opt.screen_w[i] = a.screen_w[i], g_opt.screen_h[i] = a.screen_h[i];
+  g_opt.interpolate = a.interpolate;
   g_opt.smooth = a.smooth;
   g_opt.shot = a.shot;
   g_opt.gyro = motion_options(a.gyro, a.gyro_sens, a.gyro_invert);

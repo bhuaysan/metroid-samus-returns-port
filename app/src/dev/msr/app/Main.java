@@ -3,7 +3,7 @@
 // screen. Once both surfaces exist the native library (app/jni/app.cpp) takes them, starts the
 // guest and renders its frames.
 // Defaults from the APK: assets/settings.properties, when present, gives the defaults of the
-// extras native, lever, audio, gyro, gyrosens, gyroinvert, counter and lang below (Settings.java:
+// extras native, lever, audio, gyro, gyrosens, gyroinvert, counter, interpolate and lang below (Settings.java:
 // extra > override > file > the constant named here; a bad value is refused by name, the run does
 // not start).
 // The shell's settings: without assets/settings.properties the defaults come from
@@ -62,6 +62,7 @@
 //   gyrosens the turn given per turn of the device in percent, 1-1000; out of range: off for the
 //            run, by name (default 100, as the device turns)
 //   gyroinvert bit 0 turns yaw, bit 1 pitch the other way (default 0)
+//   interpolate 1: estimate a midpoint between consecutive half-rate top images (default 0).
 //   stop_frame the guest's --stop-at-frame: at that frame the guest stops as at a request the
 //            port has not implemented ("guest: STOP forced at frame N (test)"), to try the end
 //            screen and the end log in <files>/logs; 0 or less passes nothing (default 0)
@@ -190,7 +191,7 @@ public final class Main extends Activity {
                                      int place, int lever, int nativeRes, String state,
                                      int gyro, int gyroSens, int gyroInvert,
                                      String apkRomfs, String sourceDir, String sharedSave,
-                                     String gameRomfs, String language, int stopFrame,
+                                     String gameRomfs, String language, int interpolate, int stopFrame,
                                      int picaStopFrame);
     // The import into files/game/, blocking (run on a thread of its own);
     // "<kind>\n<romfs size>\n<detail>" (GameImport.parse). importStop(id) stops import `id` and
@@ -1095,6 +1096,7 @@ public final class Main extends Activity {
               cfg.get("gyro"), cfg.get("gyrosens"), cfg.get("gyroinvert"), "", "",
               sharedSave, gameRomfs, text(i, "language", Settings.languageCode(
                       cfg.get("lang"), Locale.getDefault().getLanguage())),
+              cfg.get("interpolate"),
               i.getIntExtra("stop_frame", 0), i.getIntExtra("pica_stop_frame", 0));
         poll.postDelayed(check, 1000);
     }

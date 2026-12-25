@@ -1,5 +1,6 @@
 // window.h.
 #include "window.h"
+#include "vkgl.h"
 
 #include <string.h>
 
@@ -16,13 +17,17 @@ namespace vkgl {
 
 namespace {
 constexpr uint32_t kImages = 3, kMaxImages = 8;
+thread_local bool g_pair = false;
 // One more than the submissions that can be in flight: each swap submits, so the wait of an
 // acquire semaphore has run when its turn comes again.
 constexpr uint32_t kAcquires = kSlots + 2;
 constexpr uint32_t kTimes = 64;
 }  // namespace
 
+void pair_swaps(bool enabled) { g_pair = enabled; }
+
 struct Window {
+  bool pairs = false, can_pair = false;
   void* native = nullptr;
   VkSurfaceKHR surface = VK_NULL_HANDLE;
   VkSwapchainKHR chain = VK_NULL_HANDLE;
@@ -199,7 +204,9 @@ bool make_chain(Window* w, WindowError* error) {
   if (size.width == 0 || size.height == 0) return false;
   VkSwapchainCreateInfoKHR ci = {VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
   ci.surface = w->surface;
-  ci.minImageCount = caps.minImageCount > kImages ? caps.minImageCount : kImages;
+  // Two pairs plus the displayed image. Regular surfaces keep their original count.
+  const uint32_t wanted = w->pairs ? 5 : kImages;
+  ci.minImageCount = caps.minImageCount > wanted ? caps.minImageCount : wanted;
   if (caps.maxImageCount != 0 && ci.minImageCount > caps.maxImageCount)
     ci.minImageCount = caps.maxImageCount;
   ci.imageFormat = VK_FORMAT_R8G8B8A8_UNORM;
@@ -244,6 +251,7 @@ bool make_chain(Window* w, WindowError* error) {
     w->presented[i] = make_semaphore();
   }
   w->count = count;
+  w->can_pair = w->pairs && count > caps.minImageCount;
   for (VkSemaphore& s : w->acquired) s = make_semaphore();
   w->width = size.width, w->height = size.height;
   w->current = -1, w->stale = false;
@@ -296,6 +304,7 @@ Window* window_create(void* native, WindowError* error) {
   });
   Window* w = new Window;
   w->native = native;
+  w->pairs = g_pair;
 #ifdef __ANDROID__
   VkAndroidSurfaceCreateInfoKHR ci = {VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR};
   ci.window = static_cast<ANativeWindow*>(native);
@@ -334,6 +343,18 @@ void window_size(const Window* w, int* width, int* height) {
   *width = int(w->width), *height = int(w->height);
 }
 
+static Image* acquired_image(Window* w, VkSemaphore ready, uint32_t index) {
+  w->acquire_at = (w->acquire_at + 1) % kAcquires;
+  w->current = int(index);
+  // What the image holds is gone; the first barrier chains onto the acquire's wait.
+  Image& im = w->image[index];
+  im.layout = VK_IMAGE_LAYOUT_UNDEFINED;
+  im.write_stage = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+  im.write_access = 0, im.read_stages = 0;
+  submit_after(ready);
+  return &im;
+}
+
 Image* window_image(Window* w) {
   if (w->current >= 0) return &w->image[w->current];
   wait_presented(w);
@@ -361,15 +382,7 @@ Image* window_image(Window* w) {
       break;
     }
     w->stale = r == VK_SUBOPTIMAL_KHR;  // remade after this picture
-    w->acquire_at = (w->acquire_at + 1) % kAcquires;
-    w->current = int(index);
-    // What the image holds is gone; the first barrier chains onto the acquire's wait.
-    Image& im = w->image[index];
-    im.layout = VK_IMAGE_LAYOUT_UNDEFINED;
-    im.write_stage = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
-    im.write_access = 0, im.read_stages = 0;
-    submit_after(ready);
-    return &im;
+    return acquired_image(w, ready, index);
   }
   w->lost = true;
   return nullptr;
@@ -384,6 +397,23 @@ bool window_swap(Window* w) {
              VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0, false);
   submit(w->presented[index]);
   w->current = -1;
+  // Take the endpoint buffer before handing the midpoint to the presenter. On the RG DS
+  // a second acquire after hand-over would wait for the GPU to finish the first picture.
+  // Never wait here with an image still held. If none is free the ordinary acquire after
+  // the present handles it, including any swapchain recreation.
+  if (g_pair && w->can_pair && !w->stale) {
+    const VkSemaphore ready = w->acquired[w->acquire_at];
+    uint32_t next = 0;
+    const VkResult r = vk.vkAcquireNextImageKHR(dev.device, w->chain, 0, ready, VK_NULL_HANDLE, &next);
+    if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) {
+      acquired_image(w, ready, next);
+      if (r == VK_SUBOPTIMAL_KHR) w->stale = true;
+    } else if (r == VK_ERROR_OUT_OF_DATE_KHR) {
+      w->stale = true;
+    } else if (r != VK_NOT_READY && r != VK_TIMEOUT) {
+      check(r, "vkAcquireNextImageKHR for picture pair");
+    }
+  }
   hand_over({w, w->presented[index], index, ++w->swaps, uint64_t(w->at)});
   w->at = 0;
   return true;

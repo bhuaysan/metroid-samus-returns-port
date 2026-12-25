@@ -192,7 +192,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_msr_app_Main_start(
     jstring fault,
     jint quiet_ms, jint skip, jint counter_on, jint place, jint lever, jint native_res,
     jstring state, jint gyro, jint gyro_sens, jint gyro_invert, jstring apk_romfs,
-    jstring source_dir, jstring shared_save, jstring game_romfs, jstring language, jint stop_frame,
+    jstring source_dir, jstring shared_save, jstring game_romfs, jstring language, jint interpolate, jint stop_frame,
     jint pica_stop_frame) {
   core::end_older_run();
   g_window[0] = ANativeWindow_fromSurface(env, top);
@@ -215,6 +215,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_msr_app_Main_start(
   a.gyro = gyro, a.gyro_sens = gyro_sens, a.gyro_invert = gyro_invert;
   a.apk_romfs = text[8], a.source_dir = text[9], a.shared_save = text[10];
   a.game_romfs = text[11], a.language = text[12];
+  a.interpolate = interpolate;
   a.stop_frame = stop_frame, a.pica_stop_frame = pica_stop_frame;
   const uint64_t id = core::start(a);
   for (int i = 0; i < kStrings; ++i) env->ReleaseStringUTFChars(from[i], text[i]);

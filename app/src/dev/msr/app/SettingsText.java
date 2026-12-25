@@ -24,6 +24,10 @@ final class SettingsText {
             case "inv_yaw": return de ? "Links / rechts" : "Left / right";
             case "inv_pitch": return de ? "Oben / unten" : "Up / down";
             case "inv_both": return de ? "Beides" : "Both";
+            case "interpolate": return de ? "Zwischenbilder" : "Frame interpolation";
+            case "interpolate_help":
+                return de ? "Experimentell. 3DS-Auflösung empfohlen. Kann das Spiel verlangsamen."
+                          : "Experimental. 3DS resolution recommended. May slow down the game.";
             case "counter": return de ? "Bildzähler" : "Frame counter";
             case "counter_help":
                 return de ? "Den Bildzähler von Anfang an zeigen. R3 schaltet ihn um."

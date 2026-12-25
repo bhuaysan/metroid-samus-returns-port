@@ -60,7 +60,7 @@ extern "C" jlong Java_dev_msr_app_Main_start(
     jstring romfs, jstring save, jstring input, jstring fault, jint quiet_ms, jint skip,
     jint counter, jint place, jint lever, jint native_res, jstring state, jint gyro,
     jint gyro_sens, jint gyro_invert, jstring apk_romfs, jstring source_dir, jstring shared_save,
-    jstring game_romfs, jstring language, jint stop_frame, jint pica_stop_frame);
+    jstring game_romfs, jstring language, jint interpolate, jint stop_frame, jint pica_stop_frame);
 extern "C" jstring Java_dev_msr_app_Main_importGame(JNIEnv*, jclass, jstring, jstring, jlong);
 extern "C" jlong Java_dev_msr_app_Main_importDone(JNIEnv*, jclass);
 extern "C" jlong Java_dev_msr_app_Main_importTotal(JNIEnv*, jclass);
@@ -78,7 +78,7 @@ extern "C" jboolean Java_dev_msr_app_Main_running(JNIEnv*, jclass, jlong);
 extern "C" jstring Java_dev_msr_app_Main_ended(JNIEnv*, jclass, jlong);
 extern "C" void Java_dev_msr_app_Main_pause(JNIEnv*, jclass, jlong);
 extern "C" void Java_dev_msr_app_Main_resume(JNIEnv*, jclass, jlong, jobject, jobject);
-bool skip_present(int rule, uint32_t newer, uint32_t in_row, bool changed); // app.cpp
+bool skip_present(int rule, uint32_t newer, uint32_t in_row, bool changed, bool overdue = false); // app.cpp
 int64_t picture_refresh(int64_t last, int64_t now, int64_t deadline, int64_t latency,
                         int64_t period, int64_t spacing, int64_t margin); // app.cpp
 int64_t queue_margin(int native); // app.cpp
@@ -139,6 +139,7 @@ struct Args {
   const char* shared_save = "";
   const char* game_romfs = "";
   const char* language = "";
+  int interpolate = 0;
   int stop_frame = 0;
   int pica_stop_frame = 0;
 };
@@ -155,7 +156,7 @@ jlong start(const Args& a) {
       a.interval, a.warmup, a.measure, 100, a.depthcheck, a.profile, a.audio, 8, a.stretch, js(a.image),
       js(a.romfs), js("save"), js(a.input), js(a.fault), a.quiet, a.skip, a.counter, a.place,
       a.lever, a.native, js(a.state), a.gyro, a.gyrosens, a.gyroinvert, js(a.apk_romfs),
-      js(a.source_dir), js(a.shared_save), js(a.game_romfs), js(a.language), a.stop_frame,
+      js(a.source_dir), js(a.shared_save), js(a.game_romfs), js(a.language), a.interpolate, a.stop_frame,
       a.pica_stop_frame);
   return g_run;
 }
@@ -804,6 +805,9 @@ int main(int argc, char** argv) {
                c.in_row, c.changed ? "changed" : "unchanged", c.skip ? "shown" : "skipped");
       check(false, what);
     }
+    check(!skip_present(4, 2, 0, true, true), "held an overdue new picture");
+    check(skip_present(4, 2, 0, false, true), "repeated an overdue unchanged picture");
+    check(skip_present(0, 2, 0, true, true), "overdue changed the newest rule");
     printf("skip-rules: %d cases\n", n);
   } else if (strcmp(g_case, "wake-ring") == 0) {
     Args a;
@@ -1455,6 +1459,18 @@ int main(int argc, char** argv) {
     for (int f = 1; f <= a.frames; ++f)
       check(fake::frame_shown(f) == (f % 2 == 1 || f % 3 == 1),
             "a changed picture was missed or a repeated pair was shown");
+  } else if (strcmp(g_case, "present-interpolate") == 0) {
+    fake::screen_change_every(2);
+    Args a;
+    a.frames = 12;
+    a.image = "stepped";
+    a.skip = 4;
+    a.interpolate = 1;
+    start(a);
+    const char* end = fake::log_wait("END ", 5000);
+    check(end && strncmp(end, "END ok", 6) == 0, "interpolated run failed");
+    check(fake::frames_replayed() == 12, "interpolation changed the guest frame count");
+    check(fake::swaps() == 17, "expected six original pairs plus five top midpoints");
   } else if (strcmp(g_case, "present-changed") == 0 ||
              strcmp(g_case, "present-changed-behind") == 0) {
     const bool behind = strcmp(g_case, "present-changed-behind") == 0;

@@ -115,7 +115,10 @@ int main() {
     return eglCreateWindowSurface(display, config, reinterpret_cast<EGLNativeWindowType>(w),
                                   nullptr);
   };
-  EGLSurface sa = window(&a), sb = window(&b);
+  vkgl::pair_swaps(true);
+  EGLSurface sa = window(&a);
+  vkgl::pair_swaps(false);
+  EGLSurface sb = window(&b);
   CHECK(sa != EGL_NO_SURFACE && sb != EGL_NO_SURFACE);
   CHECK(eglMakeCurrent(display, sa, sa, context));
   EGLint width = 0, height = 0;
@@ -135,6 +138,17 @@ int main() {
       expect_picture(true, 48, "the window's picture as it is shown");
       vkgl::read_window_rows_as_shown(false);
     }
+    CHECK(eglSwapBuffers(display, sa));
+  }
+
+  // Back-to-back midpoint and endpoint. Exercise repeated acquisition and semaphore reuse.
+  for (int i = 0; i < 12; ++i) {
+    picture(triangle, vao);
+    vkgl::pair_swaps(true);
+    CHECK(eglSwapBuffers(display, sa));
+    vkgl::pair_swaps(false);
+    picture(triangle, vao);
+    expect_picture(false, 48, "the second picture of a pair");
     CHECK(eglSwapBuffers(display, sa));
   }
 
