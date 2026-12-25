@@ -1768,9 +1768,15 @@ bool Targets::texture_copy(const pica::TextureCopy& c, uint32_t src, uint32_t in
         same = &other;
     o.content = 0;  // not known while it is written
     o.input.clear();
-    if (same != nullptr || u.scale.one()) {
-      // At 1x kDownFragment fetches the same RGBA8 texel at every position. Copy
-      // directly after materialising any deferred writes on the source surface.
+    // At 1x the reduction is an identity. Only vkgl takes the shortcut from a
+    // live render target. On GLES this copy intermittently changed the saved
+    // state in g_once's identical-eyes case (#354), even after glFlush.
+#ifdef MSR_VULKAN
+    const bool direct = u.scale.one();
+#else
+    constexpr bool direct = false;
+#endif
+    if (same != nullptr || direct) {
       if (same == nullptr && !realize(surf_[i])) return false;
       const GLuint from = same != nullptr ? same->texture : u.texture;
       glcompat::copy_image_sub_data(from, GL_TEXTURE_2D, 0, 0, 0, 0, o.texture,
@@ -1783,7 +1789,7 @@ bool Targets::texture_copy(const pica::TextureCopy& c, uint32_t src, uint32_t in
         return false;
       }
     } else {
-      // Scaled buffers need the same reduction to 1x as a write-back.
+      // Use the write-back pass for scaled buffers and for live GLES surfaces.
       profile::record(profile::kGlCopies, "TextureCopy pass %ux%u", u.width, u.height);
       if (!realize(surf_[i])) return false;
       if (!read_colour(u.texture, u.width, u.height, u.scale, nullptr, o.fbo)) {

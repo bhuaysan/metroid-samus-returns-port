@@ -1,5 +1,5 @@
-// Copy an unchanged colour buffer twice. The first snapshot is a direct copy at 1x and
-// a reduction at panel scale. Reusing the destination takes no GL work, and a second
+// Copy an unchanged colour buffer twice. Only vkgl at 1x copies the live target directly.
+// All other paths use a pass. Reusing the destination takes no GL work, and a second
 // destination copies the first snapshot. Check both snapshots against the CPU path.
 #include <GLES3/gl32.h>
 #include <stdlib.h>
@@ -69,9 +69,14 @@ void exercise(bool scaled) {
   paint(1.0f);
   put(g, 0x111, 1);
 
-  auto snapshots = [scaled](int expected) {
-    CHECK(count(" x TextureCopy pass ") == (scaled ? expected : 0));
-    CHECK(count(" x TextureCopy direct ") == (scaled ? 0 : expected));
+#ifdef MSR_VULKAN
+  const bool direct = !scaled;
+#else
+  const bool direct = false;
+#endif
+  auto snapshots = [&](int expected) {
+    CHECK(count(" x TextureCopy pass ") == (direct ? 0 : expected));
+    CHECK(count(" x TextureCopy direct ") == (direct ? expected : 0));
   };
   copy(t, kOne);
   snapshots(1);
