@@ -145,6 +145,7 @@ struct Start {
   // 1: a screen drawn larger than it is rendered shows each panel pixel as the mean of the image
   // pixels under it (blit.h, `reduce` 2), 0: the image pixel its centre falls in. Android gives 0.
   int smooth;
+  int interpolate; // 1: motion-compensated midpoints for the top screen, 0: originals only
   // From this guest frame on, each panel's next picture is written once to <files>/shot-top.ppm
   // and shot-bottom.ppm, as the panel gets it. 0: none. Android gives 0.
   int shot;

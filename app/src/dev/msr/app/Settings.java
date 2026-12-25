@@ -37,10 +37,10 @@ final class Settings {
     // 1 English, 2 French, 3 German, 4 Italian, 5 Spanish, 8 Dutch; title.cpp offers 6 and 7 for
     // no language. The in-game menu's choice (app/jni/menu.h, files/settings.txt) wins over it.
     private static final String[] KEYS = {"native", "lever", "audio", "gyro", "gyrosens",
-                                          "gyroinvert", "counter", "lang"};
-    private static final int[] DEFAULT = {1, -1, 1, 1, 100, 0, 0, 0};
-    private static final int[] MIN = {0, 0, 0, 0, 1, 0, 0, 0};
-    private static final int[] MAX = {2, 255, 1, 1, 1000, 3, 1, 8};
+                                          "gyroinvert", "counter", "lang", "interpolate"};
+    private static final int[] DEFAULT = {1, -1, 1, 1, 100, 0, 0, 0, 0};
+    private static final int[] MIN = {0, 0, 0, 0, 1, 0, 0, 0, 0};
+    private static final int[] MAX = {2, 255, 1, 1, 1000, 3, 1, 8, 1};
     // native's built-in default before it was 1. An override file written then records it as the
     // default it overrode: such a choice still counts while no defaults file sets the key.
     private static final int NATIVE_WAS = -1;
@@ -298,7 +298,7 @@ final class Settings {
 
     // files/settings.properties as the screen writes it; resolve() reads it back to these values.
     static String fileText(int resolution, boolean aspect, boolean gyro, int sensitivity,
-                           int invert, boolean counter, int language) {
+                           int invert, boolean counter, int language, boolean interpolate) {
         if (resolution < 0 || resolution > 2 || invert < 0 || invert > 3
                 || !languageOffered(language)
                 || sensitivity < SENS_MIN || sensitivity > SENS_MAX) {
@@ -312,7 +312,8 @@ final class Settings {
                + "gyrosens=" + sensitivity + "\n"
                + "gyroinvert=" + invert + "\n"
                + "counter=" + (counter ? 1 : 0) + "\n"
-               + "lang=" + language + "\n";
+               + "lang=" + language + "\n"
+               + "interpolate=" + (interpolate ? 1 : 0) + "\n";
     }
 
     // files/settings-override.properties as the screen writes it in a packaged APK: only the keys
@@ -322,9 +323,9 @@ final class Settings {
     // default changed) is not carried on, since the screen then shows the default. Sound is not on
     // the screen and never overridden.
     static String overrideText(Settings defaults, int resolution, boolean aspect, boolean gyro,
-                               int sensitivity, int invert, boolean counter, int language) {
+                               int sensitivity, int invert, boolean counter, int language, boolean interpolate) {
         // Checks the ranges as fileText does.
-        fileText(resolution, aspect, gyro, sensitivity, invert, counter, language);
+        fileText(resolution, aspect, gyro, sensitivity, invert, counter, language, interpolate);
         final StringBuilder b = new StringBuilder(
                 "# MSR's settings changed in the game; key" + BASE + " is the default it overrode\n");
         line(b, defaults, "native", resolution != defaults.resolution(), resolution);
@@ -334,6 +335,8 @@ final class Settings {
         line(b, defaults, "gyroinvert", invert != (defaults.get("gyroinvert") & 3), invert);
         line(b, defaults, "counter", counter != (defaults.get("counter") != 0), counter ? 1 : 0);
         line(b, defaults, "lang", language != defaults.get("lang"), language);
+        line(b, defaults, "interpolate", interpolate != (defaults.get("interpolate") != 0),
+             interpolate ? 1 : 0);
         return b.toString();
     }
 

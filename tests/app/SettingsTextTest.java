@@ -8,7 +8,7 @@ public final class SettingsTextTest {
         final String[] keys = {
             "resolution", "resolution_help", "aspect", "aspect_help", "gyro", "gyro_help",
             "sens", "invert", "inv_none", "inv_yaw", "inv_pitch", "inv_both", "counter",
-            "counter_help", "language", "language_help", "lang_device", "lang_en", "lang_fr",
+            "counter_help", "interpolate", "interpolate_help", "language", "language_help", "lang_device", "lang_en", "lang_fr",
             "lang_de", "lang_it", "lang_es", "lang_nl", "title", "on", "off", "done",
             "next_start", "next_build", "builder_defaults", "not_saved"
         };

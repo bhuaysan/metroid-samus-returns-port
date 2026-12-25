@@ -6,6 +6,10 @@
 
 namespace vkgl {
 
+// On this thread, request room for pairs during surface creation, or a nonblocking
+// acquire of the second buffer during the first swap. Clear after the EGL call.
+void pair_swaps(bool enabled);
+
 // Counts since the process started. Cheap, kept always; VKGL_STATS=1 prints them at exit.
 struct Stats {
   uint64_t draws, passes, submits, pipelines, descriptor_sets;

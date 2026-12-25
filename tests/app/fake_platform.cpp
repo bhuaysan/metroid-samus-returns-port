@@ -717,6 +717,14 @@ const GLubyte* GL_APIENTRY glGetString(GLenum name) {
     return reinterpret_cast<const GLubyte*>("fake GL_EXT_disjoint_timer_query");
   return reinterpret_cast<const GLubyte*>("fake");
 }
+void GL_APIENTRY glDeleteFramebuffers(GLsizei, const GLuint*) {}
+void GL_APIENTRY glDeleteTextures(GLsizei, const GLuint*) {}
+void GL_APIENTRY glGenFramebuffers(GLsizei n, GLuint* out) {
+  for (GLsizei i = 0; i < n; ++i) out[i] = 1;
+}
+void GL_APIENTRY glFramebufferTexture2D(GLenum, GLenum, GLenum, GLuint, GLint) {}
+GLenum GL_APIENTRY glCheckFramebufferStatus(GLenum) { return GL_FRAMEBUFFER_COMPLETE; }
+void GL_APIENTRY glGetProgramiv(GLuint, GLenum, GLint* ok) { *ok = GL_TRUE; }
 void GL_APIENTRY glBindFramebuffer(GLenum, GLuint) {}
 // The scissor test, for R3's counter: clears made while it is on are counted.
 std::atomic<bool> g_scissor{false};
@@ -1109,6 +1117,9 @@ void format_tex_miss(char* buf, unsigned long size, const TexMiss& m) {
 // runtime/pica/replay/glcompat.h's context: the stand-in EGL's context, called OpenGL ES 3.2 (the
 // fake has every call); the 3.1 path is runtime/pica's own tests'.
 namespace glcompat {
+void copy_image_sub_data(uint32_t, uint32_t, int32_t, int32_t, int32_t, int32_t,
+                         uint32_t, uint32_t, int32_t, int32_t, int32_t, int32_t,
+                         int32_t, int32_t, int32_t) {}
 EGLContext create_context(EGLDisplay display, EGLConfig config, EGLContext share) {
   const EGLint a32[] = {EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 2, EGL_NONE};
   return eglCreateContext(display, config, share, a32);

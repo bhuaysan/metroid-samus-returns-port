@@ -40,7 +40,7 @@ while IFS= read -r p || [ -n "$p" ]; do
     # Runtime areas, ready for their import tickets (only areas actually in ALL are selected).
     runtime/shared/*|tests/boundary/*|app/jni/input.h) add boundary ;;
     # tests/vkgl compiles the shader texts of these files too.
-    app/jni/blit.h|app/jni/app.cpp|tests/app/*.cpp|tests/app/*.h) add app vkgl ;;
+    app/jni/blit.h|app/jni/interpolate.h|app/jni/app.cpp|tests/app/*.cpp|tests/app/*.h) add app vkgl ;;
     runtime/pica/vsh.*|runtime/pica/combiner.*|runtime/pica/texunit.*|runtime/pica/fog.*|\
     runtime/pica/lighting.*|runtime/pica/replay/targets.cpp|runtime/pica/replay/vshader.*|\
     tests/pica/*.cpp|tests/pica/*.h) add pica vkgl ;;

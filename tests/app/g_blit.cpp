@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "blit.h"
+#include "interpolate.h"
 #include "egl.h"
 #include "png.h"
 
@@ -55,6 +56,69 @@ GLuint compile(GLenum kind, const char* text) {
   }
   check(ok == GL_TRUE, "a blit shader does not compile");
   return s;
+}
+
+// The same texture name is reused by the replay. A half-time reconstruction of a translated
+// non-linear pattern must put its edges four pixels on, which a cross-fade cannot do.
+void test_interpolation() {
+  interpolate::History history;
+  check(history.init(compile), "interpolation init");
+  constexpr int w = 96, h = 144;
+  GLuint image, fb, rb, vao;
+  glGenVertexArrays(1, &vao);
+  glBindVertexArray(vao);
+  check(history.warm(vao), "midpoint warm-up");
+  glGenTextures(1, &image);
+  glGenRenderbuffers(1, &rb);
+  glBindRenderbuffer(GL_RENDERBUFFER, rb);
+  glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, h, w);
+  glGenFramebuffers(1, &fb);
+  glBindFramebuffer(GL_FRAMEBUFFER, fb);
+  glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, rb);
+  std::vector<uint8_t> pixels(w * h * 4, 255), result(pixels.size());
+  auto pattern = [](int x, int y) { return 16 + (x * 53 + y * 17 + x * y) % 161; };
+  auto upload = [&](int dx, int dy, bool white) {
+    for (int y = 0; y < h; ++y)
+      for (int x = 0; x < w; ++x)
+        for (int k = 0; k < 3; ++k)
+          pixels[(y * w + x) * 4 + k] = white ? 255 : pattern(x + 16 - dx, y + 16 - dy);
+    glBindTexture(GL_TEXTURE_2D, image);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+  };
+  upload(0, 0, false);
+  check(!history.pair(2, w, h), "midpoint without history");
+  check(history.remember(image, 2, w, h), "first endpoint copy");
+  check(history.pair(4, w, h) && !history.pair(3, w, h) && !history.pair(6, w, h) &&
+        !history.pair(4, w, h + 1), "midpoint cadence or size");
+  for (int mode = 0; mode < 4; ++mode) {
+    const int dx = mode == 1 ? 8 : 0, dy = mode == 2 ? -8 : 0;
+    upload(dx, dy, mode == 3);
+    history.draw(image, fb, 0, 0, h, w);
+    glReadPixels(0, 0, h, w, GL_RGBA, GL_UNSIGNED_BYTE, result.data());
+    check(glGetError() == GL_NO_ERROR, "midpoint GL error");
+    int bad = 0;
+    for (int y = 16; y < h - 16; ++y)
+      for (int x = 16; x < w - 16; ++x)
+        if (abs(result[(x * h + y) * 4] - pattern(x + 16 - dx / 2, y + 16 - dy / 2)) > 2)
+          ++bad;
+    if (bad) printf("midpoint case %d: %d mismatches\n", mode, bad);
+    check(!bad, "midpoint translation, static image or hard cut");
+  }
+  upload(0, 0, false);
+  glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, h * 2, w * 2);
+  history.draw(image, fb, 0, 0, h * 2, w * 2);
+  result.resize(pixels.size() * 4);
+  glReadPixels(0, 0, h * 2, w * 2, GL_RGBA, GL_UNSIGNED_BYTE, result.data());
+  int bad = 0;
+  for (int y = 0; y < h * 2; ++y)
+    for (int x = 0; x < w * 2; ++x)
+      if (result[(x * h * 2 + y) * 4] != pattern(x / 2 + 16, y / 2 + 16)) ++bad;
+  check(!bad, "interpolation softened a stationary upscale");
+  glDeleteFramebuffers(1, &fb);
+  glDeleteRenderbuffers(1, &rb);
+  glDeleteVertexArrays(1, &vao);
+  glDeleteTextures(1, &image);
 }
 
 bool same_place(const blit::Place& p, int x, int y, int w, int h) {
@@ -260,6 +324,7 @@ int main(int argc, char** argv) {
     printf("FAIL no GL context: %s\n", why);
     return 1;
   }
+  test_interpolation();
   for (int w : {400, 320}) {
     const int bad = run(w);
     if (bad != 0) {

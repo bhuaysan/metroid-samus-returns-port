@@ -169,9 +169,10 @@ ta_case "app tools" "tests/app/run.sh"
 ta_case "vkgl tools" "runtime/vkgl/shader.cpp"
 ta_case "vkgl tools" "tests/vkgl/t_shader.cpp"
 ta_case "vkgl app tools" "app/jni/blit.h"
+ta_case "vkgl app tools" "app/jni/interpolate.h"
 ta_case "pica vkgl tools" "runtime/pica/combiner.cpp"
 if [ "$ta_ok" -eq 1 ]; then
-  echo "ok:   the fast stage's area selection fails safe (29 cases)"
+  echo "ok:   the fast stage's area selection fails safe (30 cases)"
 else
   echo "FAIL: tools/test-areas.sh selects the wrong areas"; fail=1
 fi
