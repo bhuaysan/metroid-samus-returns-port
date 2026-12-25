@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:strokeColor="@color/launcher_ring" android:strokeWidth="6"
+        android:pathData="M54,28 A26,26 0,1 1,54,80 A26,26 0,1 1,54,28 Z" />
+    <path android:fillColor="@color/launcher_ring"
+        android:pathData="M47,40 L69,54 L47,68 Z" />
+</vector>
