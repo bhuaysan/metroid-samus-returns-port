@@ -15,6 +15,7 @@
 
 #include <vector>
 
+#include "../../runtime/shared/fill_record.h"
 #include "egl.h"
 #include "pica_test.h"
 #include "pipeline.h"
@@ -24,6 +25,57 @@
 namespace {
 
 using namespace st;
+
+// A live fill must work both with and without a planner. The following
+// nonuniform MEMORY catches a planner entry shifted by one record.
+void compact_fill(bool plan) {
+  constexpr uint32_t colour = 0x11223344;
+  Frame f;
+  f.gx({2, kVram, colour, kVram + kTopBytes, 0, 0, 0, 0x201});
+  f.head(fill_record::kType, fill_record::kBytes);
+  f.word(kVram);
+  f.word(kTopBytes);
+  f.word(colour);
+  const uint32_t patch[] = {7, 9};
+  f.memory_bytes(kVram + 8, patch, sizeof patch);
+  if (plan) {
+    List l;
+    l.put(0x010, 0x12345678);
+    f.list(kLinear, l.w);
+  }
+  f.gx({3, kBottomIn, kBottomOut, 320 << 16 | 240, 320 << 16 | 240, 0x1000});
+  f.fbinfo(true, kVram);
+  f.fbinfo(true, kVram);
+  Session* s = session_open();
+  CHECK(s != nullptr);
+  const auto r = f.record(0);
+  CHECK(session_frame(s, r.data(), uint32_t(r.size()), 0, nullptr) == 0);
+  uint32_t rows;
+  const uint8_t* top = session_screen(s, 0, &rows);
+  CHECK(top != nullptr && rows == 400);
+  for (uint32_t i = 0; i < kTopBytes; i += 4) {
+    uint32_t word;
+    memcpy(&word, top + i, 4);
+    CHECK(word == (i == 8 ? patch[0] : i == 12 ? patch[1] : colour));
+  }
+  session_close(s);
+}
+
+void reject_fill(uint32_t addr, uint32_t size, uint32_t value, const char* reason) {
+  Frame f;
+  f.gx({2, kVram, 1, kVram + 8, 0, 0, 0, 0x201});
+  f.head(fill_record::kType, fill_record::kBytes);
+  f.word(addr);
+  f.word(size);
+  f.word(value);
+  f.fbinfo(false);
+  Session* s = session_open();
+  CHECK(s != nullptr);
+  const auto r = f.record(0);
+  CHECK(session_frame(s, r.data(), uint32_t(r.size()), 0, nullptr) == 2);
+  CHECK(strstr(session_line(s), reason) != nullptr);
+  session_close(s);
+}
 
 // One frame of `n` draws of the quad, draw i moved by c20 = (24 i / 240, 0); BLEND_COLOR (0x103,
 // unused by the blend One, Zero) is `blend(i)` for draw i, so a draw is a repeat of the one before
@@ -73,6 +125,12 @@ int main() {
   const bool opened = headless::open(&why);
   if (!opened) printf("no GLES 3.2 context: %s\n", why);
   CHECK(opened);
+  compact_fill(false);
+  compact_fill(true);
+  reject_fill(kLinear, 8, 1, "invalid FILL range");
+  reject_fill(kVram, 0xFFFFFFF8, 1, "invalid FILL range");
+  reject_fill(kVram, 4, 1, "invalid FILL range");
+  reject_fill(kVram, 8, 2, "FILL does not match GX MemoryFill");
   Session* s = session_open();
   CHECK(s != nullptr);
   uint32_t k = 0;

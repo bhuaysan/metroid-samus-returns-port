@@ -265,8 +265,17 @@ void gx_memory_fill(const uint32_t* entry) {
   }
   if (any_vram && mprotect(vram, kVramSize, PROT_READ) != 0)
     hle_stop("MemoryFill: mprotect");
-  for (uint32_t i = 0; i < 2; ++i)
-    if (active[i]) capture_memory(buf[i].start, buf[i].end - buf[i].start);
+  // Both records describe memory after both writes. A second buffer overlapping
+  // the first can leave the first with more than one word.
+  const bool overlap = active[0] && active[1] && buf[0].start < buf[1].end && buf[1].start < buf[0].end;
+  for (uint32_t i = 0; i < 2; ++i) {
+    if (!active[i]) continue;
+    const Buffer& b = buf[i];
+    if (overlap && i == 0)
+      capture_memory(b.start, b.end - b.start);
+    else
+      capture_fill(b.start, b.end - b.start, b.value);
+  }
   if (active[0])
     gsp_complete(kInterruptPsc0);
   else if (active[1])

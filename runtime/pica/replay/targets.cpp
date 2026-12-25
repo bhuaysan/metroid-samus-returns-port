@@ -6,9 +6,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <bit>
 #include <memory>
 #include <new>
 
+#include "../../shared/fill_record.h"
 #include "glcompat.h"
 #include "profile.h"
 
@@ -1434,18 +1436,20 @@ bool Targets::write_record(uint32_t addr, uint32_t size, const uint8_t* bytes, i
   if (size == 0) return sync(addr, size, true, bytes, nullptr, one_word);
   uint8_t* to = memory(addr, size);
   if (to == nullptr || !sync_held(addr, size, true, bytes, nullptr, one_word)) return false;
-  // Test after sync: a write-back there can change VRAM. The planner already compared all
-  // the record's words. When VRAM also repeats one word, the first four bytes decide it.
+  // Test after sync: a write-back there can change VRAM. When VRAM also repeats
+  // one word, the first four bytes decide it.
   const bool fill = addr < kFcramPhysical && one_word == 1 && size >= 4 && size % 4 == 0;
   if (fill && filled(addr, size) && memcmp(to, bytes, 4) == 0) {
     if (profile::on) profile::fill_copy_bytes_saved += size;
     return true;
   }
   forget_source(addr, size);
-  memcpy(to, bytes, size);
   if (fill) {
+    fill_record::expand(to, bytes, size);
     fills_[next_fill_] = {addr, size};
     next_fill_ = (next_fill_ + 1) % kSurfaces;
+  } else {
+    memcpy(to, bytes, size);
   }
   return true;
 }
@@ -1577,9 +1581,10 @@ bool Targets::sync_held(uint32_t addr, uint32_t size, bool write, const uint8_t*
           uint64_t(u.addr) + uint64_t(u.width) * u.height * 4 > uint64_t(addr) + size)
         continue;
       uint32_t v;
-      // The surface may start partway through a repeated word. Read the pixel
-      // at the surface's offset so that GL and VRAM use the same byte order.
-      memcpy(&v, bytes + (u.addr - addr), 4);
+      // A FILL supplies only the first word. Rotate it when a surface starts
+      // partway through a repeated little-endian word in a MEMORY record.
+      memcpy(&v, bytes, 4);
+      v = std::rotr(v, int((u.addr - addr) % 4) * 8);
       // A depth buffer only at depth 0 or 0xFFFFFF: GL's 0.0 and 1.0, which its conversion to
       // 24 bits gives exactly; a float between may round to a neighbour.
       if (u.depth && (v & 0xFFFFFF) != 0 && (v & 0xFFFFFF) != 0xFFFFFF) continue;

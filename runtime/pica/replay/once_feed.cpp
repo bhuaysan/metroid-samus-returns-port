@@ -4,6 +4,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../../shared/fill_record.h"
+
 namespace once {
 namespace {
 
@@ -79,7 +81,10 @@ void Feed::write(const Planner::Write& w) {
   }
   uint8_t* at = w.addr >= kFcramPhysical ? linear_ + (w.addr - kFcramPhysical)
                                          : vram_ + (w.addr - pica::kVramPhysical);
-  memcpy(at, w.bytes, w.size);
+  if (w.fill)
+    fill_record::expand(at, w.bytes, w.size);
+  else
+    memcpy(at, w.bytes, w.size);
 }
 
 const char* Feed::plan(const uint8_t* frame, uint32_t size, Plan* plan) {

@@ -132,7 +132,7 @@ void layout() {
   CHECK(offsetof(Control, audio_signal) == 0x280 && offsetof(Control, audio_ring_frames) == 0x2c0);
   CHECK(offsetof(Control, audio_high_water) == 0x2cc && offsetof(Control, audio_consumer) == 0x2d0);
   CHECK(offsetof(Control, audio_timeouts) == 0x300 && offsetof(Control, audio_dropped) == 0x304);
-  CHECK(kLayoutVersion == 11 && kAudioRingOffset == 0x1000 + 3 * kFrameSlotBytes);
+  CHECK(kLayoutVersion == 12 && kAudioRingOffset == 0x1000 + 3 * kFrameSlotBytes);
   CHECK(kFileBytes == kAudioRingOffset + 32 * 640 && kAudioHighWater == 8);
   Map m;
   if (!make_file(2000, &m)) return;

@@ -156,7 +156,8 @@ class Targets final : public pica::Renderer {
             const pica::TexUnit* texture = nullptr, int one_word = -1);
 
   // Apply a MEMORY record, including the sync before the write. A known fill can reuse
-  // identical bytes already in VRAM. The caller still notifies texture and screen readers.
+  // identical bytes already in VRAM. For word-sized VRAM fills with one_word == 1
+  // only the first four bytes are required. The caller still notifies texture and screen readers.
   bool write_record(uint32_t addr, uint32_t size, const uint8_t* bytes, int one_word);
 
   // A TextureCopy (pica::texture_copy's, transfer.h) of `in_bytes` from physical `src` to
