@@ -12,7 +12,8 @@
 namespace vshader {
 
 Cache::~Cache() {
-  for (uint32_t i = 0; i < n_; ++i) glDeleteShader(entries_[i].shader);
+  for (uint32_t i = 0; i < n_; ++i)
+    if (!entries_[i].alias) glDeleteShader(entries_[i].shader);
   free(entries_);
 }
 
@@ -99,15 +100,39 @@ uint32_t Cache::get(const pica::Gpu& gpu, const pica::VshConfig& v, uint32_t* sh
   }
   uint64_t hash = 0xCBF29CE484222325u;
   for (const char* p = source; *p != '\0'; ++p) hash = (hash ^ uint8_t(*p)) * 0x100000001B3u;
-  const GLuint s = glCreateShader(GL_VERTEX_SHADER);
-  glShaderSource(s, 1, &source, nullptr);
-  free(source);
   if (n_ == cap_) {
     cap_ = cap_ ? 2 * cap_ : 8;
     entries_ = static_cast<Entry*>(realloc(entries_, cap_ * sizeof *entries_));
     if (entries_ == nullptr) abort();
   }
-  entries_[n_] = {key, s, *inputs, hash, false, instances};
+  // The key includes unused descriptors and loop bounds. In binary mode, share
+  // the GL name for identical translations so linked pairs are loaded only once.
+  // Compare the actual source on a hash hit, only on a configuration miss.
+  if (lazy_) {
+    for (uint32_t i = 0; i < n_; ++i) {
+      const Entry& e = entries_[i];
+      if (e.alias || e.source_hash != hash || e.instances != instances) continue;
+      GLint length = 0;
+      glGetShaderiv(e.shader, GL_SHADER_SOURCE_LENGTH, &length);
+      if (length <= 0 || size_t(length) != strlen(source) + 1) continue;
+      char* previous = static_cast<char*>(malloc(size_t(length)));
+      if (!previous) abort();
+      GLsizei written = 0;
+      glGetShaderSource(e.shader, length, &written, previous);
+      const bool same = written == length - 1 && strcmp(previous, source) == 0;
+      free(previous);
+      if (!same) continue;
+      free(source);
+      *shader = e.shader;
+      // The first entry for this GL name owns compilation and deletion.
+      entries_[n_++] = {key, e.shader, *inputs, hash, false, true, instances};
+      return pica::kNumRegs;
+    }
+  }
+  const GLuint s = glCreateShader(GL_VERTEX_SHADER);
+  glShaderSource(s, 1, &source, nullptr);
+  free(source);
+  entries_[n_] = {key, s, *inputs, hash, false, false, instances};
   if (!lazy_ && !ensure_compiled(s)) {
     glDeleteShader(s);
     return 0x111;

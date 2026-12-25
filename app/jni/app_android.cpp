@@ -216,6 +216,13 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_msr_app_Main_start(
   a.apk_romfs = text[8], a.source_dir = text[9], a.shared_save = text[10];
   a.game_romfs = text[11], a.language = text[12];
   a.interpolate = interpolate;
+#ifdef MSR_VULKAN
+  // The RG DS replay in #354 loaded 20 distinct linked pairs 46 times.
+  // Bound startup work to recent pairs and keep the Linux reserve.
+  a.preload = 1;
+  a.preload_limit = 32;
+  a.preload_reserve_mb = 400;
+#endif
   a.stop_frame = stop_frame, a.pica_stop_frame = pica_stop_frame;
   const uint64_t id = core::start(a);
   for (int i = 0; i < kStrings; ++i) env->ReleaseStringUTFChars(from[i], text[i]);

@@ -156,6 +156,8 @@ mkdir -p "$FIX/linux-core-pair"
 timeout -s KILL 60 "$BUILD/app/t_linux_core" "$FIX/linux-core-pair" "$BUILD/app/fake_guest" 2 1 3900000 6 >"$FIX/t_linux_core_pair.txt" 2>&1; tlp=$?
 mkdir -p "$FIX/linux-core-pace3"
 timeout -s KILL 60 "$BUILD/app/t_linux_core" "$FIX/linux-core-pace3" "$BUILD/app/fake_guest" 2 1 3900000 6 3 >"$FIX/t_linux_core_pace3.txt" 2>&1; tl3=$?
+mkdir -p "$FIX/linux-core-limited"
+timeout -s KILL 60 "$BUILD/app/t_linux_core" "$FIX/linux-core-limited" "$BUILD/app/fake_guest" limited >"$FIX/t_linux_core_limited.txt" 2>&1; tll=$?
 mkdir -p "$FIX/linux-core-unbounded"
 timeout -s KILL 60 "$BUILD/app/t_linux_core" "$FIX/linux-core-unbounded" "$BUILD/app/fake_guest" unbounded >"$FIX/t_linux_core_unbounded.txt" 2>&1; tlu=$?
 set -e
@@ -198,6 +200,13 @@ if [ "$tl3" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_core_pace3.txt")" = "PASS li
   echo "ok:   the app core's queueing by guest VBlanks with held flips: pictures three VBlanks apart go three refreshes apart on time, a load pause counted apart (t_linux_core 2 1 3900000 6 3)"
 else
   echo "FAIL: t_linux_core 2 1 3900000 6 3 (exit $tl3):"; sed 's/^/      /' "$FIX/t_linux_core_pace3.txt" | grep -v '^      log: ' | tail -n 12; fail=1
+fi
+if [ "$tll" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_core_limited.txt")" = "PASS linux_core" ]; then
+  echo "ok:   limiting preload to recent pairs keeps older keys on disk (t_linux_core limited)"
+else
+  echo "FAIL: t_linux_core limited (exit $tll)"
+  tail -n 12 "$FIX/t_linux_core_limited.txt"
+  fail=1
 fi
 if [ "$tlu" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_core_unbounded.txt")" = "PASS linux_core" ]; then
   echo "ok:   a preload with a reserve of 0 asks no room, logs no reserve and loads every listed pair (t_linux_core unbounded)"

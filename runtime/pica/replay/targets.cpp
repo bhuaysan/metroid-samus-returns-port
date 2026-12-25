@@ -1768,18 +1768,22 @@ bool Targets::texture_copy(const pica::TextureCopy& c, uint32_t src, uint32_t in
         same = &other;
     o.content = 0;  // not known while it is written
     o.input.clear();
-    if (same != nullptr) {
-      glcompat::copy_image_sub_data(same->texture, GL_TEXTURE_2D, 0, 0, 0, 0, o.texture,
-                                    GL_TEXTURE_2D, 0, 0, 0, 0, GLsizei(u.width), GLsizei(u.height),
-                                    1);
-      profile::record(profile::kGlCopies, "TextureCopy from another %ux%u", u.width, u.height);
+    if (same != nullptr || u.scale.one()) {
+      // At 1x kDownFragment fetches the same RGBA8 texel at every position. Copy
+      // directly after materialising any deferred writes on the source surface.
+      if (same == nullptr && !realize(surf_[i])) return false;
+      const GLuint from = same != nullptr ? same->texture : u.texture;
+      glcompat::copy_image_sub_data(from, GL_TEXTURE_2D, 0, 0, 0, 0, o.texture,
+                                    GL_TEXTURE_2D, 0, 0, 0, 0, GLsizei(u.width), GLsizei(u.height), 1);
+      profile::record(profile::kGlCopies, same != nullptr ? "TextureCopy from another %ux%u"
+                                                         : "TextureCopy direct %ux%u",
+                      u.width, u.height);
       if (!gl_ok()) {
-        gl_failure_ = "copying one TextureCopy's texture into another failed in GL";
+        gl_failure_ = "copying RGBA8 texels into a TextureCopy failed in GL";
         return false;
       }
     } else {
-      // The reduction to 1x that a write-back makes, into the copy's texture (at 1x the same
-      // texels).
+      // Scaled buffers need the same reduction to 1x as a write-back.
       profile::record(profile::kGlCopies, "TextureCopy pass %ux%u", u.width, u.height);
       if (!realize(surf_[i])) return false;
       if (!read_colour(u.texture, u.width, u.height, u.scale, nullptr, o.fbo)) {

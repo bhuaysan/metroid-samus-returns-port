@@ -149,8 +149,9 @@ void panels(kms::Panel p[2]) {
 int main(int argc, char** argv) {
   // "unbounded" is the base run with core::Start::preload_reserve_mb 0.
   const bool unbounded = argc == 4 && strcmp(argv[3], "unbounded") == 0;
-  if (argc != 3 && !unbounded && argc != 7 && argc != 8) {
-    printf("usage: t_linux_core <scratch dir> <fake guest> [unbounded | native flip phase frame_ms "
+  const bool limited = argc == 4 && strcmp(argv[3], "limited") == 0;
+  if (argc != 3 && !unbounded && !limited && argc != 7 && argc != 8) {
+    printf("usage: t_linux_core <scratch dir> <fake guest> [unbounded | limited | native flip phase frame_ms "
            "[every]]\n");
     return 2;
   }
@@ -224,6 +225,7 @@ int main(int argc, char** argv) {
     // Bounded by MemAvailable as msr-linux's is (cli.h kPreloadReserveMb), here
     // 1 MB, which the test's host has.
     // The unbounded run gives 0, which passes fshader::preload no room.
+    a.preload_limit = limited ? 2 : 0;
     a.preload_reserve_mb = bounded_out ? 1 << 20 : unbounded ? 0 : 1;
     if (!bounded_out) fake::preload_draws(kStages, kDrawn, 2);
   }
@@ -313,14 +315,16 @@ int main(int argc, char** argv) {
   if (!timed) {
     uint64_t got[8];
     const uint32_t n = fake::preloaded(got, 8);
-    check(n == 3 && got[0] == kKeys[0] && got[1] == kKeys[1] && got[2] == kKeys[2],
+    const uint32_t wanted = limited ? 2 : 3;
+    check(n == wanted && got[0] == kKeys[0] && got[1] == kKeys[1] && (limited || got[2] == kKeys[2]),
           "preload: the list's keys preloaded before play, each once, none past a broken line");
-    check(fake::log_lines("shader preload: 3 of 3 listed pairs loaded before play in ") == 1,
+    check(fake::log_lines(limited ? "shader preload: 2 of 3 listed pairs loaded before play in "
+                                  : "shader preload: 3 of 3 listed pairs loaded before play in ") == 1,
           "the preload logged with its count");
     if (!unbounded) {
-      check(fake::preload_room_asks() == 3 &&
+      check(fake::preload_room_asks() == wanted &&
                 fake::log_lines("shader preload: within the reserve of 1 MB (MemAvailable ") == 1,
-            "the preload asked the room before each of its 3 pairs, within the reserve");
+            "the preload asked the room before each attempted pair, within the reserve");
     } else {
       // A reserve of 0 passes no room, every listed pair is loaded and
       // no reserve line is logged, as before the bound.
@@ -348,7 +352,8 @@ int main(int argc, char** argv) {
     check(!preload_room(mi, 1, &kb) && kb == 0u, "no file: no room");
     check(preload_mem_available_kb("/proc/meminfo", &kb) && kb > 0u,
           "this host's /proc/meminfo has MemAvailable");
-    check(fake::log_lines("shader preload: 1 taken by draws, 2 dropped untaken; 2 pair loads this run") == 1,
+    check(fake::log_lines(limited ? "shader preload: 1 taken by draws, 1 dropped untaken; 2 pair loads this run"
+                                  : "shader preload: 1 taken by draws, 2 dropped untaken; 2 pair loads this run") == 1,
           "the run's end logs the preloaded programs taken and dropped");
     uint64_t list[8];
     const uint32_t m = preload_keys_read(keys_path, list, 8);
@@ -384,7 +389,7 @@ int main(int argc, char** argv) {
               fake::log_lines("shader preload: stopped by the reserve of 1048576 MB (MemAvailable ") == 1,
           "a reserve above MemAvailable: the room asked once, no pair preloaded, the stop logged");
   } else {
-    // A run with core::Start::preload 0 (Android's) never calls
+    // A run with core::Start::preload 0 never calls
     // fshader::preload and says so once.
     uint64_t got[8];
     check(fake::preloaded(got, 8) == 0xFFFFFFFFu && fake::log_lines("shader preload: off (") == 1,
