@@ -40,6 +40,7 @@ foreach(kind IN ITEMS STATIC SHARED)
 
   add_library(pica_gl_vk${suffix} STATIC EXCLUDE_FROM_ALL ${VKGL_PICA_SOURCES})
   target_include_directories(pica_gl_vk${suffix} PUBLIC runtime/pica/replay)
+  target_compile_definitions(pica_gl_vk${suffix} PUBLIC MSR_VULKAN)
   target_link_libraries(pica_gl_vk${suffix} PUBLIC pica pica_once vkgl${suffix} Threads::Threads)
   target_compile_options(pica_gl_vk${suffix} PRIVATE -Wall -Wextra -Werror -fno-exceptions
                          -fno-rtti)

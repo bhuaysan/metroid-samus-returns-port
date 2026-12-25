@@ -99,6 +99,7 @@ struct Options {
   int profile_off; // core::Start's: the kProfileOff* parts of the profile left out
   int pace; // core::Start's: 1 queues a new picture by its distance in guest VBlanks
   int preload; // core::Start's: 1 loads preload.keys' linked pairs before the guest starts
+  uint32_t preload_limit; // read and retain the whole list even with a limit
   int preload_reserve_mb; // core::Start's: the MemAvailable the preload leaves (0: no bound)
   int audio, audio_hw; // 1 plays the audio ring; its high-water mark in frames
   int stretch;         // --ei stretch (audio::set_stretch)
@@ -474,6 +475,13 @@ constexpr int64_t kQueueMarginTwiceNs = 11000000;
 // The margin for the rendering mode `native` (--ei native). Outside the anonymous namespace so that
 // tests/app/t_app.cpp checks it (present-queue).
 int64_t queue_margin(int native) { return native == 2 ? kQueueMarginTwiceNs : kQueueMarginNs; }
+// The RG DS replay (#354) spent about half a refresh on the GPU at 1x.
+// Leave some headroom for the midpoint and keep the larger scaled margin.
+int64_t picture_margin(int native, bool paired, int64_t period) {
+  if (!paired) return queue_margin(native);
+  const int64_t lead = native == 0 ? period * 2 / 3 : period + period / 2;
+  return std::max(queue_margin(native), lead);
+}
 int64_t picture_refresh(int64_t last, int64_t now, int64_t deadline, int64_t latency,
                         int64_t period, int64_t spacing, int64_t margin) {
   if (period <= 0) return 0;
@@ -592,9 +600,9 @@ struct DisplayClock {
   // period differs from a whole period by more than a hundredth of a period over 4 periods.
   static constexpr int64_t kRefresh = 16666667;
   static constexpr int kRing = 32; // pictures of a screen whose present time is not known yet
-// The GPU's completion after the swap (Screen::done_hist): 0.1 ms steps up to 100 ms, the last
-// step holding everything beyond.
-  static constexpr int kDoneBins = 1000;
+  // GPU completion and receipt-to-display histograms in 0.1 ms steps.
+  // Leave room for paired originals above 100 ms in the RG DS replay (#354).
+  static constexpr int kDoneBins = 2000; // the last bin includes everything above 200 ms
   static constexpr int64_t kDoneBin = 100000;
   bool usable = false; // the platform's per-picture times (platform::display_times)
   bool late = false; // they are told only after later presents (platform::DisplayTimes::late)
@@ -619,6 +627,7 @@ struct DisplayClock {
     int64_t given; // the presentation time given to its swap (0: none)
     int64_t queued; // when its refresh was chosen (queue_picture; 0: not queued): the LATE cause
     bool middle;
+    int64_t margin; // the actual scheduling margin, also for interpolated pictures
   };
   // The frame of the picture about to be swapped and its gap, set by play() before the present.
   uint32_t frame = 0, gap = 0;
@@ -691,6 +700,7 @@ struct DisplayClock {
     bool phase_on = false;
     QueuePhase qp;
     int64_t given = 0;
+    int64_t margin = 0;
     int64_t queued_at = 0; // when queue_picture chose the refresh of the picture about to be swapped
     // In a profiled run, from a new picture's swap ([0]) and from its frame's receive by the app
     // ([1]) to its present time, in kDoneBin steps: the latency a queue adds.
@@ -705,6 +715,9 @@ struct DisplayClock {
   // the last one's on the top, modulo the top's measured refresh, in (-half, +half] of it.
   int64_t panel_sum = 0, panel_min = 0, panel_max = 0;
   uint64_t panel_n = 0;
+  // Source receipt to the top panel, originals and midpoints counted separately.
+  uint32_t pair_hist[2][kDoneBins] = {};
+  uint64_t pair_n[2] = {};
 
   void open(const char* egl_ext) {
     const platform::DisplayTimes times = platform::display_times(egl_ext);
@@ -727,6 +740,7 @@ struct DisplayClock {
   int64_t queue_picture(int i, EGLDisplay display, EGLSurface s) {
     Screen& c = screen[i];
     c.given = 0;
+    c.margin = queue_margin(g_opt.native);
     if (!queue || !c.timing) return 0;
     int64_t v[3] = {};
     if (!platform::compositor_timing(display, s, v)) return 0;
@@ -734,11 +748,8 @@ struct DisplayClock {
     int64_t spacing = i == 0 && g_opt.interpolate ? 1 : picture_spacing(unsigned(g_opt.lever));
     if (g_opt.pace == 1 && c.target != 0) spacing = vblank_spacing(spacing, int64_t(frame - c.target_frame));
     c.queued_at = int64_t(now_ns());
-    // Give the pair a full period at 1x and an extra half at higher resolutions.
-    // The RG DS compositor can replace a late midpoint with its endpoint (#352).
-    int64_t margin = queue_margin(g_opt.native);
-    if (i == 0 && g_opt.interpolate) margin = v[1] + (g_opt.native ? v[1] / 2 : 0);
-    const int64_t t = picture_refresh(c.target, c.queued_at, v[0], v[2], v[1], spacing, margin);
+    c.margin = picture_margin(g_opt.native, i == 0 && g_opt.interpolate, v[1]);
+    const int64_t t = picture_refresh(c.target, c.queued_at, v[0], v[2], v[1], spacing, c.margin);
     if (t == 0 || !platform::present_at(display, s, t - v[1] / 2)) return 0;
     c.target = t, c.given = t - v[1] / 2, c.target_frame = frame;
     return t;
@@ -804,6 +815,8 @@ struct DisplayClock {
       c.latency_n = 0, c.off_sum = 0, c.off_n = 0;
     }
     panel_sum = panel_min = panel_max = 0, panel_n = 0;
+    memset(pair_hist, 0, sizeof pair_hist);
+    pair_n[0] = pair_n[1] = 0;
     late_lines = 0;
     at[0] = at[1] = LateAcc();
     added[0] = added[1] = -1;
@@ -823,7 +836,7 @@ struct DisplayClock {
     added[i] = (c.head + c.count) % kRing;
     c.ring[added[i]] = Picture{id, target, frame, gap, recv, pub, c.latency, LateAcc(),
                                int64_t(now_ns()), target != 0 ? c.given : 0,
-                               target != 0 ? c.queued_at : 0, middle};
+                               target != 0 ? c.queued_at : 0, middle, c.margin};
     ++c.count;
   }
   // Before every swap on screen i, the frame's id, the last two kept (backed_up).
@@ -915,7 +928,12 @@ struct DisplayClock {
     const int64_t from[2] = {p.swap, int64_t(p.recv)};
     for (int k = 0; k < 2; ++k) {
       const int64_t b = t < from[k] ? 0 : (t - from[k]) / kDoneBin;
-      ++c.latency_hist[k][b >= kDoneBins ? kDoneBins - 1 : b];
+      const int bin = b >= kDoneBins ? kDoneBins - 1 : int(b);
+      ++c.latency_hist[k][bin];
+      if (i == 0 && k == 1 && g_opt.interpolate) {
+        ++pair_hist[p.middle][bin];
+        ++pair_n[p.middle];
+      }
     }
     ++c.latency_n;
     if (p.target != 0 && t - p.target <= kRefresh / 2 && p.target - t <= kRefresh / 2)
@@ -1034,7 +1052,7 @@ struct DisplayClock {
     const LateAcc& d = p.d;
     // When its refresh was chosen, which one, and why it missed the one it was due at
     // (ontime::why_late).
-    const int64_t margin = queue_margin(g_opt.native);
+    const int64_t margin = p.margin;
     const ontime::Why why = ontime::why_late(int64_t(p.pub), int64_t(p.recv), p.queued, p.target,
                                              due, p.latency, margin, kRefresh);
     const double target_r =
@@ -1146,6 +1164,12 @@ struct DisplayClock {
           step_at(c.latency_hist[1], c.latency_n, 0.95),
           c.off_n == 0 ? 0.0 : double(c.off_sum) / double(c.off_n) / 1e6,
           (unsigned long long)c.off_n);
+    }
+    if (g_opt.interpolate) {
+      for (int j = 0; j < 2; ++j)
+        LOG("MEASURE top %s: %llu timed, ms from receive p50 %.1f p95 %.1f",
+            j ? "midpoints" : "originals", (unsigned long long)pair_n[j],
+            step_at(pair_hist[j], pair_n[j], 0.50), step_at(pair_hist[j], pair_n[j], 0.95));
     }
     LOG("MEASURE panels: the bottom screen's presents are %+.3f ms after the top's, modulo the "
         "refresh (mean of %llu; from %+.3f to %+.3f ms)",
@@ -2913,12 +2937,13 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     snprintf(preload_list.vpath, sizeof preload_list.vpath, "%s/vertex.keys", shaders);
     snprintf(preload_list.fpath, sizeof preload_list.fpath, "%s/fragment.keys", shaders);
     preload_list.nold = preload_keys_read(preload_list.path, preload_list.old, kPreloadKeys);
-    if (g_opt.preload != 0) {
+    if (g_opt.preload && !(pipeline::levers & pipeline::kLeverSeparable)) {
       const uint64_t t0 = now_ns();
       g_preload_stopped = false, g_preload_avail_kb = 0;
       const bool bounded = g_opt.preload_reserve_mb > 0;
-      const uint32_t held = fshader::preload(preload_list.old, preload_list.nold,
-                                             bounded ? preload_room_left : nullptr);
+      const uint32_t n = g_opt.preload_limit ? std::min(g_opt.preload_limit, preload_list.nold)
+                                             : preload_list.nold;
+      const uint32_t held = fshader::preload(preload_list.old, n, bounded ? preload_room_left : nullptr);
       LOG("shader preload: %u of %u listed pairs loaded before play in %.0f ms", held,
           preload_list.nold, double(now_ns() - t0) / 1e6);
       if (bounded) {
@@ -4336,6 +4361,7 @@ uint64_t start(const Start& a) {
   g_opt.profile_off = a.profile_off;
   g_opt.pace = a.pace;
   g_opt.preload = a.preload;
+  g_opt.preload_limit = a.preload_limit;
   g_opt.preload_reserve_mb = a.preload_reserve_mb;
   g_opt.audio = a.audio, g_opt.audio_hw = a.audio_hw;
   g_opt.stretch = a.stretch;

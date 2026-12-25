@@ -82,6 +82,7 @@ bool skip_present(int rule, uint32_t newer, uint32_t in_row, bool changed, bool 
 int64_t picture_refresh(int64_t last, int64_t now, int64_t deadline, int64_t latency,
                         int64_t period, int64_t spacing, int64_t margin); // app.cpp
 int64_t queue_margin(int native); // app.cpp
+int64_t picture_margin(int native, bool paired, int64_t period); // app.cpp
 int64_t picture_spacing(unsigned lever); // app.cpp
 int64_t vblank_spacing(int64_t spacing, int64_t distance); // app.cpp, Start::pace 1
 bool top_fills_panel(unsigned lever); // app.cpp
@@ -2770,6 +2771,13 @@ int main(int argc, char** argv) {
          now + 3000000, L, P, now + 3000000 + 2 * P + L, 20000000},
         {"margin 0, the composition now: that one", 0, now, now, L, P, now + L, 0},
     };
+    check(picture_margin(0, true, 16650000) == 11100000 &&
+              picture_margin(1, true, 16650000) == 24975000 &&
+              picture_margin(2, true, 16650000) == 24975000 &&
+              picture_margin(0, true, 5000000) == queue_margin(0) &&
+              picture_margin(0, false, 16650000) == queue_margin(0) &&
+              picture_margin(2, false, 16650000) == queue_margin(2),
+          "top pair margin, scaled margin or unpaired minimum");
     check(queue_margin(0) == 4000000 && queue_margin(1) == 4000000 && queue_margin(3) == 4000000 &&
               queue_margin(2) == 11000000,
           "the queue margin is not 4 ms except 11 ms at --ei native 2");

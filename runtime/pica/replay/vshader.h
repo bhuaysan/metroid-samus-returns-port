@@ -29,7 +29,7 @@ class Cache {
   // a shader of its own in the cache.
   uint32_t get(const pica::Gpu& gpu, const pica::VshConfig& v, uint32_t* shader,
                uint32_t* inputs, uint32_t instances = 0);
-  // How many programs were translated and compiled.
+  // How many configurations were translated (some may share a shader).
   uint32_t size() const { return n_; }
   // With `lazy` set (fshader.h set_binary_dir), get() gives the shader object its source but does
   // not compile it; ensure_compiled() does, once, when a program has to be linked from source.
@@ -47,7 +47,7 @@ class Cache {
     uint64_t key;
     uint32_t shader, inputs;
     uint64_t source_hash;
-    bool compiled;
+    bool compiled, alias;
     uint32_t instances;
   };
   bool lazy_ = false;

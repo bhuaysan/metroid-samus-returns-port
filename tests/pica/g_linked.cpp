@@ -85,6 +85,16 @@ struct Runner {
     pica::VshConfig v;
     CHECK(pica::vsh_config(g, &v) == pica::kNumRegs);
     CHECK(vc.get(g, v, &base_shader, &inputs) == pica::kNumRegs);
+    if (fshader::binary_dir_set()) {
+      // No loop in this program. A new configuration with identical GLSL
+      // must reuse the shader (and therefore the already loaded linked pair).
+      ++v.ints[0][0];
+      uint32_t alias = 0, used = 0;
+      CHECK(vc.get(g, v, &alias, &used) == pica::kNumRegs);
+      CHECK(alias == base_shader && used == inputs && vc.size() == 2);
+      CHECK(vc.get(g, v, &alias, &used) == pica::kNumRegs && alias == base_shader);
+      --v.ints[0][0];
+    }
     slots = vshader::instance_slots();
     if (slots != 0) {
       CHECK(vc.get(g, v, &variant_shader, &inputs, slots) == pica::kNumRegs);

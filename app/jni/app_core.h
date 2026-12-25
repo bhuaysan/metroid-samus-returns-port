@@ -167,12 +167,12 @@ struct Start {
   // paced by the audio stream); the Linux app gives 1 (no sink yet).
   int pace;
   // 1: the linked pairs of the shader cache's preload.keys are loaded before the guest starts
-  // (preload_keys.h, fshader.h preload), 0: each when a draw first needs it. Android gives 0; the
-  // Linux app gives 1.
+  // (preload_keys.h, fshader.h preload), 0: each when a draw first needs it. Android Vulkan and
+  // Linux use this with linked pairs.
   int preload;
+  uint32_t preload_limit; // number of recent keys to try, 0 for the complete list
   // With preload: the pairs are loaded only while /proc/meminfo's MemAvailable is at least this
-  // many MB (preload_keys.h preload_room), 0: every listed pair. Android gives 0; the Linux app
-  // sets it.
+  // many MB (preload_keys.h preload_room), 0: no memory bound.
   int preload_reserve_mb;
 };
 

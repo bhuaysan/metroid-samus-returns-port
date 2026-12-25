@@ -1,7 +1,6 @@
-// A second TextureCopy of a buffer that has not changed makes no pass (runtime/pica/replay/
-// targets.cpp, texture_copy, #277): into the same destination nothing is done in GL, into another
-// the first copy's texture is copied, and both destinations get the bytes of the CPU's copy. After
-// a draw the copy is a pass again. A 240x320 buffer at 1x as rows of tiles.
+// Copy an unchanged colour buffer twice. Only vkgl at 1x copies the live target directly.
+// All other paths use a pass. Reusing the destination takes no GL work, and a second
+// destination copies the first snapshot. Check both snapshots against the CPU path.
 #include <GLES3/gl32.h>
 #include <stdlib.h>
 
@@ -48,23 +47,17 @@ void copy(targets::Targets& t, uint32_t dst) {
   CHECK(done);
 }
 
-// The reductions made so far, from the line of the copies in GL.
-int passes() {
+int count(const char* label) {
   static char line[512];
   profile::format_tally(line, sizeof line, profile::kGlCopies);
-  const char* at = strstr(line, " x TextureCopy pass ");
+  const char* at = strstr(line, label);
   if (at == nullptr) return 0;
   while (at > line && at[-1] >= '0' && at[-1] <= '9') --at;
   return atoi(at);
 }
 
-}  // namespace
-
-int main() {
-  const char* why = "";
-  const bool opened = headless::open(&why);
-  if (!opened) printf("no GLES 3.2 context: %s\n", why);
-  CHECK(opened);
+void exercise(bool scaled) {
+  targets::native_screens = scaled;
   profile::reset();
   profile::on = true;
   for (uint32_t i = 0; i < kBytes; ++i) mem(kColour)[i] = uint8_t(i * 11);
@@ -76,12 +69,21 @@ int main() {
   paint(1.0f);
   put(g, 0x111, 1);
 
-  const int before = passes();
+#ifdef MSR_VULKAN
+  const bool direct = !scaled;
+#else
+  const bool direct = false;
+#endif
+  auto snapshots = [&](int expected) {
+    CHECK(count(" x TextureCopy pass ") == (direct ? 0 : expected));
+    CHECK(count(" x TextureCopy direct ") == (direct ? expected : 0));
+  };
   copy(t, kOne);
-  CHECK(passes() == before + 1);
+  snapshots(1);
   copy(t, kOne);
   copy(t, kTwo);
-  CHECK(passes() == before + 1);
+  snapshots(1);
+  CHECK(count(" x TextureCopy from another ") == 1);
   CHECK(t.sync(kOne, kBytes, false));
   CHECK(t.sync(kTwo, kBytes, false));
   CHECK(memcmp(mem(kOne), mem(kTwo), kBytes) == 0);
@@ -91,16 +93,27 @@ int main() {
   pica::texture_copy(kCopy, mem(kColour), cpu);
   CHECK(memcmp(mem(kOne), cpu, kBytes) == 0);
 
-  // Drawn into again: the copy is a pass again, and holds the new texels.
+  // After a draw a fresh snapshot must hold the new texels.
   CHECK(t.bind(g) == pica::kNumRegs);
   paint(0.0f);
   put(g, 0x111, 1);
-  const int after = passes();
   copy(t, kOne);
-  CHECK(passes() == after + 1);
+  snapshots(2);
   CHECK(t.sync(kOne, kBytes, false));
   CHECK(memcmp(mem(kOne), cpu, kBytes) != 0);
   CHECK(t.finish());
   CHECK(glGetError() == GL_NO_ERROR);
+}
+
+}  // namespace
+
+int main() {
+  const char* why = "";
+  const bool opened = headless::open(&why);
+  if (!opened) printf("no GLES 3.2 context: %s\n", why);
+  CHECK(opened);
+  exercise(false);
+  exercise(true);
+  targets::native_screens = false;
   return pass("target_copy_again");
 }

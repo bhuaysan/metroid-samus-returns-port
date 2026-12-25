@@ -16,8 +16,8 @@
 #include <unistd.h>
 
 // ASSUMPTION: 256 pairs cover what a player's recent scenes draw; flips if a run's load log still
-// shows "linked" loads of keys an earlier run took. How many listed keys are loaded is bounded
-// by free memory through preload_room, not by this list's length.
+// shows "linked" loads of keys an earlier run took. The preload can stop early for free
+// memory (preload_room) or a startup limit, without truncating the saved list.
 constexpr uint32_t kPreloadKeys = 256;
 
 // `meminfo` (/proc/meminfo) has a "MemAvailable:" line followed by a number of kB
