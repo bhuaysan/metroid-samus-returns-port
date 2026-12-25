@@ -72,6 +72,10 @@ linear heap after applying every MEMORY record in order, then the last line.
              offset * w runs 0 to 1 across the buffer where the Z depth scale * z / w + offset
              runs 0 to 0.5; DIR/want-bottom.png as computed here (the table read at each pixel
              centre's clamped W depth, with Z flip on the second half)
+  overlaps   frame 2 draws into ten pairs in five disjoint regions, one each for the five kinds
+             of overlap (resized, colour-same, depth-same, crossed, partial), with no writes
+             marked changed: pica-replay frames counts a drop for resized, crossed and partial
+             once; colour-same and depth-same name a held buffer again and drop nothing
   cull       the same as triangle with FACECULLING_CONFIG 1, "Front Face (Counter Clockwise)"
              (3dbrew), and the second triangle's indices in the other order: the first runs
              counter-clockwise in the window's axes (x right, y up the rows) and is culled, the
@@ -396,6 +400,22 @@ TRI_SETUP = [(0x117, 0x2), (0x116, 0x3), (0x11B, 0), (0x11E, 0x0113F0F0), (0x06E
 
 # 'cull': the indices of 'triangle' with the second triangle's order reversed (3, 5, 4).
 CULL_ORDER = [0, 1, 2, 3, 5, 4]
+
+# The pairs of 'overlaps', each (width, height, colour address, depth address) in VRAM, two per
+# region: the second meets the first in one kind of overlap (resized, colour-same, depth-same,
+# crossed, partial); in colour-same and depth-same it names a held buffer again, which stays.
+OVERLAP_PAIRS = [
+    (16, 16, 0x18010000, 0x18011000),
+    (16, 8, 0x18010000, 0x18011000),    # resized
+    (16, 16, 0x18020000, 0x18022000),
+    (16, 16, 0x18020000, 0x18023000),   # colour-same
+    (16, 16, 0x18030000, 0x18032000),
+    (16, 16, 0x18033000, 0x18032000),   # depth-same
+    (16, 16, 0x18040000, 0x18041000),
+    (16, 8, 0x18042000, 0x18040200),    # crossed
+    (16, 16, 0x18050000, 0x18051000),
+    (16, 16, 0x18050200, 0x18052000),   # partial
+]
 
 
 def rasterize(vram, order=range(6), cull_ccw=False):
@@ -1489,6 +1509,30 @@ def frames(kind):
             f3 = [ranged(MEMORY, L + 0x3000, counter(0x1000, 11)),
                   gx(0x01000104, L + 0x3000, BOTTOM_IN, 0x1000, 0, 0, 0x8), (FBINFO, info),
                   (FBINFO, info)]
+    if kind == 'overlaps':
+        setup = []
+        for reg, value in TRI_SETUP:
+            if (reg, value) == (0x227, 0x88000500):
+                break  # before the first draw: keep the state, add one draw per pair
+            if reg in (0x112, 0x113, 0x114, 0x115):
+                value = 0  # nothing changed by a draw, so a bind may move without a FLUSH
+            setup.append((reg, value))
+        for w, h, colour, depth in OVERLAP_PAIRS:
+            dim = 1 << 24 | (h - 1) << 12 | w
+            setup += [(0x11E, dim), (0x06E, dim), (0x11D, colour >> 3), (0x11C, depth >> 3),
+                      (0x227, 0x88000500), (0x25F, 1), (0x22F, 1), (0x231, 1)]
+        tri = words(*[w for reg, value in setup for w in (value, 0x000F0000 | reg)], *FIN)
+        verts = b''.join(struct.pack('<8f', x / 120 - 1, y / 160 - 1, -0.5, 1, r, g, b, 1)
+                         for x, y, r, g, b in TRI_VERTICES)
+        indices = words(0x00010000, 0x00030002, 0x00050004, 0)
+        f2 = [ranged(MEMORY, V + 0x4000, verts),
+              ranged(MEMORY, L + 0x500, indices),
+              gx(0x01000105, L + 0x600, len(tri)),
+              ranged(MEMORY, L + 0x600, tri),
+              gx(0x01000101, L + 0x600, len(tri)),
+              ranged(LIST, L + 0x600, tri),
+              (FBINFO, fb)]
+        f3 = [(FBINFO, fb)]
     if kind == 'w-buffer':
         setup = wbuffer_setup()
         tri = words(*[w for reg, value in setup for w in (value, 0x000F0000 | reg)], *FIN)
@@ -1750,7 +1794,7 @@ def expected(fr, kind, directory):
 
 def main(argv):
     kinds = ('end', 'draw', 'triangle', 'cull', 'textured', 'border', 'wrap4', 'fragment', 'combiner', 'w-buffer', 'depthmap-mode',
-             'mask', 'equation', 'repeats', 'fog', 'w-buffer-fog', 'orient', 'transfer', 'rgba4',
+             'mask', 'equation', 'repeats', 'fog', 'w-buffer-fog', 'overlaps', 'orient', 'transfer', 'rgba4',
              'rgba8x2', 'screens',
              'crop-height', 'fbinfo', 'fbload', 'screens-ab', 'fbinfo-dma3-linear', 'fbinfo-ab-bottom',
              'texcopy', 'texcopy-flags', 'texcopy-fbinfo', 'texcopy-overlap', 'texcopy-alpha',

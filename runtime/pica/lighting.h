@@ -31,7 +31,11 @@ constexpr uint32_t light_reg(uint32_t id) { return 0x140 + 0x10 * id; }
 // pica_light[16]` (combiner_glsl()). Where source 2 is read, `spec[2k]` holds the same light's
 // SPECULAR0 colour (R, G, B, then 1.0 if its geometric factor 0 is on, else 0) and
 // `spec[2k + 1]` its SPECULAR1 colour (the same with geometric factor 1): `uniform vec4
-// pica_spec[16]`.
+// pica_spec[16]`. A positional light's `light[2k]` holds its position and 1.0 in w instead of
+// the unit vector. Where kLitPoint, `atten[2k]` holds light k's distance attenuation (bias,
+// scale, 1.0 where it is on, else 0; 0) and `atten[2k + 1]` the ambient colour of an attenuated
+// light (R, G, B; else 0), which is then not part of `ambient`: `uniform vec4 pica_atten[16]`;
+// and `da_lut` the attenuation table the attenuated lights share.
 constexpr uint32_t kMaxLights = 8;
 
 // What of the lighting a draw's fragment shader computes (lighting_setup()'s result, part of the
@@ -44,9 +48,10 @@ constexpr uint32_t kMaxLights = 8;
 // kLitFresnel, source 1 is read with Fresnel selector 1 and the primary alpha is the Fresnel
 // table at the selector1 input (else it stays 1.0), its input selector (0-3) in bits
 // kLitFrSelShift, kLitFrAbs its abs flag on (unsigned indexing), its scale code in bits
-// kLitFrScaleShift (0-3, 6, 7); kLitPositional, the single light whose vector a Fresnel input
-// reads is positional, so its light vector is computed from the fragment's view position
-// (lighting_colours()).
+// kLitFrScaleShift (0-3, 6, 7); kLitPositional, some light whose vector is read is positional,
+// so its light vector is computed from the fragment's view position (lighting_colours());
+// kLitPoint, some light that adds a colour term is positional, so its terms can carry distance
+// attenuation.
 enum : uint32_t {
   kLitPrimary = 1u << 0,
   kLitSecondary = 1u << 1,
@@ -64,6 +69,7 @@ enum : uint32_t {
   kLitFrAbs = 1u << 20,
   kLitFrScaleShift = 21,
   kLitPositional = 1u << 24,
+  kLitPoint = 1u << 25,
 };
 constexpr uint32_t lit_selector(uint32_t shape) { return shape >> kLitSelShift & 7; }
 constexpr uint32_t lit_bump_unit(uint32_t shape) { return shape >> kLitBumpUnitShift & 3; }
@@ -75,8 +81,7 @@ float lit_scale(uint32_t shape);
 float lit_fr_scale(uint32_t shape);
 // Whether the fragment shader of `shape` reads the view vector (vertex output semantics
 // 0x12-0x14): the D0 input N . H, V . H or N . V, a geometric factor (through H), a Fresnel
-// input N . H, V . H or N . V (which requires source 1 read), or a positional light whose light
-// vector a Fresnel input reads.
+// input N . H, V . H or N . V (which requires source 1 read), or a positional light.
 constexpr bool lit_needs_view(uint32_t shape) {
   if ((shape & kLitPositional) != 0) return true;
   if ((shape & kLitSecondary) != 0 &&
@@ -90,11 +95,11 @@ constexpr bool lit_needs_quat(uint32_t shape) { return (shape & kLitFresnel) != 
 
 // Whether the lighting registers select only what runtime/pica implements of the fragment
 // colours the combiner reads (`primary`: source 1; `secondary`: source 2): the primary colour
-// as the global ambient colour plus, per enabled light, its ambient colour and, for a
-// directional light, its diffuse colour times the one-sided diffuse factor, its alpha the Fresnel
-// FR table at selector 1 under one light (or 1.0); the secondary colour as, per directional
-// light, specular0 times D0 (or 1.0) plus specular1, each with its geometric factor when on,
-// under clamp highlights when on; the normal from the quaternion, or from a normal map's texel
+// as the global ambient colour plus, per enabled light, its ambient colour and its diffuse
+// colour times the one-sided diffuse factor, its alpha the Fresnel
+// FR table at selector 1 under one light (or 1.0); the secondary colour as, per light, specular0 times D0 (or 1.0) plus specular1, each with its geometric factor when on,
+// under clamp highlights when on; a positional light's terms scaled by its distance
+// attenuation when on; the normal from the quaternion, or from a normal map's texel
 // rotated by it (lighting_colours()); nothing else that could change either enabled. Returns
 // kNumRegs, else the register to stop at with `*why` its reason (a static string, put after the
 // register's name in the STOP line), or nullptr for a bit or value the pages do not list. Called
@@ -106,23 +111,27 @@ uint32_t lighting_check(const Gpu& gpu, bool primary, bool secondary, const char
 // LIGHTING_AMBIENT's and every enabled light's AMBIENT channel (8 bits each, 0xFF = 1.0),
 // clamped to 1.0, A 1.0; into `light` and `spec` the lights (kMaxLights above); into `lut` the D0
 // table's 256 entries, each its 24-bit word as a float (exact), where kLitD0; into `fr_lut` the
-// FR table's (table 3) entries likewise, where kLitFresnel. Returns the shape (kLitPrimary ...).
+// FR table's (table 3) entries likewise, where kLitFresnel; into `atten` and `da_lut` the
+// distance attenuation (kMaxLights above). Returns the shape (kLitPrimary ...).
 uint32_t lighting_setup(const Gpu& gpu, bool primary, bool secondary, float ambient[4],
                         float light[2 * kMaxLights][4], float spec[2 * kMaxLights][4],
-                        float lut[256], float fr_lut[256]);
+                        float lut[256], float fr_lut[256], float atten[2 * kMaxLights][4],
+                        float da_lut[256]);
 
 // One fragment's colours from lighting_setup()'s results and the fragment's interpolated inputs:
 // `quat` the quaternion (x, y, z, w as the vertex outputs carry it), `view` the view vector
 // (read where lit_needs_view()), `bump` the bump unit's texel (R, G, B in 0..1; read where
 // kLitBump). `primary`: the ambient plus each light's diffuse colour times
 // max(L . N, 0), clamped to 1.0, A the Fresnel value where kLitFresnel, else 1.0; `secondary`
-// (where kLitSecondary): the sum of each light's specular terms, clamped, A 1.0. The reference
+// (where kLitSecondary): the sum of each light's specular terms, clamped, A 1.0. `atten` and
+// `da_lut` are read where kLitPoint. The reference
 // evaluator of combiner_glsl()'s lighting.
 void lighting_colours(uint32_t shape, const float ambient[4],
                       const float light[2 * kMaxLights][4], const float spec[2 * kMaxLights][4],
                       const float lut[256], const float fr_lut[256], const float quat[4],
                       const float view[3], const float bump[3], float primary[4],
-                      float secondary[4]);
+                      float secondary[4], const float atten[2 * kMaxLights][4] = nullptr,
+                      const float da_lut[256] = nullptr);
 
 // lighting_colours()'s primary colour alone.
 void lighting_fragment(const float ambient[4], const float light[2 * kMaxLights][4],

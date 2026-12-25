@@ -18,7 +18,15 @@
 //       from..to whose two screens are loaded prints "frame <k> top <crc32> bottom <crc32>": the
 //       crc32 of each screen's RGBA pixels as replay's PNG of that frame holds them (screen_shown;
 //       each a read-back, so time runs without `digest`), so two builds' pictures are compared at
-//       every frame. Then "pica-replay: frames <from>-<to>: draws ..." (profile.h,
+//       every frame. Without `digest` each frame whose screens may have changed takes both
+//       screens' textures as the app's present does (session_screen_texture). Then
+//       "pica-replay: frames <from>-<to>: stages, ms (entered): ..." (every stage of profile.h,
+//       and the pictures counted), "... read-backs: ...", "... cpu transfers: ..." and "...
+//       screen loads: ..." and "... copies in GL: ..." (profile.h, format_tally), "... copies in GL
+//       per picture: <n>". Then "pica-replay: frames <from>-<to>: loads ..." (profile.h, format_loads):
+//       the render-target loads by cause with their colour and depth bytes, "pica-replay: frames
+//       <from>-<to>: overlaps ..." (profile.h, format_overlaps): the overlap drops by kind and
+//       the most frequent pairs, and "pica-replay: frames <from>-<to>: draws ..." (profile.h,
 //       format_changes): per draw what changed since the draw before. Its last line is the
 //       replay's (END, STOP).
 //   pica-replay digest <capture-dir> [--save <frame> <renderer.bin>] [--load <renderer.bin>]
@@ -63,10 +71,12 @@
 
 #include "egl.h"
 #include "fshader.h"
+#include "once_run.h"
 #include "pairlink.h"
 #include "pipeline.h"
 #include "png.h"
 #include "profile.h"
+#include "record_ahead.h"
 #include "replay.h"
 #include "targets.h"
 
@@ -167,6 +177,13 @@ int compare(char** argv) {
   return code;
 }
 
+void plan_ahead(Session* session, RecordAhead* ahead, FILE* data, FILE* index,
+                const uint8_t* frame, uint32_t size, uint32_t k) {
+  ahead->before(data, index, frame, size, k, [&](const uint8_t* r, uint32_t n, uint32_t j) {
+    session_plan_ahead(session, r, n, j);
+  });
+}
+
 // pica-replay frames: the recording through a Session, frames from..to timed.
 int frames(char** argv, int argc) {
   uint32_t from, to;
@@ -188,12 +205,16 @@ int frames(char** argv, int argc) {
   if (!headless::open(&why)) return fail("EGL", why);
   Session* session = session_open();
   if (session == nullptr) return fail("session", "out of memory");
+  if (once::plan_thread) session_plan_thread(session);
+  RecordAhead ahead;
   uint8_t entry[16];
   uint8_t* frame = nullptr;
   static uint8_t shown[400 * 240 * 4];  // a screen as its PNG holds it (screen_shown)
   uint32_t k = 0;
   int code = 0;
   uint64_t t0 = 0, t1 = 0;
+  uint32_t changes = 0, pictures = 0;
+  once::Counts was, now;  // draw-once before frame `from` and after frame `to`
   // The records' own checks are session_frame()'s; the index is read in order (replay() checks
   // the offsets, and this mode is for recordings replay() has read).
   if (fread(entry, 1, 16, index) != 16) code = fail(argv[2], "index.bin has no header");
@@ -208,19 +229,37 @@ int frames(char** argv, int argc) {
       break;
     }
     frame = grown;
-    if (k == from) profile::reset(), t0 = profile::now_ns();
+    if (k == from) profile::reset(), t0 = profile::now_ns(), was = session_once_counts(session);
+    if (once::plan_thread) plan_ahead(session, &ahead, data, index, frame, size, k);
     profile::on = k >= from && k <= to;
     const int r = session_frame(session, frame, size, k, nullptr);
-    profile::on = false;
-    if (k == to) t1 = profile::now_ns();
     if (r != 0) {
+      profile::on = false;
       printf("%s\n", session_line(session));
       code = r == 3 ? 3 : 2;
       break;
     }
+    // The app presents a frame whose screens may have changed, each screen from its GL texture
+    // (app.cpp): so here, without the present, so that what that costs is counted too.
+    if (session_screen_changes(session) != changes) {
+      changes = session_screen_changes(session);
+      if (profile::on) ++pictures;
+      for (int i = 0; i < 2 && !digest; ++i) {
+        uint32_t rows;
+        if (session_screen_loaded(session, i) &&
+            session_screen_texture(session, i, &rows) == 0) {
+          printf("%s\n", session_line(session));
+          code = 2;
+        }
+      }
+    }
+    profile::on = false;
+    if (k == to) t1 = profile::now_ns(), now = session_once_counts(session);
+    if (code != 0) break;
     if (digest && k >= from && k <= to && session_screen_loaded(session, 0) &&
         session_screen_loaded(session, 1)) {
       uint32_t crc[2], rows;
+      profile::on = true;  // the digest's own read-backs are counted, under their own name
       for (int i = 0; i < 2; ++i) {
         const uint8_t* p = session_screen(session, i, &rows);
         crc[i] = 0;
@@ -228,6 +267,7 @@ int frames(char** argv, int argc) {
         screen_shown(p, rows, shown);
         crc[i] = png::crc32(shown, size_t(rows) * 240 * 4);
       }
+      profile::on = false;
       printf("frame %u top %08X bottom %08X\n", k, crc[0], crc[1]);
     }
   }
@@ -248,9 +288,42 @@ int frames(char** argv, int argc) {
            double(ns[kTexUpload]) / 1e6, (unsigned long long)count[kTexUpload],
            draws ? 1000.0 * ms_draw / double(draws) : 0.0, (unsigned long long)t0,
            (unsigned long long)t1);
-    char changed[1024];
+    static const char* const kStage[] = {"parse",      "draw",          "flush",       "load",
+                                         "gpu-wait",   "read-colour",   "detile-colour",
+                                         "depth-pass", "detile-depth",  "transfer",    "shader",
+                                         "texture",    "draw-arrays",   "draw-config", "draw-gl"};
+    static_assert(sizeof kStage / sizeof kStage[0] == kStages);
+    printf("pica-replay: frames %u-%u: stages, ms (entered):", from, to);
+    for (int i = 0; i < kStages; ++i)
+      printf(" %s %.1f (%llu)", kStage[i], double(ns[i]) / 1e6, (unsigned long long)count[i]);
+    printf("; %u pictures, %llu source tiles uploaded\n", pictures,
+           (unsigned long long)gl_source_tiles);
+    for (int i = 0; i < kTallies; ++i) {
+      char line[8192];
+      format_tally(line, sizeof line, static_cast<Tally>(i));
+      printf("pica-replay: frames %u-%u: %s\n", from, to, line);
+    }
+    printf("pica-replay: frames %u-%u: copies in GL per picture: %.2f\n", from, to,
+           pictures != 0 ? double(tally(kGlCopies)) / pictures : 0.0);
+    char load_line[512], overlap_line[1024], changed[1024];
+    format_loads(load_line, sizeof load_line);
+    printf("pica-replay: frames %u-%u: %s\n", from, to, load_line);
+    format_overlaps(overlap_line, sizeof overlap_line);
+    printf("pica-replay: frames %u-%u: %s\n", from, to, overlap_line);
     format_changes(changed, sizeof changed);
     printf("pica-replay: frames %u-%u: draws %s\n", from, to, changed);
+    const auto n = [&](uint64_t once::Counts::* f) {
+      return (unsigned long long)(k > to ? now.*f - was.*f : 0);
+    };
+    printf("pica-replay: frames %u-%u: once walked %llu planned %llu refused %llu draws %llu "
+           "left out %llu restores %llu swaps %llu in memory %llu redirects %llu left owed %llu "
+           "numbering ms %.1f waited ms %.1f differ %llu\n",
+           from, to, n(&once::Counts::frames), n(&once::Counts::planned), n(&once::Counts::refused),
+           n(&once::Counts::draws), n(&once::Counts::skipped), n(&once::Counts::restores),
+           n(&once::Counts::swaps), n(&once::Counts::by_memory), n(&once::Counts::redirects),
+           n(&once::Counts::owed),
+           double(n(&once::Counts::ns)) / 1e6, double(n(&once::Counts::wait_ns)) / 1e6,
+           n(&once::Counts::differ));
     if (k <= to) printf("pica-replay: FAIL the recording has %u frames\n", k), code = 2;
     else printf("pica: END after %u frames\n", k);
   }
@@ -293,6 +366,8 @@ int digest(int argc, char** argv) {
   Session* session = load != nullptr ? session_open_state(load, &first) : session_open();
   if (session == nullptr) return fail("session", load != nullptr ? session_line(nullptr) : "out of memory");
   if (load != nullptr) printf("pica-replay: state loaded from %s: frame %u\n", load, first);
+  if (once::plan_thread) session_plan_thread(session);
+  RecordAhead ahead;
   uint8_t entry[16];
   uint8_t* frame = nullptr;
   static uint8_t shown[400 * 240 * 4];
@@ -327,6 +402,7 @@ int digest(int argc, char** argv) {
       break;
     }
     frame = grown;
+    if (once::plan_thread) plan_ahead(session, &ahead, data, index, frame, size, k);
     const int r = session_frame(session, frame, size, k, nullptr);
     if (r != 0) {
       printf("%s\n", session_line(session));
@@ -415,6 +491,13 @@ int main(int argc, char** argv) {
       }
     });
   }
+  // Every draw made (pipeline.h kLeverBothEyes); the default draws buffers of equal content once.
+  if (const char* l = getenv("PICA_REPLAY_PLAN_CHECK"); l != nullptr && strcmp(l, "1") == 0)
+    once::plan_check = true;
+  if (const char* l = getenv("PICA_REPLAY_AHEAD"); l != nullptr && strcmp(l, "1") == 0)
+    once::plan_thread = true;
+  if (const char* l = getenv("PICA_REPLAY_BOTH"); l != nullptr && strcmp(l, "1") == 0)
+    pipeline::levers |= pipeline::kLeverBothEyes;
   // One held draw at a time (pipeline.h kLeverSingle); the default holds several.
   if (const char* l = getenv("PICA_REPLAY_SINGLE"); l != nullptr && strcmp(l, "1") == 0)
     pipeline::levers |= pipeline::kLeverSingle;

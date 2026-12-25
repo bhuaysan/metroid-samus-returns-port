@@ -138,30 +138,36 @@ Bytes zsi(const Bytes& m) {
 }
 
 // A SHBIN with one vertex executable: MOV o0-o2 from v0-v2, END; outputs position (o0, xyzw),
-// colour (o1, xyzw), texcoord0 (o2, xy) and texcoord0w (o2, z).
-Bytes shbin() {
+// colour (o1, xyzw), texcoord0 (o2, xy) and texcoord0w (o2, z). `lit`: also MOV o3, o4 from v3,
+// v4, the quaternion (o3, xyzw) and the view vector (o4, xyz), which a lit material's lights read.
+Bytes shbin(bool lit = false) {
   Bytes b(0x10, 0);
   memcpy(b.data(), "DVLB", 4);
   p32(b, 4, 1);
   const size_t dvlp = 0xC;
+  const uint32_t n = lit ? 6 : 4;  // instructions; the descriptor and the DVLE follow them
   b.resize(dvlp + 0x28);
   memcpy(b.data() + dvlp, "DVLP", 4);
   const uint32_t code[] = {vt::f1(vt::kMov, vt::o(0), vt::v(0), 0, 0),
                            vt::f1(vt::kMov, vt::o(1), vt::v(1), 0, 0),
-                           vt::f1(vt::kMov, vt::o(2), vt::v(2), 0, 0), vt::kEnd};
-  p32(b, dvlp + 0x8, 0x28), p32(b, dvlp + 0xC, 4);
-  for (int i = 0; i < 4; ++i) p32(b, dvlp + 0x28 + 4 * i, code[i]);
-  p32(b, dvlp + 0x10, 0x38), p32(b, dvlp + 0x14, 1);
-  p32(b, dvlp + 0x38, vt::desc(vt::kAll)), p32(b, dvlp + 0x3C, 0xF);
-  const size_t e = dvlp + 0x40;
+                           vt::f1(vt::kMov, vt::o(2), vt::v(2), 0, 0),
+                           vt::f1(vt::kMov, vt::o(3), vt::v(3), 0, 0),
+                           vt::f1(vt::kMov, vt::o(4), vt::v(4), 0, 0), vt::kEnd};
+  const uint32_t at = 0x28 + 4 * n;
+  p32(b, dvlp + 0x8, 0x28), p32(b, dvlp + 0xC, n);
+  for (uint32_t i = 0; i < n; ++i) p32(b, dvlp + 0x28 + 4 * i, code[i + 1 == n ? 5 : i]);
+  p32(b, dvlp + 0x10, at), p32(b, dvlp + 0x14, 1);
+  p32(b, dvlp + at, vt::desc(vt::kAll)), p32(b, dvlp + at + 4, 0xF);
+  const size_t e = dvlp + at + 8;
   p32(b, 8, uint32_t(e));
   b.resize(e + 0x40);
   memcpy(b.data() + e, "DVLE", 4);
   p8(b, e + 6, 0);
   p32(b, e + 0x8, 0), p32(b, e + 0xC, 3);
-  p32(b, e + 0x28, 0x40), p32(b, e + 0x2C, 4);
-  const uint16_t outs[4][4] = {{0, 0, 0xF, 0}, {2, 1, 0xF, 0}, {3, 2, 0x3, 0}, {4, 2, 0x4, 0}};
-  for (int i = 0; i < 4; ++i)
+  p32(b, e + 0x28, 0x40), p32(b, e + 0x2C, n);
+  const uint16_t outs[6][4] = {{0, 0, 0xF, 0}, {2, 1, 0xF, 0}, {3, 2, 0x3, 0},
+                               {4, 2, 0x4, 0}, {1, 3, 0xF, 0}, {8, 4, 0x7, 0}};
+  for (uint32_t i = 0; i < n; ++i)
     for (int k = 0; k < 4; ++k) p16(b, e + 0x40 + 8 * i + 2 * k, outs[i][k]);
   return b;
 }
@@ -415,10 +421,44 @@ void lit_materials() {
   CHECK(l.config0[3] == 0xDEADBEEF && l.config1[3] == 0xDEADBEEF);
 }
 
+// A lit material that reads source 1 is listed twice over: with the scene's lights directional
+// and with a positional one, whose program reads the view vector and the attenuation table.
+// Without the quaternion and view outputs (shbin()) there is no such program.
+void point_programs() {
+  Mat m = kM1;
+  m.lit = 1;
+  Bytes b = model({m}, kRecs);
+  p16(b, 0x40 + 0xC + 0xDC, 0x84C0), p16(b, 0x40 + 0xC + 0xDE, 0x62C8);
+  for (const bool lit : {true, false}) {
+    char path[] = "/tmp/t_shaderlist-XXXXXX";
+    const int fd = mkstemp(path);
+    CHECK(fd >= 0);
+    unlink(path);
+    const shaderlist::RomFs fs = put_image(fd, image({{"v.shbin", shbin(lit), 0}, {"m.cmb", b, 0}}));
+    shaderlist::List list;
+    char err[160] = "";
+    CHECK(list.make(fs, "/v.shbin", err, sizeof err));
+    uint32_t point = 0;
+    for (uint32_t i = 0; i < list.size(); ++i) {
+      char* src = nullptr;
+      CHECK(list.glsl(i, &src));
+      const bool p = (list[i].c.lit_shape & pica::kLitPoint) != 0;
+      CHECK(p == (strstr(src, "pica_lut_da") != nullptr));
+      point += p;
+      free(src);
+    }
+    // Fog off and on, Z-buffer and W-buffer mode.
+    if (point != (lit ? 4u : 0u)) printf("point programs %u of %u\n", point, list.size());
+    CHECK(point == (lit ? 4u : 0u));
+    close(fd);
+  }
+}
+
 }  // namespace
 
 int main() {
   lit_materials();
+  point_programs();
   Bytes bad(0x40, 0);
   p16(bad, 0x8, 1), p32(bad, 0xC, 0x1000);  // a type table past the end
   const std::vector<File> files = {

@@ -4,6 +4,7 @@
 
 #include <GLES3/gl32.h>
 #include <fcntl.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,13 +15,95 @@ namespace profile {
 namespace {
 int g_current = -1;   // the stage whose time runs now, -1 none
 uint64_t g_since = 0;  // when it last started running
+
+// Every distinct overlap pair seen since reset(), in first-seen order, for the top list.
+OverlapFrequent* g_seen = nullptr;
+int g_seen_n = 0, g_seen_cap = 0;
+
+bool same_overlap_pair(const OverlapPair& a, const OverlapPair& b) {
+  return a.held_colour == b.held_colour && a.held_depth == b.held_depth &&
+         a.held_width == b.held_width && a.held_height == b.held_height &&
+         a.new_colour == b.new_colour && a.new_depth == b.new_depth &&
+         a.new_width == b.new_width && a.new_height == b.new_height;
+}
+
+// Rebuilds overlaps_frequent from g_seen: descending by count, earlier seen first on a tie.
+void update_frequent() {
+  int picked[kOverlapFrequent];
+  overlaps_frequent_n = 0;
+  for (int t = 0; t < kOverlapFrequent; ++t) {
+    int best = -1;
+    for (int i = 0; i < g_seen_n; ++i) {
+      bool used = false;
+      for (int j = 0; j < t; ++j)
+        if (picked[j] == i) used = true;
+      if (used) continue;
+      if (best < 0 || g_seen[i].count > g_seen[best].count) best = i;
+    }
+    if (best < 0) break;
+    picked[t] = best;
+    overlaps_frequent[t] = g_seen[best];
+    overlaps_frequent_n = t + 1;
+  }
+}
+struct TallyList {
+  struct {
+    char key[128];
+    uint64_t n;
+  } entry[kTallyKeys];
+  int used;
+  uint64_t total, lost;
+} g_tally[kTallies];
 }  // namespace
+
+void record(Tally t, const char* format, ...) {
+  if (!on) return;
+  char key[sizeof g_tally[0].entry[0].key];
+  va_list args;
+  va_start(args, format);
+  vsnprintf(key, sizeof key, format, args);
+  va_end(args);
+  TallyList& l = g_tally[t];
+  ++l.total;
+  int i = 0;
+  while (i < l.used && strcmp(l.entry[i].key, key) != 0) ++i;
+  if (i == kTallyKeys) {
+    ++l.lost;
+    return;
+  }
+  if (i == l.used) {
+    memcpy(l.entry[i].key, key, sizeof key);
+    l.entry[i].n = 0;
+    ++l.used;
+  }
+  ++l.entry[i].n;
+}
+
+uint64_t tally(Tally t) { return g_tally[t].total; }
+
+void format_tally(char* buf, unsigned long size, Tally t) {
+  static const char* const kName[kTallies] = {"read-backs", "cpu transfers", "screen loads",
+                                              "loads cleared in GL", "copies in GL"};
+  const TallyList& l = g_tally[t];
+  int at = snprintf(buf, size, "%s: %llu", kName[t], (unsigned long long)l.total);
+  for (int i = 0; i < l.used && at > 0 && size_t(at) < size; ++i)
+    at += snprintf(buf + at, size - size_t(at), "; %llu x %s", (unsigned long long)l.entry[i].n,
+                   l.entry[i].key);
+  if (l.lost != 0 && at > 0 && size_t(at) < size)
+    snprintf(buf + at, size - size_t(at), "; %llu under keys not kept", (unsigned long long)l.lost);
+}
 
 bool on = false, finish = false;
 uint64_t ns[kStages];
 uint64_t count[kStages];
 uint64_t query_ns = 0, query_count = 0;
 DrawChanges changes;
+LoadStat loads[kLoadCauses];
+uint64_t gl_fills = 0, gl_resizes = 0, gl_asides = 0, gl_source_tiles = 0, gl_own_clears = 0,
+         gl_transfer_passes = 0;
+uint64_t overlaps[kOverlapKinds];
+OverlapFrequent overlaps_frequent[kOverlapFrequent];
+int overlaps_frequent_n = 0;
 
 uint64_t tex_slow_ns = 0;
 bool tex_mem_each = false;
@@ -143,11 +226,92 @@ uint64_t now_ns() {
   return uint64_t(t.tv_sec) * 1000000000ull + uint64_t(t.tv_nsec);
 }
 
+void record_load(LoadCause cause, bool depth, uint64_t bytes) {
+  if (!on) return;
+  loads[cause].count++;
+  (depth ? loads[cause].depth_bytes : loads[cause].colour_bytes) += bytes;
+}
+
+void record_overlap(OverlapKind kind, const OverlapPair& pair) {
+  if (!on) return;
+  ++overlaps[kind];
+  int found = -1;
+  for (int i = 0; i < g_seen_n; ++i)
+    if (same_overlap_pair(g_seen[i].pair, pair)) {
+      found = i;
+      break;
+    }
+  if (found >= 0) {
+    ++g_seen[found].count;
+  } else {
+    if (g_seen_n == g_seen_cap) {
+      const int cap = g_seen_cap == 0 ? 16 : g_seen_cap * 2;
+      OverlapFrequent* grown = static_cast<OverlapFrequent*>(
+          realloc(g_seen, size_t(cap) * sizeof *grown));
+      if (grown != nullptr) {
+        g_seen = grown;
+        g_seen_cap = cap;
+      }
+    }
+    if (g_seen_n < g_seen_cap) {
+      g_seen[g_seen_n].pair = pair;
+      g_seen[g_seen_n].count = 1;
+      ++g_seen_n;
+    }
+  }
+  update_frequent();
+}
+
 void reset() {
   memset(ns, 0, sizeof ns);
   memset(count, 0, sizeof count);
+  memset(g_tally, 0, sizeof g_tally);
   query_ns = query_count = 0;
   memset(&changes, 0, sizeof changes);
+  memset(loads, 0, sizeof loads);
+  gl_fills = gl_resizes = gl_asides = gl_source_tiles = gl_own_clears = gl_transfer_passes = 0;
+  memset(overlaps, 0, sizeof overlaps);
+  memset(overlaps_frequent, 0, sizeof overlaps_frequent);
+  overlaps_frequent_n = 0;
+  free(g_seen);
+  g_seen = nullptr;
+  g_seen_n = g_seen_cap = 0;
+}
+
+void format_loads(char* buf, unsigned long size) {
+  static const char* const kName[kLoadCauses] = {"first", "evict", "overlap", "write",
+                                                 "invalidate", "aside"};
+  int at = snprintf(buf, size, "loads:");
+  for (int i = 0; i < kLoadCauses && at > 0 && size_t(at) < size; ++i)
+    at += snprintf(buf + at, size - size_t(at),
+                   "%s %s %llu (%llu colour, %llu depth bytes)", i == 0 ? "" : ",", kName[i],
+                   (unsigned long long)loads[i].count,
+                   (unsigned long long)loads[i].colour_bytes,
+                   (unsigned long long)loads[i].depth_bytes);
+  if (at > 0 && size_t(at) < size)
+    snprintf(buf + at, size - size_t(at), "; fills in GL %llu, resized in GL %llu, set aside in GL %llu",
+             (unsigned long long)gl_fills, (unsigned long long)gl_resizes,
+             (unsigned long long)gl_asides);
+}
+
+void format_overlaps(char* buf, unsigned long size) {
+  static const char* const kName[kOverlapKinds] = {"resized", "colour-same", "depth-same",
+                                                   "crossed", "partial"};
+  int at = snprintf(buf, size, "overlaps:");
+  for (int i = 0; i < kOverlapKinds && at > 0 && size_t(at) < size; ++i)
+    at += snprintf(buf + at, size - size_t(at), "%s %s %llu", i == 0 ? "" : ",", kName[i],
+                   (unsigned long long)overlaps[i]);
+  if (at > 0 && size_t(at) < size)
+    at += snprintf(buf + at, size - size_t(at), "; frequent:%s",
+                   overlaps_frequent_n == 0 ? " none" : "");
+  for (int i = 0; i < overlaps_frequent_n && at > 0 && size_t(at) < size; ++i) {
+    const OverlapPair& p = overlaps_frequent[i].pair;
+    at += snprintf(buf + at, size - size_t(at),
+                   "%s (held 0x%08X 0x%08X %ux%u -> new 0x%08X 0x%08X %ux%u) %llu",
+                   i == 0 ? "" : ",", p.held_colour, p.held_depth, p.held_width, p.held_height,
+                   p.new_colour, p.new_depth, p.new_width, p.new_height,
+                   (unsigned long long)overlaps_frequent[i].count);
+  }
 }
 
 void format_changes(char* buf, unsigned long size) {
@@ -181,7 +345,8 @@ void format_changes(char* buf, unsigned long size) {
   static const char* const kUniform[DrawChanges::kUniformSlots] = {
       "c",    "b",     "depth", "const",     "sampler0", "sampler1",  "sampler2",
       "bias", "border", "border-axes", "fog-colour", "fog-lut", "alpha-ref", "tag-value",
-      "tag-map", "buffer", "lit", "light", "spec", "lut-d0", "lut-fr"};
+      "tag-map", "buffer", "lit", "light", "spec", "lut-d0", "lut-fr",
+      "atten", "lut-da"};
   if (at > 0 && size_t(at) < size)
     at += snprintf(buf + at, size - size_t(at), "; sends c %llu (vec4 %llu span %llu)",
                    (unsigned long long)c.sends[0], (unsigned long long)c.c_vec4,

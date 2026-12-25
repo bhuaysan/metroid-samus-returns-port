@@ -52,8 +52,9 @@ struct Combiner {
                           // normal map's texture unit counts as read, combiner_config())
   float constant[6][4];   // GPUREG_TEXENVi_COLOR as R, G, B, A in 0..1
   // The combiner buffer (source 13). GPUREG_TEXENV_UPDATE_BUFFER bits 8-11 ([0]) and 12-15
-  // ([1]) as bits 0-3: bit k set, stage k+1's RGB (alpha) buffer input is Previous, else the
-  // previous buffer; GPUREG_TEXENV_BUFFER_COLOR as R, G, B, A in 0..1 (combiner_config).
+  // ([1]) as bits 0-3: bit k set, the RGB (alpha) buffer stage k+2 reads is the Previous of stage
+  // k+1, else the buffer stage k+1 read; GPUREG_TEXENV_BUFFER_COLOR as R, G, B, A in 0..1
+  // (combiner_config).
   uint8_t buffer_input[2];
   float buffer_colour[4];
   bool fog;               // the fog follows the stages (fog.h; false here, set by the caller)
@@ -77,7 +78,8 @@ struct Combiner {
   // in `lit_light` and `lit_spec` with the D0 table `lit_lut` and, for Fresnel, the FR table
   // `lit_fr_lut`; what the program computes `lit_shape`; all as lighting_setup() gives them.
   // Uniforms in the GLSL (`uniform vec4 pica_lit`, `pica_light[16]`, `pica_spec[16]`,
-  // `pica_lut_d0[64]`, `pica_lut_fr[64]`), inputs of lighting_colours(). Else false and sources 1
+  // `pica_lut_d0[64]`, `pica_lut_fr[64]`, and where kLitPoint `pica_atten[16]`, `pica_lut_da[64]`,
+  // from `lit_atten` and `lit_da_lut`), inputs of lighting_colours(). Else false and sources 1
   // and 2 read as (0, 0, 0, 0).
   bool lit;
   uint32_t lit_shape;
@@ -86,6 +88,8 @@ struct Combiner {
   float lit_spec[2 * kMaxLights][4];
   float lit_lut[256];
   float lit_fr_lut[256];
+  float lit_atten[2 * kMaxLights][4];
+  float lit_da_lut[256];
 };
 
 // The first register of stage i's five (SOURCE, OPERAND, COMBINER, COLOR, SCALE follow it).
@@ -111,7 +115,9 @@ uint32_t combiner_config(const Gpu& gpu, Combiner* c);
 // pica_light[16]` (lighting.h, kMaxLights) over the interpolated quaternion; source 2 with c.lit
 // the specular terms of the same lights, `uniform vec4 pica_spec[16]` and the D0 table `uniform
 // vec4 pica_lut_d0[64]` (where c.lit_shape uses it); source 1's alpha with kLitFresnel from
-// `uniform vec4 pica_lut_fr[64]`, the FR table, at its input and scale; the result to `out vec4
+// `uniform vec4 pica_lut_fr[64]`, the FR table, at its input and scale; with kLitPoint each
+// positional light's terms scaled by its distance attenuation from `uniform vec4 pica_atten[16]`
+// and the table `uniform vec4 pica_lut_da[64]`; the result to `out vec4
 // pica_colour`. The text depends on `v`, `c` and c.lit_shape but not on the lights' values:
 // those are uniforms.
 // A texture source N calls `vec4 pica_texture<N>()`, which `textures` must define (GLSL text put

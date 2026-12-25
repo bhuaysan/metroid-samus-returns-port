@@ -4,6 +4,8 @@
 
 #include <stdint.h>
 
+#include "once_counts.h"
+
 // The screens to write: at the end of frame `frame`, the top screen's image to `path[0]` and the
 // bottom's to `path[1]` (PNG), as GSP last loaded them from the framebuffer info, turned the way
 // the 3DS held normally shows them (400x240 top, 320x240 bottom), each with the line
@@ -43,6 +45,13 @@ int session_frame(Session* session, const uint8_t* frame, uint32_t size, uint32_
 // or a screen is not loaded.
 bool session_shot(Session* session, const Shot* shot);
 const char* session_line(const Session* session);
+// Draw-once's plans (#262) are made on a thread of their own from now on (#272); before the
+// first frame.
+void session_plan_thread(Session* session);
+// Frame record k, which session_frame() will be given later: its plan is made meanwhile. Call
+// in order, each record as soon as it is there; one too many ahead is ignored. The bytes must
+// stay as they are until session_frame() of frame k has returned, or session_close().
+void session_plan_ahead(Session* session, const uint8_t* frame, uint32_t size, uint32_t k);
 // Screen 0 (top) or 1 (bottom) as GSP last loaded it: *rows rows (400, 320) of 240 pixels of the
 // bytes B, G, R (the framebuffer info's RGB8, stride 0x2D0), or nullptr while no DisplayTransfer
 // has loaded it (or when GL fails writing it to memory, the reason in session_line()). Valid
@@ -69,6 +78,8 @@ uint32_t session_screen_changes(const Session* session);
 // DisplayTransfer's output or a MEMORY record wrote into the framebuffer it shows. Equal at two
 // presents: the screen shows the same picture at both. Draws do not count, as above.
 uint32_t session_screen_changes_of(const Session* session, int screen);
+// What draw-once (once.h, #262; pipeline.h kLeverBothEyes) did in this session's frames.
+const once::Counts& session_once_counts(const Session* session);
 void session_close(Session* session);
 
 // The player's mode, which a caller turns on; every host tool keeps the hard STOP. From this call

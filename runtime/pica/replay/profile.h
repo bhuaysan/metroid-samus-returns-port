@@ -72,7 +72,7 @@ struct DrawChanges {
   // Uniform values sent, by slot (kUniformSlots of them), while `on`; for the float uniforms c
   // (vertex shader): the vec4s that differed from those last sent to that program, and the span
   // from the first such vec4 to the last, summed over the sends.
-  static constexpr int kUniformSlots = 21;
+  static constexpr int kUniformSlots = 23;
   uint64_t sends[kUniformSlots], c_vec4, c_span;
   // Repeats: draws drawn as further instances of a held draw, and the instanced draw calls that
   // drew them.
@@ -83,6 +83,107 @@ extern DrawChanges changes;
 // mergeable <m>, same arrays <s>; call us <mean>; masks <top 6 as hex:count/us>; sends c <n> (vec4
 // <v> span <s>) b <n> ... buffer <n>".
 void format_changes(char* buf, unsigned long size);
+
+// Render-target loads from VRAM (targets.cpp, Targets::bind), one for each buffer loaded (a
+// colour or a depth buffer), by why the surface being filled was free: counted only while `on`,
+// like the stages; reset() clears them.
+enum LoadCause : int {
+  kLoadFirst,       // the surface never held a buffer: first use
+  kLoadEvict,       // all kSurfaces buffers held; the one bound longest ago was evicted
+  kLoadOverlap,     // a held buffer shared bytes with the new pair, not the same buffer, and was
+                    // dropped
+  kLoadWrite,       // a write in sync() dropped the held buffer
+  kLoadInvalidate,  // FRAMEBUFFER_INVALIDATE dropped the pair's buffers
+  kLoadAside,       // only the rows a new buffer lacks, its shared rows taken from a set-aside
+                    // copy at another height in GL
+  kLoadCauses
+};
+struct LoadStat {
+  uint64_t count;          // buffers loaded in this cause
+  uint64_t colour_bytes;   // bytes loaded from VRAM, colour
+  uint64_t depth_bytes;    // bytes loaded from VRAM, depth and stencil
+};
+extern LoadStat loads[kLoadCauses];
+// Adds one load of a buffer of `bytes`, depth/stencil when `depth`, else colour, for `cause`,
+// while `on`.
+void record_load(LoadCause cause, bool depth, uint64_t bytes);
+// Writes that cleared a held colour or depth buffer in GL instead of dropping it (targets.cpp,
+// Targets::sync: a fill over the whole buffer), counted only while `on`; reset() clears it.
+extern uint64_t gl_fills;
+// Buffers whose flushed bytes were set aside in GL at a pair switch instead of read back
+// (targets.cpp, Targets::set_aside)
+extern uint64_t gl_asides;
+// Buffers bound at another height in the place of a held or set-aside one whose shared rows were
+// taken in GL, copied or cleared to the value both have (targets.cpp, Targets::bind), counted only
+// while `on`; reset() clears it.
+extern uint64_t gl_resizes;
+// Clears in a render pass of their own, not in the pass of a pair's draws (targets.cpp).
+extern uint64_t gl_own_clears;
+// Render passes of transfers and their 2x2 downscales made (targets.cpp).
+extern uint64_t gl_transfer_passes;
+// Tiles of 8x8 pixels converted from memory and uploaded to a source texture of the 2x2
+// downscale (targets.cpp, Targets::transfer_downscale2), counted only while `on`; reset() clears
+// it.
+extern uint64_t gl_source_tiles;
+// What a picture waits for, does on the CPU instead of GL or copies in GL, each counted by a key that names it
+// and why (targets.cpp, replay.cpp), while `on`; reset() clears them.
+enum Tally : int {
+  kReadBacks,     // a render target, transfer output or copy read back from GL: "<which> <size>:
+                  // <who asked>"
+  kCpuTransfers,  // a DisplayTransfer or TextureCopy run on the CPU: "<shape>: <what kept it
+                  // from GL>"
+  kScreenLoads,   // a screen's texture loaded from memory (Targets::screen_texture)
+  kClearedLoads,  // of the loads below, those cleared in GL because memory repeats one word
+  kGlCopies,      // a whole image or rows of one copied from one GL texture to another:
+                  // "<why> <GL size>"
+  kTallies
+};
+// Counts one of `t` under the key `format` gives (printf), while `on`.
+void record(Tally t, const char* format, ...) __attribute__((format(printf, 2, 3)));
+// How many of `t` were counted.
+uint64_t tally(Tally t);
+// One line: "<name>: <total>; <n> x <key>; ..." in first-seen order ("<name>: 0" for none; "<n>
+// under keys not kept" at the end past kTallyKeys keys).
+constexpr int kTallyKeys = 48;
+void format_tally(char* buf, unsigned long size, Tally t);
+
+// One line: "loads: first <n> (<c> colour, <d> depth bytes), evict ..., overlap ..., write ...,
+// invalidate ..., aside ...; fills in GL <n>, resized in GL <n>, set aside in GL <n>".
+void format_loads(char* buf, unsigned long size);
+
+// Render-target overlap drops (targets.cpp, Targets::bind): each held pair that loses a buffer
+// for sharing bytes with the new pair, by the relation of that pair to the new pair, beside the
+// loads' causes: counted only while `on`, like the stages; reset() clears them. Ordered: the first matching kind is counted.
+enum OverlapKind : int {
+  kOverlapResized,     // same colour and depth addresses, other width or height
+  kOverlapColourSame,  // same colour address, other depth address
+  kOverlapDepthSame,   // same depth address, other colour address
+  kOverlapCrossed,     // the colour range of one pair meets the depth range of the other
+  kOverlapPartial,     // none of these: the ranges meet at other start addresses
+  kOverlapKinds
+};
+extern uint64_t overlaps[kOverlapKinds];
+// One held pair and the new pair that dropped it: colour and depth addresses, width and height.
+struct OverlapPair {
+  uint32_t held_colour, held_depth, held_width, held_height;
+  uint32_t new_colour, new_depth, new_width, new_height;
+};
+// A pair of overlap drops and how many times it was seen.
+struct OverlapFrequent {
+  OverlapPair pair;
+  uint64_t count;
+};
+constexpr int kOverlapFrequent = 4;
+// The kOverlapFrequent most frequent overlap pairs, descending by count, ties in first-seen
+// order; overlaps_frequent_n of them (0 to kOverlapFrequent).
+extern OverlapFrequent overlaps_frequent[kOverlapFrequent];
+extern int overlaps_frequent_n;
+// Adds one overlap drop of `pair` by `kind` while `on` and updates the frequent list.
+void record_overlap(OverlapKind kind, const OverlapPair& pair);
+// One line: "overlaps: resized <n>, colour-same <n>, depth-same <n>, crossed <n>, partial <n>;
+// frequent: (held 0x<c> 0x<d> <w>x<h> -> new 0x<c> 0x<d> <w>x<h>) <n>, ..." (at most
+// kOverlapFrequent pairs; "frequent: none" when no overlap was seen).
+void format_overlaps(char* buf, unsigned long size);
 
 // What a slow texture miss (kTexUpload) spent its time on. While tex_slow_ns is non-zero, a
 // texture cache times each miss's decode (with the rows' reversal) and its GL calls apart and
@@ -137,7 +238,7 @@ const MemStat& tex_mem_marked();
 // read" when a read failed).
 void format_tex_miss(char* buf, unsigned long size, const TexMiss& m);
 uint64_t now_ns();
-// Clears every stage's sum and count, and the changes.
+// Clears every stage's sum and count, the changes, the loads and the overlaps.
 void reset();
 // With `finish`: glFinish(), its time in kGpuWait.
 void gpu_wait();

@@ -270,6 +270,14 @@ target_link_libraries(app_fake_guest PRIVATE pthread)
 set_target_properties(app_fake_guest PROPERTIES OUTPUT_NAME fake_guest
                       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
 
+# The draw-once numbering (runtime/pica/replay/content.h, once.h): no GL, so it is its own
+# library beside pica_gl; the app compiles it with the rest of runtime/pica/replay.
+add_library(pica_once STATIC runtime/pica/replay/content.cpp runtime/pica/replay/once.cpp
+            runtime/pica/replay/once_feed.cpp runtime/pica/replay/once_ahead.cpp)
+target_include_directories(pica_once PUBLIC runtime/pica/replay)
+target_link_libraries(pica_once PUBLIC pica Threads::Threads)
+target_compile_options(pica_once PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+
 # Its tests: one host program per tests/pica/t_<name>.cpp, built as build/pica/t_<name> and run
 # by tests/run.sh.
 file(GLOB PICA_TESTS CONFIGURE_DEPENDS tests/pica/t_*.cpp)
@@ -282,6 +290,9 @@ foreach(src ${PICA_TESTS})
                         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/pica")
 endforeach()
 target_link_libraries(pica_t_shaderlist PRIVATE pica_list)
+target_link_libraries(pica_t_content PRIVATE pica_once)
+target_link_libraries(pica_t_once PRIVATE pica_once)
+target_link_libraries(pica_t_once_ahead PRIVATE pica_once)
 
 # pica-replay's GL layer: the headless GLES context, PNG writer/reader and call log. Host
 # only, 64-bit. Its one outside dependency is the system's Mesa EGL and GLES 3.2, found through
@@ -294,9 +305,10 @@ add_library(pica_gl STATIC runtime/pica/replay/png.cpp runtime/pica/replay/egl.c
             runtime/pica/replay/glcompat.cpp runtime/pica/replay/targets.cpp
             runtime/pica/replay/textures.cpp runtime/pica/replay/vshader.cpp
             runtime/pica/replay/fshader.cpp runtime/pica/replay/pairlink.cpp
-            runtime/pica/replay/pipeline.cpp)
+            runtime/pica/replay/pipeline.cpp runtime/pica/replay/once_run.cpp
+            runtime/pica/replay/once_targets.cpp)
 target_include_directories(pica_gl PUBLIC runtime/pica/replay)
-target_link_libraries(pica_gl PUBLIC pica PkgConfig::MESA_GLES Threads::Threads)
+target_link_libraries(pica_gl PUBLIC pica pica_once PkgConfig::MESA_GLES Threads::Threads)
 target_compile_options(pica_gl PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
 # pica-replay: the host tool for runtime/pica's GL path (replay, clear, frames, digest, compare).
 add_executable(pica-replay runtime/pica/replay/main.cpp runtime/pica/replay/replay.cpp)
@@ -315,9 +327,9 @@ file(GLOB PICA_GL_TESTS CONFIGURE_DEPENDS tests/pica/g_*.cpp)
 foreach(src ${PICA_GL_TESTS})
   get_filename_component(name ${src} NAME_WE)
   add_executable(pica_${name} ${src})
-  # g_session drives the replay's session (replay.h) and g_leftout the player's mode; both live
-  # in replay.cpp.
-  if(name STREQUAL "g_session" OR name STREQUAL "g_leftout")
+  # g_session drives the replay's session (replay.h), g_leftout the player's mode and g_once the
+  # session with draw-once on and off; all live in replay.cpp.
+  if(name STREQUAL "g_session" OR name STREQUAL "g_leftout" OR name STREQUAL "g_once")
     target_sources(pica_${name} PRIVATE runtime/pica/replay/replay.cpp)
   endif()
   target_link_libraries(pica_${name} PRIVATE pica_gl)

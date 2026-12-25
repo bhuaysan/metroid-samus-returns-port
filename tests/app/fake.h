@@ -98,6 +98,15 @@ int most_frames_per_present();
 bool frame_shown(int n);
 // Each session_frame() takes `ms` milliseconds from now on (a replay slower than the guest).
 void frame_ms(int ms);
+// From now on CLOCK_MONOTONIC in this process (clock_gettime, so the app, the fake display and
+// the test) stands still and the render thread alone moves it, so no check of it depends on when
+// the host runs a thread: session_frame() call n (from 0) begins at the earliest n refreshes of
+// 60 Hz plus -8 to +8 ms after 50 ms from the refresh that follows this call (the frame's
+// arrival, as the "paced" guest publishes it); frame_ms() and sleep_until() move it on and do not
+// sleep. The guest is then "stepped" (fake_guest.cpp). Call it before the run starts.
+void virtual_clock();
+// Sleeps until CLOCK_MONOTONIC `ns`; on the virtual clock, moves it there.
+void sleep_until(int64_t ns);
 // Every window surface is `w` x `h` from now on (eglQuerySurface; default
 // 640x480, the RG DS's panels).
 void surface_size(int w, int h);

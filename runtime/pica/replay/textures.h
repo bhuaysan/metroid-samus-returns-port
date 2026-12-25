@@ -5,7 +5,9 @@
 // A cached texture is what memory held when it was decoded. Every writer of the replay's memory
 // therefore tells the cache (written()): memory records and DisplayTransfer destinations, and the
 // render targets' write-back to VRAM (targets::Watcher). A texture whose bytes a writer touched is
-// dropped and decoded again at its next use.
+// dropped and decoded again at its next use. A TextureCopy that the targets hold in GL
+// (Targets::texture_copy) has not written memory: bind() copies it into the texture in GL instead
+// (Targets::copies_in), each copy once.
 #pragma once
 
 #include <stdint.h>
@@ -33,6 +35,13 @@ class Cache final : public targets::Watcher {
   uint32_t bind(uint32_t n, const pica::TexUnit& t, const uint8_t* src,
                 calls::Log& gl = calls::direct());
 
+  // `targets` (not owned, or nullptr): the targets whose copies held in GL bind() takes.
+  void copies_from(const targets::Targets* targets) { targets_ = targets; }
+  // True when bind() of `t` would copy a held copy into its texture: a GL call made at once, so
+  // the caller runs what it listed for GL first (a listed draw may sample the texture as it was).
+  bool copy_due(const pica::TexUnit& t) const;
+  uint32_t copies() const { return copies_; }  // held copies taken into textures so far
+
   // Physical [addr, addr + size) was written: the textures made from any of those bytes go.
   void written(uint32_t addr, uint32_t size) override;
   // True when a texture held was made from a byte of physical [addr, addr + size): written()
@@ -49,7 +58,12 @@ class Cache final : public targets::Watcher {
  private:
   struct Entry {
     uint32_t addr, bytes, format, width, height, levels, texture;
+    uint64_t copied;  // the `made` of the last held copy taken into it (0 none)
   };
+  // The entry of `t`, or -1.
+  int find(const pica::TexUnit& t) const;
+  const targets::Targets* targets_ = nullptr;
+  uint32_t copies_ = 0;
   Entry* entries_ = nullptr;
   uint32_t n_ = 0, cap_ = 0, decodes_ = 0;
   uint32_t samplers_[3] = {}, bound_[3] = {}, sampler_calls_ = 0;

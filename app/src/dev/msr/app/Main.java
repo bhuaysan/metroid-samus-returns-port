@@ -38,8 +38,9 @@
 //            also in a measured run (--ei measure, --ei profile, --es input), where R3 otherwise
 //            cannot show it; any other value: hidden at the start (default 0)
 //   skip     which replayed frames are not presented (app/jni/app.cpp skip_present):
-//            0 newest (not while a newer one is ready), 4 only a frame whose screens changed since
-//            the last present (and not while two newer ones are ready); 1-3 are refused (default 4)
+//            0 newest (not while a newer one is ready, at most 3 in a row), 4 only a frame whose
+//            screens changed since the last present (and not while two newer ones are ready, at
+//            most one new picture in a row); 1-3 are refused (default 4)
 //   place    where the render thread and the guest run for the whole run (app.cpp run_nice,
 //            run_cores), bits: 0 the nice value they inherit (-10; a wake raises it for 3 s) and
 //            any core; 1 nice -16, the sink's AudioTrack thread's value; 2 the render thread alone

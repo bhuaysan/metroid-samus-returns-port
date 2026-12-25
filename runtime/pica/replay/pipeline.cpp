@@ -66,7 +66,8 @@ constexpr UniformInfo kUniformInfo[] = {
     {"pica_tag_map", kInt, 1},               {"pica_buffer", kVec4, 1},
     {"pica_lit", kVec4, 1},                  {"pica_light", kVec4, 2 * pica::kMaxLights},
     {"pica_spec", kVec4, 2 * pica::kMaxLights}, {"pica_lut_d0", kVec4, 64},
-    {"pica_lut_fr", kVec4, 64}};
+    {"pica_lut_fr", kVec4, 64},              {"pica_atten", kVec4, 2 * pica::kMaxLights},
+    {"pica_lut_da", kVec4, 64}};
 constexpr int kUniformCount = int(sizeof kUniformInfo / sizeof *kUniformInfo);
 constexpr uint32_t bytes_of(const UniformInfo& u) {
   return u.kind == kVec4 ? 16 * u.count : u.kind == kVec2 ? 8 : 4 * u.count;
@@ -594,9 +595,16 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     if (unknown_alpha(t[n].addr, t[n].bytes))
       return refuse(pica::texunit_reg(n, 4), kReads, stop);
     *stop = 0x111;
-    if (!targets_.sync(t[n].addr, t[n].bytes, false)) return false;
+    // A TextureCopy held in GL that this texture takes (textures.h) stays there.
+    if (!targets_.sync(t[n].addr, t[n].bytes, false, nullptr, &t[n])) return false;
     bias[n] = t[n].bias;
   }
+  // A held copy goes into a texture at once: what the listed draws sampled goes to GL first.
+  for (uint32_t n = 0; n < 3; ++n)
+    if ((units >> n & 1) && textures_.copy_due(t[n])) {
+      run_calls();
+      break;
+    }
   for (uint32_t n = 0; n < 3; ++n) {
     if (!(units >> n & 1)) continue;
     *stop = textures_.bind(n, t[n], texels[n], gl_);
@@ -685,6 +693,8 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
       set(s, kUSpec, &c.lit_spec[0][0]);
       set(s, kULutD0, c.lit_lut);
       set(s, kULutFr, c.lit_fr_lut);
+      set(s, kUAtten, &c.lit_atten[0][0]);
+      set(s, kULutDa, c.lit_da_lut);
     }
     for (uint32_t n = 0; n < 3; ++n) {
       const GLint unit = GLint(n);
@@ -827,6 +837,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     if (*stop != pica::kNumRegs) return false;
     glcompat::copy_image_sub_data(u.tag, GL_TEXTURE_2D, 0, 0, 0, 0, u.copy, GL_TEXTURE_2D, 0, 0, 0,
                                   0, GLsizei(u.gw), GLsizei(u.gh), 1);
+    profile::record(profile::kGlCopies, "alpha record %ux%u", u.gw, u.gh);
     uniforms(counter);
     glActiveTexture(GL_TEXTURE3);
     glBindTexture(GL_TEXTURE_2D, u.copy);

@@ -274,14 +274,17 @@ int main() {
     CHECK(word(at(kColour, 0, 0)) == 0x00FF5A80u);  // colour's draws dropped, as before
   }
 
-  // Draws that move to other buffers that share bytes with the old ones (here the depth
-  // buffer): what a flush left of the old ones is written back first.
+  // Draws that move to a pair that names a held buffer again (here the depth buffer) use it as
+  // GL holds it, what a flush left in it written back first; the old colour buffer shares no
+  // byte with the new pair and stays held in GL until a reader meets it.
   CHECK(t.bind(g) == pica::kNumRegs);
   paint(0x01, 0x02, 0x03, 0x04);
   put(g, 0x111, 1);
   put(g, 0x110, 1);
   put(g, 0x11D, kOther >> 3);
   CHECK(t.bind(g) == pica::kNumRegs);
+  CHECK(word(at(kColour, 0, 0)) == 0x00FF5A80u);
+  CHECK(t.sync(kColour, 4, false));
   CHECK(word(at(kColour, 0, 0)) == 0x01020304u);
   put(g, 0x110, 1);
   put(g, 0x11D, kColour >> 3);

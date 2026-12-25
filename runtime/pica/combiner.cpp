@@ -186,15 +186,19 @@ void lit_reads(const Gpu& g, bool reads[2]) {
 // "TexEnv 1 ... 4 RGB buffer input", 12-15 the same for alpha, each "0=Previous Buffer,
 // 1=Previous"; GPUREG_TEXENV_BUFFER_COLOR (0x0FD) "the texture combiner buffer color", R, G, B, A
 // in bits 0-7 ... 24-31 (3dbrew GPU/Internal Registers; gbatek "3DS GPU", the same
-// table). Read as: the buffer stage i reads as source 13 is B(i); B(0) the buffer colour; for
-// i = 1-4, B(i) is stage i-1's result (Previous) where the bit of TexEnv i is set, else B(i-1)
-// (the previous buffer); B(5) = B(4), since no bit names TexEnv 5. Per half: the RGB bits move
-// R, G, B, the alpha bits A. ASSUMPTION: "TexEnv i buffer input" is the value stage i reads (so
-// the buffer lags the result by one stage), not the value written after stage i for stage i+1;
-// flips if a 3DS frame shows a draw with stage 2 RGB Add of Previous and the buffer, bit 8 set,
-// otherwise, or a page says which. Stage 0 reading 13 stops:
-// 3dbrew also says "Previous buffer (13) always returns zero", which the buffer colour, B(0)
-// here, contradicts unless it means the first stage.
+// table). "TexEnv i buffer input" says what the buffer holds after stage i, for stage i + 1: the
+// buffer stage i reads as source 13 is B(i); B(0) = B(1) = the buffer colour; for i = 1-4,
+// B(i+1) is stage i-1's result (Previous as stage i reads it) where the bit of TexEnv i is set,
+// else B(i) (the previous buffer). So a stage reads a result two stages back at the least, and
+// TexEnv 4's bit feeds stage 5. Per half: the RGB bits move R, G, B, the alpha bits A. Decided by
+// one draw of this game (the glow over its finished picture: stage 0 texture 0, stage 1 texture 1
+// times a constant, stage 2 RGB Add of Previous and the buffer, bits 8 and 9 set) and Azahar's
+// picture of it (unchanged, Old 3DS mode): texture 0 is seen, so stage 2 reads stage 0's result.
+// ASSUMPTION: the alpha half follows the RGB half; flips if a 3DS frame shows a draw reading the
+// buffer's alpha with a bit of 12-15 set otherwise. ASSUMPTION: the bits of TexEnv 2-4 lag like
+// TexEnv 1's measured here; flips if a 3DS frame shows a stage 3-5 reading the buffer otherwise.
+// Stage 0 reading 13 stops: 3dbrew also says "Previous buffer (13) always returns zero", which
+// the buffer colour, B(0) here, contradicts unless it means the first stage.
 //
 // Sources 1 and 2 are the fragment lighting's output (GPUREG_LIGHTING_ENABLE0 "0 = disabled";
 // GPUREG_LIGHTING_ENABLE1 "set to 1 when fragment lighting is disabled", 3dbrew). With lighting
@@ -274,7 +278,8 @@ uint32_t combiner_config(const Gpu& g, Combiner* c) {
               return r;
             c->lit = true;
             c->lit_shape = lighting_setup(g, reads[0], reads[1], c->lit_primary, c->lit_light,
-                                          c->lit_spec, c->lit_lut, c->lit_fr_lut);
+                                          c->lit_spec, c->lit_lut, c->lit_fr_lut, c->lit_atten,
+                                          c->lit_da_lut);
             // A normal map is read like a stage's texture source: its unit is sampled.
             if (c->lit_shape & kLitBump)
               c->sources |= 1u << (kSrcTexture0 + lit_bump_unit(c->lit_shape));
@@ -330,10 +335,6 @@ void combiner_run(const Combiner& c, const float primary[4], const float texel[3
   for (uint32_t k = 0; k < 4; ++k) prim[k] = clamp01(primary[k]), buf[k] = c.buffer_colour[k];
   for (uint32_t i = 0; i < 6; ++i) {
     const TevStage& s = c.stage[i];
-    if (i >= 1 && i <= 4) {  // B(i) (combiner_config)
-      if (c.buffer_input[0] >> (i - 1) & 1) memcpy(buf, prev, 3 * sizeof(float));
-      if (c.buffer_input[1] >> (i - 1) & 1) buf[3] = prev[3];
-    }
     float next[4];
     for (uint32_t h = 0; h < 2; ++h) {
       float x[3][3] = {};
@@ -358,6 +359,10 @@ void combiner_run(const Combiner& c, const float primary[4], const float texel[3
       }
       for (uint32_t n = 0; n < (h == 0 ? 3u : 1u); ++n)
         next[h == 0 ? n : 3] = combine(s.combine[h], x[0][n], x[1][n], x[2][n], s.scale[h]);
+    }
+    if (i >= 1 && i <= 4) {  // B(i+1), from the Previous this stage read (combiner_config)
+      if (c.buffer_input[0] >> (i - 1) & 1) memcpy(buf, prev, 3 * sizeof(float));
+      if (c.buffer_input[1] >> (i - 1) & 1) buf[3] = prev[3];
     }
     memcpy(prev, next, sizeof prev);
   }
@@ -407,6 +412,13 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
   // The D0 and FR tables (lighting_lut_at(), written the same way).
   if (d0) put_lut(t, "pica_lut_d0", "pica_d0", (shape & kLitAbs) != 0);
   if (fresnel) put_lut(t, "pica_lut_fr", "pica_fr", (shape & kLitFrAbs) != 0);
+  // Distance attenuation (lighting_colours()), only where a positional light adds a term, so that
+  // every other draw's text stays as it was.
+  const bool point = lights && (shape & kLitPoint) != 0;
+  if (point) {
+    put(t, "uniform vec4 pica_atten[%u];\n", 2 * kMaxLights);
+    put_lut(t, "pica_lut_da", "pica_da", true);
+  }
   put(t, "void main() {\n  vec4 prev = vec4(0.0);\n");
   uint32_t zero_stage = 6, zero_arg = 0;
   if (count == kCountFactorNonZero && zero_factor(c, &zero_stage, &zero_arg))
@@ -466,7 +478,18 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
             "      if (pica_light[2 * i + 1].w == 0.0) break;\n"
             "      vec3 l = pica_light[2 * i].xyz;\n",
             kMaxLights);
-        if (shape & kLitPositional)
+        if (point) put(t, "      float att = 1.0;\n");
+        if (point)
+          put(t,
+              "      if (pica_light[2 * i].w != 0.0) {\n"
+              "        l += pv_raw;\n"
+              "        float ll = dot(l, l);\n"
+              "        if (pica_atten[2 * i].z != 0.0)\n"
+              "          att = pica_da(clamp(pica_atten[2 * i].x + pica_atten[2 * i].y * sqrt(ll),\n"
+              "                              0.0, 1.0));\n"
+              "        l = ll > 0.0 ? l * inversesqrt(ll) : vec3(0.0);\n"
+              "      }\n");
+        else if (shape & kLitPositional)
           put(t,
               "      if (pica_light[2 * i].w != 0.0) {\n"
               "        l += pv_raw;\n"
@@ -475,8 +498,10 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
               "      }\n");
         put(t,
             "      float ln = dot(l, n);\n"
-            "      float d = max(ln, 0.0);\n"
-            "      pica_src1.rgb += pica_light[2 * i + 1].rgb * d;\n");
+            "      float d = max(ln, 0.0);\n");
+        put(t, point ? "      pica_src1.rgb += (pica_light[2 * i + 1].rgb * d + "
+                       "pica_atten[2 * i + 1].rgb) * att;\n"
+                     : "      pica_src1.rgb += pica_light[2 * i + 1].rgb * d;\n");
         const bool geo = second && (shape & kLitGeometric) != 0;
         const uint32_t sel = lit_selector(shape);
         const uint32_t fr_sel = lit_fr_selector(shape);
@@ -503,7 +528,7 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
           else
             put(t, "      vec3 s = d0 * pica_spec[2 * i].rgb + pica_spec[2 * i + 1].rgb;\n");
           if (shape & kLitClamp) put(t, "      if (d == 0.0) s = vec3(0.0);\n");
-          put(t, "      pica_src2.rgb += s;\n");
+          put(t, point ? "      pica_src2.rgb += s * att;\n" : "      pica_src2.rgb += s;\n");
         }
         if (fresnel && fr_sel != 2) {
           const char* const x = fr_sel == 0 ? "dot(n, hn)" : fr_sel == 1 ? "dot(pv, hn)" : "ln";
@@ -523,10 +548,6 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
   for (uint32_t i = 0; i < 6; ++i) {
     const TevStage& s = c.stage[i];
     put(t, "  {\n");
-    if (buffer && i >= 1 && i <= 4) {  // B(i) (combiner_config)
-      if (c.buffer_input[0] >> (i - 1) & 1) put(t, "    buf.rgb = prev.rgb;\n");
-      if (c.buffer_input[1] >> (i - 1) & 1) put(t, "    buf.a = prev.a;\n");
-    }
     for (uint32_t h = 0; h < 2; ++h) {
       for (uint32_t k = 0; k < kArgs[s.combine[h]]; ++k) {
         const uint8_t src = s.src[h][k];
@@ -551,6 +572,11 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
     }
     // The count's test: the other argument of zero_factor()'s Modulate, operand applied.
     if (i == zero_stage) put(t, "    pica_zero = all(equal(x%u, vec3(0.0)));\n", zero_arg);
+    // B(i+1), after this stage's arguments read B(i) (combiner_config).
+    if (buffer && i >= 1 && i <= 4) {
+      if (c.buffer_input[0] >> (i - 1) & 1) put(t, "    buf.rgb = prev.rgb;\n");
+      if (c.buffer_input[1] >> (i - 1) & 1) put(t, "    buf.a = prev.a;\n");
+    }
     // The alpha half's arguments are y0-y2: its combine is written over them.
     char alpha[64];
     snprintf(alpha, sizeof alpha, "%s", combine_glsl(s.combine[1]));

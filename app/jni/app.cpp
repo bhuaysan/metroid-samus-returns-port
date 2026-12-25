@@ -1808,17 +1808,22 @@ struct Run {
   bool title_logged = false;
   uint32_t title_tries = 0;
 };
-// Frames in a row not shown at most (play(): the newest ready frame is shown).
-constexpr uint32_t kMaxSkipped = 3;
+// Frames in a row not shown at most (play(): the newest ready frame is shown), one limit a rule.
+// Rule 4's counts new pictures only, and is 1: a picture cost 5 to 7 ms to show and about 40 ms
+// to draw, so leaving more out cannot catch up a replay that stays behind. Measured on the RG DS,
+// first screens, 12 s runs, pictures shown a second at limit 3 and limit 1: at 2x 11.0 and 20.0
+// (guest frames 43.6 and 40.1), at 1x 12.7 and 23.2 (guest frames 50.4 and 46.4).
+constexpr uint32_t kMaxSkippedNewest = 3;
+constexpr uint32_t kMaxSkippedChanged = 1;
 
 // When a frame just replayed is not presented (--ei skip):
-//   0 newest (rule 0)     a newer frame is published; at most kMaxSkipped in a row
+//   0 newest (rule 0)     a newer frame is published; at most kMaxSkippedNewest in a row
 //   4 changed             the frame's screens are the ones the last present showed (no
 //                         DisplayTransfer or write into a screen since, replay.h
 //                         session_screen_changes()): it is not shown, whatever is published,
 //                         since a present would show the same picture again; a frame with a new
 //                         picture is skipped only while two or more newer frames are published,
-//                         at most kMaxSkipped in a row.
+//                         at most kMaxSkippedChanged in a row.
 // Rule 0 leaves a frame unshown only while a newer one is published, so the last frame of a
 // stretch the app keeps up with is shown; rule 4 leaves out an unchanged last frame, whose
 // picture is on the screens already. The removed rules 1-3 are refused by number.
@@ -1833,8 +1838,8 @@ const char* const kSkipName[kSkipRules] = {"newest", "", "", "", "changed"};
 // `changed`: its screens are not the ones the last present showed (rule 4 only). Outside the
 // anonymous namespace so that tests/app/t_app.cpp checks both rules case by case (skip-rules).
 bool skip_present(int rule, uint32_t newer, uint32_t in_row, bool changed) {
-  if (rule == kSkipChanged) return !changed || (newer >= 2 && in_row < kMaxSkipped);
-  return newer >= 1 && in_row < kMaxSkipped;
+  if (rule == kSkipChanged) return !changed || (newer >= 2 && in_row < kMaxSkippedChanged);
+  return newer >= 1 && in_row < kMaxSkippedNewest;
 }
 
 // input.h: the player's savestate chord (the UI thread); the render thread takes it (state_step).
@@ -2656,6 +2661,18 @@ struct PairThread {
   }
 };
 
+// Draw-once's plans are made ahead (replay.h, session_plan_ahead, #272): the frame next()
+// returned, `k` at `record`, and every frame after it that is published whole in a slot. Each
+// is given once; the slots of the later ones are held until those frames are done.
+void plan_ahead(Session* session, const boundary::Map& m, uint32_t k, const uint8_t* record,
+                uint32_t size) {
+  session_plan_ahead(session, record, size, k);
+  for (uint32_t d = 1; d < boundary::kFrameSlots; ++d) {
+    if (!boundary::peek(m, d, k + d, &record, &size)) return;
+    session_plan_ahead(session, record, size, k + d);
+  }
+}
+
 void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint program,
           GLuint vao, GpuTimer& gpu_timer, DisplayClock& clock) {
   char path[1200], guest[1200], image[1300], frames[32], save[1300], log[1200], romfs[1300];
@@ -2815,6 +2832,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     LOG("FAIL out of memory");
     return end(r, "start-up: no replay session");
   }
+  session_plan_thread(session);
   // The mode follows the build: the player's build leaves out a draw that would stop and plays
   // on (tell_left_out); the developer build keeps the hard STOP. A guest's STOP stays hard in
   // both.
@@ -3056,6 +3074,18 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
           double(p[profile::kDepthPass]) / f, double(p[profile::kDetileDepth]) / f,
           double(p[profile::kTransfer]) / f, double(app_shown) / f, double(app_present) / f,
           double(app_swap) / f);
+      char loads_line[512];
+      profile::format_loads(loads_line, sizeof loads_line);
+      LOG("MEASURE %s", loads_line);
+      char overlaps_line[1024];
+      profile::format_overlaps(overlaps_line, sizeof overlaps_line);
+      LOG("MEASURE %s", overlaps_line);
+      for (int i = 0; i < profile::kTallies; ++i) {
+        // A log line is cut at about 4 kB (logcat); the keys are few.
+        char line[4000];
+        profile::format_tally(line, sizeof line, static_cast<profile::Tally>(i));
+        LOG("MEASURE %s over %zu frames", line, nwork);
+      }
     }
     if (g_opt.profile != 0) {
       char changed[1024]; // per draw what changed since the draw before (profile.h)
@@ -3268,7 +3298,11 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     const uint64_t q0 = profile::query_count, qns0 = profile::query_ns;
     if (late_on) memcpy(st, profile::ns, sizeof st);
     ledger::render().enter(ledger::kReplay);
+    plan_ahead(session, m, k, record, size);
     const int rc = session_frame(session, record, size, k, nullptr);
+    // Frames published while this one was replayed: planned while it is presented. The frame
+    // itself is taken already, so only those after it are given.
+    if (rc == 0) plan_ahead(session, m, k, record, size);
     ledger::render().enter(ledger::kLoop);
     gpu_timer.stop();
     if (late_on) {
@@ -3300,10 +3334,10 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     if (!session_screen_loaded(session, 0) || !session_screen_loaded(session, 1)) continue;
     // The frame queue blocks the guest: frame records are deltas and every one must be replayed,
     // so when the app falls behind real time it catches up by not presenting a frame whose
-    // successor is already published - the newest ready frame is the one shown. At most
-    // kMaxSkipped frames in a row go unshown, so a replay that stays slower than real time still
-    // shows every (kMaxSkipped + 1)-th frame instead of freezing the picture. Which frames is the
-    // skip rule's choice (skip_present).
+    // successor is already published - the newest ready frame is the one shown. The
+    // skip rule limits how many go unshown in a row (skip_present), so a replay that stays slower
+    // than real time does not freeze the picture: rule 0 still shows every fourth frame, rule 4
+    // every second new picture.
     const uint32_t changes = session_screen_changes(session);
     const bool changed = r.must_show || changes != r.changes_shown;
     // Frame k - 1 (the one just replayed) holds a new picture of the game's when the screens
@@ -3827,7 +3861,20 @@ void* run(void*) {
     snprintf(r.from, sizeof r.from, "%s", from);
     play(r, display, context, screen, program, vao, gpu_timer, clock);
     finish(r);
-    if (r.session != nullptr) session_close(r.session); // its GL objects: the context is current
+    if (r.session != nullptr) {
+      // What draw-once did (runtime/pica/replay/once.h, lever bit 7 turns it off).
+      const once::Counts& c = session_once_counts(r.session);
+      LOG("ONCE: frames walked %llu, with draws left out %llu, given up %llu; draws %llu, left "
+          "out %llu; restores %llu, handed over %llu, in memory %llu; redirects %llu, left owed %llu; numbering "
+          "%.1f ms on its thread, the render thread waited %.1f ms for plans",
+          (unsigned long long)c.frames, (unsigned long long)c.planned,
+          (unsigned long long)c.refused, (unsigned long long)c.draws,
+          (unsigned long long)c.skipped, (unsigned long long)c.restores,
+          (unsigned long long)c.swaps, (unsigned long long)c.by_memory,
+          (unsigned long long)c.redirects, (unsigned long long)c.owed, double(c.ns) / 1e6,
+          double(c.wait_ns) / 1e6);
+      session_close(r.session); // its GL objects: the context is current
+    }
     const bool taken = r.load_next[0] != '\0' && r.ok && r.code == 7 && !g_quit;
     if (!taken && (!player || g_quit || !wait_for_load())) {
       g_boundary = std::move(r.m); // stop unmaps it (also one create left half made)

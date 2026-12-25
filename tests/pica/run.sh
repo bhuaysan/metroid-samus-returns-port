@@ -396,6 +396,30 @@ else
   echo "FAIL: pica-replay triangle (exit $rc, compares $cb $ct):"
   cat "$FIX/rec-triangle.got" "$FIX/rec-tri-b.txt" "$FIX/rec-tri-t.txt" | sed 's/^/      /'; fail=1
 fi
+set +e
+"$PR" frames "$FIX/rec-triangle" 0 3 >"$FIX/rec-triangle.loads" 2>&1; flrc=$?
+set -e
+if [ "$flrc" -eq 0 ] &&
+   grep -qx 'pica-replay: frames 0-3: loads: first 2 (307200 colour, 307200 depth bytes), evict 0 (0 colour, 0 depth bytes), overlap 0 (0 colour, 0 depth bytes), write 0 (0 colour, 0 depth bytes), invalidate 0 (0 colour, 0 depth bytes), aside 0 (0 colour, 0 depth bytes); fills in GL 0, resized in GL 0, set aside in GL 0' "$FIX/rec-triangle.loads"; then
+  echo "ok:   pica-replay frames prints the render-target load counts by cause"
+else
+  echo "FAIL: pica-replay frames load counts (exit $flrc):"; sed 's/^/      /' "$FIX/rec-triangle.loads"; fail=1
+fi
+# The overlap drops by kind: make-capture.py's recording draws into ten pairs in five regions,
+# each new pair sharing bytes with the one held before it, for one kind of overlap. The profile
+# line counts a drop for resized, crossed and partial once; colour-same and depth-same name the
+# held buffer again, which stays held, so they drop nothing.
+rm -rf "$FIX/rec-overlaps"
+genfix "$FIX/rec-overlaps" python3 tests/pica/make-capture.py "$FIX/rec-overlaps" overlaps >"$FIX/rec-overlaps.want"
+set +e
+"$PR" frames "$FIX/rec-overlaps" 0 3 >"$FIX/rec-overlaps.got" 2>&1; olrc=$?
+set -e
+if [ "$olrc" -eq 0 ] &&
+   grep -qx 'pica-replay: frames 0-3: overlaps: resized 1, colour-same 0, depth-same 0, crossed 1, partial 1; frequent: (held 0x18010000 0x18011000 16x16 -> new 0x18010000 0x18011000 16x8) 1, (held 0x18040000 0x18041000 16x16 -> new 0x18042000 0x18040200 16x8) 1, (held 0x18050000 0x18051000 16x16 -> new 0x18050200 0x18052000 16x16) 1' "$FIX/rec-overlaps.got"; then
+  echo "ok:   pica-replay frames prints the overlap drops by kind and the most frequent pairs"
+else
+  echo "FAIL: pica-replay frames overlap kinds (exit $olrc):"; sed 's/^/      /' "$FIX/rec-overlaps.got"; fail=1
+fi
 # Front-face culling (FACECULLING_CONFIG 1, "Front Face (Counter Clockwise)", GPU_Internal
 # Registers - 3dbrew.html): the triangles above with the second one's winding reversed; the
 # counter-clockwise first is culled and the clockwise second drawn, so the bottom screen differs
@@ -737,11 +761,11 @@ rm -rf "$FIX/rec-mask"
 genfix "$FIX/rec-mask" python3 tests/pica/make-capture.py "$FIX/rec-mask" mask >"$FIX/rec-mask.want"
 exit "$fail" ) >"$J/mask.out" 2>&1 && echo 0 >"$J/mask.rc.tmp" || echo $? >"$J/mask.rc.tmp"; mv "$J/mask.rc.tmp" "$J/mask.rc"; } &
 { ( fail=0; pj_need fragment equation mask textured orient  # job changes
-for case in "rec-fragment|7 draws, changed: pass 1 target 1 program 3 texture 1 format 1 uniform 7 state 6; none 0, mergeable 0, same arrays 0; masks 60:3 64:2 20:1 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 7 sampler0 0 sampler1 0 sampler2 0 bias 0 border 0 border-axes 0 fog-colour 0 fog-lut 0 alpha-ref 2 tag-value 2 tag-map 0 buffer 0 lit 0 light 0 spec 0 lut-d0 0 lut-fr 0; instances 0 in 0 calls" \
-            "rec-equation|8 draws, changed: pass 1 target 1 program 1 texture 1 format 1 uniform 8 state 7; none 0, mergeable 0, same arrays 0; masks 60:6 20:1 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 8 sampler0 0 sampler1 0 sampler2 0 bias 0 border 0 border-axes 0 fog-colour 0 fog-lut 0 alpha-ref 0 tag-value 1 tag-map 0 buffer 0 lit 0 light 0 spec 0 lut-d0 0 lut-fr 0; instances 0 in 0 calls" \
-            "rec-mask|3 draws, changed: pass 1 target 1 program 1 texture 1 format 1 uniform 1 state 3; none 0, mergeable 0, same arrays 0; masks 40:2 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 1 sampler0 0 sampler1 0 sampler2 0 bias 0 border 0 border-axes 0 fog-colour 0 fog-lut 0 alpha-ref 0 tag-value 1 tag-map 0 buffer 0 lit 0 light 0 spec 0 lut-d0 0 lut-fr 0; instances 0 in 0 calls" \
-            "rec-textured|13 draws, changed: pass 1 target 1 program 4 texture 13 format 1 uniform 3 state 2; none 0, mergeable 0, same arrays 0; masks 08:8 2C:2 0C:1 48:1 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 0 sampler0 2 sampler1 0 sampler2 1 bias 3 border 3 border-axes 3 fog-colour 0 fog-lut 0 alpha-ref 0 tag-value 3 tag-map 0 buffer 0 lit 0 light 0 spec 0 lut-d0 0 lut-fr 0; instances 0 in 0 calls" \
-            "rec-orient|3 draws, changed: pass 1 target 1 program 1 texture 1 format 1 uniform 1 state 1; none 2, mergeable 2, same arrays 2; masks 00:2 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 0 sampler0 1 sampler1 0 sampler2 0 bias 1 border 1 border-axes 1 fog-colour 0 fog-lut 0 alpha-ref 0 tag-value 1 tag-map 0 buffer 0 lit 0 light 0 spec 0 lut-d0 0 lut-fr 0; instances 0 in 0 calls"; do
+for case in "rec-fragment|7 draws, changed: pass 1 target 1 program 3 texture 1 format 1 uniform 7 state 6; none 0, mergeable 0, same arrays 0; masks 60:3 64:2 20:1 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 7 sampler0 0 sampler1 0 sampler2 0 bias 0 border 0 border-axes 0 fog-colour 0 fog-lut 0 alpha-ref 2 tag-value 2 tag-map 0 buffer 0 lit 0 light 0 spec 0 lut-d0 0 lut-fr 0 atten 0 lut-da 0; instances 0 in 0 calls" \
+            "rec-equation|8 draws, changed: pass 1 target 1 program 1 texture 1 format 1 uniform 8 state 7; none 0, mergeable 0, same arrays 0; masks 60:6 20:1 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 8 sampler0 0 sampler1 0 sampler2 0 bias 0 border 0 border-axes 0 fog-colour 0 fog-lut 0 alpha-ref 0 tag-value 1 tag-map 0 buffer 0 lit 0 light 0 spec 0 lut-d0 0 lut-fr 0 atten 0 lut-da 0; instances 0 in 0 calls" \
+            "rec-mask|3 draws, changed: pass 1 target 1 program 1 texture 1 format 1 uniform 1 state 3; none 0, mergeable 0, same arrays 0; masks 40:2 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 1 sampler0 0 sampler1 0 sampler2 0 bias 0 border 0 border-axes 0 fog-colour 0 fog-lut 0 alpha-ref 0 tag-value 1 tag-map 0 buffer 0 lit 0 light 0 spec 0 lut-d0 0 lut-fr 0 atten 0 lut-da 0; instances 0 in 0 calls" \
+            "rec-textured|13 draws, changed: pass 1 target 1 program 4 texture 13 format 1 uniform 3 state 2; none 0, mergeable 0, same arrays 0; masks 08:8 2C:2 0C:1 48:1 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 0 sampler0 2 sampler1 0 sampler2 1 bias 3 border 3 border-axes 3 fog-colour 0 fog-lut 0 alpha-ref 0 tag-value 3 tag-map 0 buffer 0 lit 0 light 0 spec 0 lut-d0 0 lut-fr 0 atten 0 lut-da 0; instances 0 in 0 calls" \
+            "rec-orient|3 draws, changed: pass 1 target 1 program 1 texture 1 format 1 uniform 1 state 1; none 2, mergeable 2, same arrays 2; masks 00:2 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 0 sampler0 1 sampler1 0 sampler2 0 bias 1 border 1 border-axes 1 fog-colour 0 fog-lut 0 alpha-ref 0 tag-value 1 tag-map 0 buffer 0 lit 0 light 0 spec 0 lut-d0 0 lut-fr 0 atten 0 lut-da 0; instances 0 in 0 calls"; do
   rec=${case%%|*}; want="pica-replay: frames 0-3: draws ${case#*|}"
   # The counts are the separable programs' (a pipeline object, one uniform record per stage
   # program); the default's linked programs keep one record per pair, so a draw after a program
@@ -989,9 +1013,9 @@ fi
 if [ -n "$SAN_CXX" ]; then
   rm -rf "$FIX/asan"; mkdir -p "$FIX/asan/obj"; nsan=0; bsan=""
   # runtime/pica/replay/shaderlist.cpp is GL-free and reads RomFS bytes: t_shaderlist runs it
-  # under the sanitizers too.
+  # under the sanitizers too; content.cpp the same for t_content and t_once.
   SANFLAGS="-std=c++20 -O1 -g -fPIC -fsanitize=address,undefined -fno-sanitize-recover=all -fno-exceptions -fno-rtti -I runtime/pica -I runtime/pica/replay -I tests/pica"
-  SANSRC="runtime/pica/*.cpp runtime/pica/replay/shaderlist.cpp"
+  SANSRC="runtime/pica/*.cpp runtime/pica/replay/shaderlist.cpp runtime/pica/replay/content.cpp runtime/pica/replay/once.cpp runtime/pica/replay/once_feed.cpp runtime/pica/replay/once_ahead.cpp"
   export SANFLAGS FIX SAN_CXX SAN_LD
   set +e
   ls $SANSRC | xargs -P "$(nproc)" -I{} sh -c \
@@ -1022,6 +1046,40 @@ if [ -n "$SAN_CXX" ]; then
 else
   echo "FAIL: no C++ compiler with a working -fsanitize=address,undefined runtime (tried c++ and NDK clang)"
   fail=1
+fi
+# Draw-once's planner thread (once_ahead.h) under ThreadSanitizer: compiled by c++ and linked by
+# c++, else by the NDK's clang for the host, whose runtime then serves (probed as above; without
+# either it fails by name).
+TSAN_LD=""
+for ld in "c++" "$NDK_CXX"; do
+  rm -f "$FIX/tsan-probe" "$FIX/tsan-probe.o"
+  if echo 'int main() { return 0; }' | c++ -x c++ -fPIC -fsanitize=thread -c - -o "$FIX/tsan-probe.o" >/dev/null 2>&1 &&
+     $ld -fsanitize=thread "$FIX/tsan-probe.o" -o "$FIX/tsan-probe" >/dev/null 2>&1 &&
+     "$FIX/tsan-probe" >/dev/null 2>&1; then
+    TSAN_LD="$ld"; break
+  fi
+done
+if [ -z "$TSAN_LD" ]; then
+  echo "FAIL: no working -fsanitize=thread runtime (tried c++ and NDK clang)"
+  fail=1
+else
+  rm -rf "$FIX/tsan"; mkdir -p "$FIX/tsan"
+  TSANFLAGS="-std=c++20 -O1 -g -fPIC -fsanitize=thread -fno-exceptions -fno-rtti -I runtime/pica -I runtime/pica/replay -I tests/pica"
+  export TSANFLAGS FIX
+  set +e
+  ls runtime/pica/*.cpp runtime/pica/replay/content.cpp runtime/pica/replay/once.cpp runtime/pica/replay/once_feed.cpp \
+     runtime/pica/replay/once_ahead.cpp tests/pica/t_once_ahead.cpp |
+    xargs -P "$(nproc)" -I{} sh -c 'c++ $TSANFLAGS -c {} -o "$FIX/tsan/$(basename {} .cpp).o" >"$FIX/tsan/$(basename {} .cpp).txt" 2>&1'
+  $TSAN_LD -fsanitize=thread "$FIX"/tsan/*.o -o "$FIX/tsan/t_once_ahead" -pthread >"$FIX/tsan/run.log" 2>&1 &&
+    TSAN_OPTIONS=halt_on_error=1 "$FIX/tsan/t_once_ahead" >>"$FIX/tsan/run.log" 2>&1
+  tc=$?
+  set -e
+  if [ "$tc" -eq 0 ] && [ "$(tail -n 1 "$FIX/tsan/run.log")" = "PASS once_ahead" ] &&
+     ! grep -q 'ThreadSanitizer' "$FIX/tsan/run.log"; then
+    echo "ok:   t_once_ahead passes built with ThreadSanitizer, without a report"
+  else
+    echo "FAIL: t_once_ahead under ThreadSanitizer (exit $tc):"; tail -n 20 "$FIX/tsan/run.log" | sed 's/^/      /'; fail=1
+  fi
 fi
 exit "$fail" ) >"$J/asan.out" 2>&1 && echo 0 >"$J/asan.rc.tmp" || echo $? >"$J/asan.rc.tmp"; mv "$J/asan.rc.tmp" "$J/asan.rc"; } &
 { ( fail=0  # job guards
